@@ -1,0 +1,546 @@
+//! `rust` (batch B4): upstream row `CBM_LANG_RUST` plus every `case CBM_LANG_RUST`
+//! branch that feeds a retained field (codebase-memory-mcp @ d4980ad7570b, MIT).
+//! Grammar: vendored `third_party/grammars/rust` (tree-sitter-rust 0.24.2, e2bee853694a).
+//!
+//! Ported (see `PORTING.md`, "Batch B4"): the keyword table (helpers.c:93), the
+//! `Struct` label (extract_defs.c:8203), `extract_rust_impl` (extract_defs.c:8767)
+//! and its walk branch (extract_defs.c:12627), the struct `Field` defs
+//! (extract_defs.c:11023), constants and statics (extract_defs.c:9810),
+//! `parse_rust_imports` (extract_imports.c:1333), the `impl_item` class scope
+//! (extract_unified.c:1167, 1184, 2533), and the call-reference candidate sites
+//! (extract_usages.c:69, 1662).
+
+use std::ops::ControlFlow;
+
+use tree_sitter::Node;
+
+use crate::imports::push_import_as;
+
+use crate::ExtractCtx;
+use crate::defs::{DefWalk, func_name_node, new_def, push_var_def};
+use crate::facts::Impl;
+use crate::helpers::{node_text, path_last};
+use crate::spec::{Flow, LangHooks, LangSpec, kind_in};
+use crate::type_refs::TypeNames;
+use crate::unified::Walk;
+use crate::usages::{is_direct_argument_value, paren_wrapped_direct_argument};
+
+/// `rust_keywords` (helpers.c:93).
+const RUST_KEYWORDS: &[&str] = &[
+    "as",
+    "async",
+    "await",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "fn",
+    "for",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "pub",
+    "ref",
+    "return",
+    "self",
+    "Self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "type",
+    "unsafe",
+    "use",
+    "where",
+    "while",
+    "abstract",
+    "become",
+    "box",
+    "do",
+    "final",
+    "macro",
+    "override",
+    "priv",
+    "try",
+    "typeof",
+    "unsized",
+    "virtual",
+    "yield",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+    "Vec",
+    "String",
+    "Box",
+    "Rc",
+    "Arc",
+    "Option",
+    "Result",
+    "println",
+    "eprintln",
+    "format",
+    "write",
+    "writeln",
+    "print",
+    "eprint",
+    "panic",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "todo",
+    "unimplemented",
+    "cfg",
+    "derive",
+    "test",
+    "allow",
+    "deny",
+    "warn",
+    "forbid",
+    "deprecated",
+];
+
+pub(super) static HOOKS: LangHooks = LangHooks {
+    keywords: RUST_KEYWORDS,
+    def: Some(def),
+    class_label: Some(class_label),
+    vars: Some(vars),
+    import: Some(imports),
+    class_qn: Some(impl_scope_qn),
+    usage_site: Some(usage_site),
+    callee_first: Some(callee_first),
+    type_refs: Some(type_refs),
+    ..LangHooks::NONE
+};
+
+pub static SPEC: LangSpec = LangSpec {
+    grammar: Some(|| vendored!(tree_sitter_rust)),
+    hooks: &HOOKS,
+    // 2: the output changed from the generic table path (D3).
+    // 3: path callees, path usages, and `Impl` facts (`rust-qualified-calls-and-impls`).
+    // 4: type names of defs (`signature-type-edges`) and method names for chained receivers
+    //    (`rust-method-chain-callees`); neither was released at version 3.
+    version: 4,
+    ..crate::rows::RUST
+};
+
+crate::plugin::register_row!(PLUGIN, SPEC);
+
+/// `emit_class_def` (extract_defs.c:8203): a Rust `struct_item` is a Struct.
+fn class_label(_ctx: &ExtractCtx, node: Node, label: &'static str) -> &'static str {
+    if node.kind() == "struct_item" { "Struct" } else { label }
+}
+
+/// `walk_defs` branch (extract_defs.c:12627): an `impl_item` is read by
+/// `extract_rust_impl` and its body is not walked.
+fn def<'t>(ctx: &mut ExtractCtx<'t>, _walk: &mut DefWalk<'t>, node: Node<'t>) -> Flow {
+    if node.kind() != "impl_item" {
+        return Flow::Generic;
+    }
+    extract_rust_impl(ctx, node);
+    Flow::Handled
+}
+
+/// `extract_rust_impl` (extract_defs.c:8767): one Method per function of the
+/// impl body, qualified by the implementing type. The type text loses its generic
+/// arguments (`Buffer<T>` is `Buffer`). Upstream records the trait, the return
+/// type, and no decorators here: the port keeps the signature only.
+fn extract_rust_impl(ctx: &mut ExtractCtx, node: Node) {
+    let Some(type_node) = node.child_by_field_name("type") else {
+        return;
+    };
+    let mut type_name = node_text(type_node, ctx.src);
+    if type_name.is_empty() {
+        return;
+    }
+    if let Some(i) = type_name.find('<') {
+        type_name.truncate(i);
+    }
+    let type_qn = ctx.fqn(Some(&type_name));
+    // `rust-qualified-calls-and-impls` D3: `impl Trait for Type` is an `Impl`
+    // fact; an inherent impl, a negative `impl !Trait for Type`, and a blanket
+    // `impl<T> Trait for T` (the type is a type parameter, not a node) are not.
+    if let Some(trait_node) = node.child_by_field_name("trait") {
+        let mut c = node.walk();
+        let negative = node.children(&mut c).any(|k| k.kind() == "!");
+        let blanket = type_node.kind() == "type_identifier" && type_params(ctx, node).contains(&type_name);
+        if !negative && !blanket {
+            ctx.facts.impls.push(Impl {
+                type_qn: type_qn.clone(),
+                trait_name: trait_name(ctx, trait_node),
+            });
+        }
+    }
+    let Some(body) = node.child_by_field_name("body") else {
+        return;
+    };
+    let mut c = body.walk();
+    let kids: Vec<Node> = body.children(&mut c).collect();
+    for child in kids {
+        if !kind_in(child, ctx.spec.function_node_types) {
+            continue;
+        }
+        let Some(name_node) = func_name_node(child) else {
+            continue;
+        };
+        let name = node_text(name_node, ctx.src);
+        if name.is_empty() {
+            continue;
+        }
+        let mut def = new_def(ctx, child, "Method", &name, format!("{type_qn}.{name}"));
+        def.parent = Some(type_qn.clone());
+        if let Some(p) = child.child_by_field_name("parameters") {
+            def.signature = node_text(p, ctx.src);
+        }
+        ctx.facts.defs.push(def);
+    }
+}
+
+/// The type parameters of an item (`impl<T, U: Bound = D>`, `fn f<T>`): the
+/// `name` of each `type_parameter` (tree-sitter-rust 0.24). Lifetimes and
+/// const parameters are no types.
+fn type_params(ctx: &ExtractCtx, node: Node) -> Vec<String> {
+    let Some(params) = node.child_by_field_name("type_parameters") else {
+        return Vec::new();
+    };
+    let mut c = params.walk();
+    params
+        .named_children(&mut c)
+        .filter(|p| p.kind() == "type_parameter")
+        .filter_map(|p| p.child_by_field_name("name"))
+        .map(|p| node_text(p, ctx.src))
+        .collect()
+}
+
+/// The trait name of an `impl_item`: a `generic_type` unwrapped to its `type`,
+/// a `scoped_type_identifier` reduced to its `name` (`fmt::Display` is
+/// `Display`, `From<Vec<T>>` is `From`).
+fn trait_name(ctx: &ExtractCtx, mut t: Node) -> String {
+    if t.kind() == "generic_type"
+        && let Some(inner) = t.child_by_field_name("type")
+    {
+        t = inner;
+    }
+    if t.kind() == "scoped_type_identifier"
+        && let Some(name) = t.child_by_field_name("name")
+    {
+        t = name;
+    }
+    node_text(t, ctx.src)
+}
+
+/// Callee of a path call (`rust-qualified-calls-and-impls`, design D1): the
+/// `name` field of a `scoped_identifier` function, through a
+/// `generic_function` (`a::b::f`, `Self::f`, `Vec::<u8>::new`,
+/// `<T as Tr>::f`, `Type::f::<T>` give `f`, `new`). An `identifier` under a
+/// `generic_function` gives its own text (`parse::<u32>` is `parse`). A
+/// method call, with or without a turbofish, on a name chain gives the chain
+/// joined by `.` without white space (`self.x.y`, `s.parse::<u32>` is
+/// `s.parse`), on any other receiver its method name
+/// (`rust-method-chain-callees` D1: `f(x).trim()` is `trim`, `xs[0].len()`
+/// is `len`). Everything else takes the generic path.
+fn callee_first(ctx: &ExtractCtx, node: Node) -> Option<String> {
+    if node.kind() != "call_expression" {
+        return None;
+    }
+    let f = node.child_by_field_name("function")?;
+    let (f, turbofish) = match f.kind() {
+        "generic_function" => (f.child_by_field_name("function")?, true),
+        _ => (f, false),
+    };
+    match f.kind() {
+        "scoped_identifier" => f.child_by_field_name("name").map(|n| node_text(n, ctx.src)),
+        "field_expression" => {
+            // An error tree without a method gives the empty callee, which
+            // `callee_allowed` drops, never the generic source text.
+            let method = f
+                .child_by_field_name("field")
+                .map_or_else(String::new, |n| node_text(n, ctx.src));
+            match f.child_by_field_name("value").and_then(|v| name_chain(ctx, v)) {
+                Some(recv) if !method.is_empty() => Some(format!("{recv}.{method}")),
+                _ => Some(method),
+            }
+        }
+        "identifier" if turbofish => Some(node_text(f, ctx.src)),
+        _ => None,
+    }
+}
+
+/// The text of a receiver that is a name: an `identifier`, `self`, a path of
+/// names, or a field of a name chain (`self.entries`, `Foo::BAR`, `self.0`),
+/// with the white space between its parts removed. Any other receiver is
+/// `None`, a path through a type (`<T as Tr>::X`, `Vec::<u8>::X`) too.
+fn name_chain(ctx: &ExtractCtx, n: Node) -> Option<String> {
+    match n.kind() {
+        "identifier" | "self" => Some(node_text(n, ctx.src)),
+        "scoped_identifier" if name_path(n) => Some(node_text(n, ctx.src).split_whitespace().collect()),
+        "field_expression" => {
+            let recv = name_chain(ctx, n.child_by_field_name("value")?)?;
+            Some(format!(
+                "{recv}.{}",
+                node_text(n.child_by_field_name("field")?, ctx.src)
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// A `scoped_identifier` whose `path` is absent (`::f`) or only names.
+fn name_path(n: Node) -> bool {
+    n.child_by_field_name("path").is_none_or(|p| match p.kind() {
+        "identifier" | "self" | "crate" | "super" => true,
+        "scoped_identifier" => name_path(p),
+        _ => false,
+    })
+}
+
+/// `extract_vars_mainstream` Rust case (extract_defs.c:9810): the `name` field.
+fn vars(ctx: &mut ExtractCtx, node: Node) {
+    if let Some(n) = node.child_by_field_name("name") {
+        let name = node_text(n, ctx.src);
+        push_var_def(ctx, &name, node);
+    }
+}
+
+/// `parse_rust_imports` (extract_imports.c:1333): each root `use_declaration`,
+/// its text without the `use ` prefix and the trailing `;`.
+fn imports(ctx: &mut ExtractCtx) {
+    let root = ctx.root;
+    let mut c = root.walk();
+    let decls: Vec<Node> = root
+        .children(&mut c)
+        .filter(|d| d.kind() == "use_declaration")
+        .collect();
+    for decl in decls {
+        let text = node_text(decl, ctx.src);
+        let full = text.strip_prefix("use ").unwrap_or(&text);
+        let full = full.strip_suffix(';').unwrap_or(full);
+        push_import_as(ctx, path_last(full), full.to_owned());
+    }
+}
+
+/// `compute_class_qn` Rust branch (extract_unified.c:1167, 1184): the scope of an
+/// `impl_item` is its `type` text up to the first `<`; a self type that starts
+/// with `<` has no name.
+fn impl_scope_qn(ctx: &ExtractCtx, walk: &Walk, node: Node) -> ControlFlow<Option<String>> {
+    if node.kind() != "impl_item" {
+        return ControlFlow::Continue(());
+    }
+    ControlFlow::Break(impl_type_name(ctx, node).and_then(|n| crate::unified::scope_qn(ctx, walk, &n)))
+}
+
+fn impl_type_name(ctx: &ExtractCtx, node: Node) -> Option<String> {
+    let mut name = node_text(node.child_by_field_name("type")?, ctx.src);
+    if name.starts_with('<') {
+        return None;
+    }
+    if let Some(i) = name.find('<') {
+        name.truncate(i);
+    }
+    Some(name)
+}
+
+/// `call_reference_candidate_site` Rust cases (extract_usages.c:69, 1662),
+/// with the deviation of `rust-qualified-calls-and-impls` (design D2): a
+/// direct-argument `identifier` is a site, and so is the `name` child of a
+/// direct-argument `scoped_identifier` (`map(Self::f)` records `f`). Upstream
+/// records the whole path text, which nothing matches by name. The path
+/// itself and the children of its `path` field are no sites.
+fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
+    if node.kind() != "identifier" {
+        return false;
+    }
+    match ancestors.split_last() {
+        Some((scoped, rest)) if scoped.kind() == "scoped_identifier" => {
+            scoped.child_by_field_name("name") == Some(node) && is_direct_argument_value(*scoped, rest)
+        }
+        _ => is_direct_argument_value(node, ancestors) || paren_wrapped_direct_argument(node, ancestors),
+    }
+}
+
+/// Standard collections, wrappers, closure and marker traits, and prelude
+/// traits (`signature-type-edges` D4): names whose plain-name match says
+/// nothing about one type. `Option`, `Result`, `Vec`, `String`, `Box`, `Rc`,
+/// and `Arc` are row keywords already.
+const RUST_TYPE_BUILTINS: &[&str] = &[
+    "HashMap",
+    "HashSet",
+    "BTreeMap",
+    "BTreeSet",
+    "VecDeque",
+    "Cow",
+    "Cell",
+    "RefCell",
+    "Mutex",
+    "RwLock",
+    "Weak",
+    "Pin",
+    "PhantomData",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "Send",
+    "Sync",
+    "Sized",
+    "Unpin",
+    "Clone",
+    "Copy",
+    "Default",
+    "Debug",
+    "Drop",
+    "Eq",
+    "PartialEq",
+    "Ord",
+    "PartialOrd",
+    "Hash",
+    "From",
+    "Into",
+    "AsRef",
+    "AsMut",
+    "Iterator",
+    "IntoIterator",
+    "ToString",
+    "ToOwned",
+];
+
+/// The `type_refs` hook (`signature-type-edges` D3, D4): the parameter
+/// types, return type, type-parameter bounds, and `where` clause of a
+/// function; the type of a named field; the tuple fields of a struct; the
+/// variant fields of an enum; the target of a type alias.
+fn type_refs(ctx: &ExtractCtx, node: Node) -> Vec<String> {
+    let field = |f: &str| node.child_by_field_name(f);
+    let mut positions: Vec<Node> = Vec::new();
+    match node.kind() {
+        "function_item" | "function_signature_item" => {
+            positions.extend(field("type_parameters"));
+            if let Some(ps) = field("parameters") {
+                let mut c = ps.walk();
+                positions.extend(
+                    ps.named_children(&mut c)
+                        .filter(|p| p.kind() == "parameter")
+                        .filter_map(|p| p.child_by_field_name("type")),
+                );
+            }
+            positions.extend(field("return_type"));
+            let mut c = node.walk();
+            positions.extend(node.named_children(&mut c).filter(|k| k.kind() == "where_clause"));
+        }
+        "field_declaration" | "type_item" => positions.extend(field("type")),
+        "struct_item" => positions.extend(field("body").filter(|b| b.kind() == "ordered_field_declaration_list")),
+        "enum_item" => {
+            if let Some(list) = field("body") {
+                let mut c = list.walk();
+                positions.extend(
+                    list.named_children(&mut c)
+                        .filter(|v| v.kind() == "enum_variant")
+                        .filter_map(|v| v.child_by_field_name("body")),
+                );
+            }
+        }
+        _ => return Vec::new(),
+    }
+    let mut t = TypeNames::new(ctx.spec.hooks.keyword_table(), RUST_TYPE_BUILTINS);
+    // Type parameters of the def and its enclosing items; `Self` names the
+    // head of the nearest enclosing `impl` type or the enclosing struct,
+    // enum, or union, and nothing in a trait.
+    let mut self_name = None;
+    let mut self_decided = false;
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        for name in type_params(ctx, n) {
+            t.param(name);
+        }
+        if !self_decided {
+            self_decided = true;
+            self_name = match n.kind() {
+                "impl_item" => n.child_by_field_name("type").and_then(|ty| type_head(ctx, ty)),
+                "struct_item" | "enum_item" | "union_item" => {
+                    n.child_by_field_name("name").map(|nm| node_text(nm, ctx.src))
+                }
+                "trait_item" => None,
+                _ => {
+                    self_decided = false;
+                    None
+                }
+            };
+        }
+        cur = n.parent();
+    }
+    for p in positions {
+        walk_type(ctx, p, &mut t, self_name.as_deref());
+    }
+    t.finish()
+}
+
+/// The head name of an impl type: `GraphRepo` for `GraphRepo`, `W<T>`, and
+/// `crate::repo::GraphRepo`; nothing for `&T` or `[T]`.
+fn type_head(ctx: &ExtractCtx, ty: Node) -> Option<String> {
+    match ty.kind() {
+        "type_identifier" => Some(node_text(ty, ctx.src)),
+        "generic_type" => type_head(ctx, ty.child_by_field_name("type")?),
+        "scoped_type_identifier" => ty.child_by_field_name("name").map(|n| node_text(n, ctx.src)),
+        _ => None,
+    }
+}
+
+/// D4 Rust name rule over one type position. `Self` is replaced before the
+/// keyword drop (it is a row keyword).
+fn walk_type(ctx: &ExtractCtx, n: Node, t: &mut TypeNames, self_name: Option<&str>) {
+    match n.kind() {
+        "type_identifier" => {
+            let name = node_text(n, ctx.src);
+            match (name.as_str(), self_name) {
+                ("Self", Some(s)) => t.push(s.to_owned()),
+                ("Self", None) => {}
+                _ => t.push(name),
+            }
+            return;
+        }
+        "scoped_type_identifier" => {
+            // An associated type (`Self::Err`, `T::Item`, `T::A::B`,
+            // `<T as Tr>::X`) names no type: the first path segment decides.
+            let mut head = n.child_by_field_name("path");
+            while let Some(p) = head.filter(|p| p.kind() == "scoped_identifier") {
+                head = p.child_by_field_name("path");
+            }
+            let assoc = head.is_some_and(|p| {
+                p.kind() == "bracketed_type"
+                    || (p.kind() == "identifier" && {
+                        let head = node_text(p, ctx.src);
+                        head == "Self" || t.is_param(&head)
+                    })
+            });
+            if !assoc && let Some(name) = n.child_by_field_name("name") {
+                t.push(node_text(name, ctx.src));
+            }
+            return;
+        }
+        // `Item = X`: the binding name is no type; its type is.
+        "type_binding" => {
+            if let Some(ty) = n.child_by_field_name("type") {
+                walk_type(ctx, ty, t, self_name);
+            }
+            return;
+        }
+        "macro_invocation" => return,
+        _ => {}
+    }
+    let mut c = n.walk();
+    let kids: Vec<Node> = n.named_children(&mut c).collect();
+    for k in kids {
+        walk_type(ctx, k, t, self_name);
+    }
+}

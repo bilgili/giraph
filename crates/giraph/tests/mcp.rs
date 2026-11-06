@@ -1,0 +1,295 @@
+//! The MCP protocol over a pipe to `giraph mcp` (add-mcp-query-server D12,
+//! task 6.1): handshake, tool list, malformed and over-long lines, unknown
+//! methods, tool results and errors, ping during a call, the deadline, a
+//! cancel, and the end of input.
+
+mod common;
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+use common::{Env, write};
+use serde_json::{Value, json};
+
+struct Mcp {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<Value>,
+}
+
+impl Mcp {
+    fn start(e: &Env, src: &Path, env: &[(&str, &str)]) -> Mcp {
+        let mut child = e
+            .cmd(env!("CARGO_BIN_EXE_giraph"), src)
+            .args(["mcp", "--store", "memory:"])
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let v = serde_json::from_str(&line).unwrap_or_else(|_| panic!("stdout line is not JSON: {line}"));
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        });
+        let stdin = child.stdin.take();
+        Mcp { child, stdin, lines }
+    }
+
+    fn send_raw(&mut self, bytes: &[u8]) {
+        let w = self.stdin.as_mut().unwrap();
+        w.write_all(bytes).unwrap();
+        w.flush().unwrap();
+    }
+
+    fn send(&mut self, v: Value) {
+        let mut line = serde_json::to_vec(&v).unwrap();
+        line.push(b'\n');
+        self.send_raw(&line);
+    }
+
+    fn next(&self, timeout: Duration) -> Option<Value> {
+        self.lines.recv_timeout(timeout).ok()
+    }
+
+    /// The response with `id`, skipping notifications.
+    fn response(&self, id: i64) -> Value {
+        loop {
+            let v = self
+                .next(Duration::from_secs(20))
+                .unwrap_or_else(|| panic!("no response {id}"));
+            if v["id"] == json!(id) {
+                return v;
+            }
+        }
+    }
+
+    fn handshake(&mut self) -> Value {
+        self.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}));
+        let r = self.response(0);
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        r
+    }
+
+    fn call(&mut self, id: i64, tool: &str, args: Value) -> Value {
+        self.send(
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": args}}),
+        );
+        self.response(id)
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn source(e: &Env) -> PathBuf {
+    let src = e.bare_source();
+    write(
+        &src,
+        "a.py",
+        "def f():\n    return 1\n\nclass C:\n    def m(self):\n        f()\n",
+    );
+    e.commit(&src, "one");
+    e.init(&src);
+    src
+}
+
+/// Spec scenarios "Handshake and tool list", "Malformed line", "Large
+/// result"-adjacent line limit, unknown method, tool results and errors.
+#[test]
+fn handshake_tools_and_line_rules() {
+    let e = Env::new();
+    let src = source(&e);
+    let mut m = Mcp::start(&e, &src, &[]);
+    let init = m.handshake();
+    assert_eq!(init["result"]["protocolVersion"], json!("2025-06-18"), "{init}");
+    assert!(init["result"]["capabilities"]["tools"].is_object(), "{init}");
+    assert_eq!(init["result"]["serverInfo"]["name"], json!("giraph"));
+
+    m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let list = m.response(1);
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "graph_status",
+            "search_nodes",
+            "get_node",
+            "callers",
+            "callees",
+            "impact",
+            "file_graph",
+            "commit_changes",
+            "history"
+        ]
+    );
+
+    m.send_raw(b"this is not json\n");
+    let parse = m.next(Duration::from_secs(10)).unwrap();
+    assert_eq!(parse["error"]["code"], json!(-32700), "{parse}");
+    let mut long = vec![b' '; (1 << 20) + 16];
+    long.push(b'\n');
+    m.send_raw(&long);
+    let too_long = m.next(Duration::from_secs(10)).unwrap();
+    assert_eq!(too_long["error"]["code"], json!(-32600), "{too_long}");
+
+    m.send(json!({"jsonrpc": "2.0", "id": 2, "method": "no/such/method"}));
+    assert_eq!(m.response(2)["error"]["code"], json!(-32601));
+
+    let st = m.call(3, "graph_status", json!({}));
+    let view = &st["result"]["structuredContent"]["view"];
+    assert_eq!(view["exact"], json!(true), "{st}");
+    assert_eq!(st["result"]["isError"], json!(false));
+    let text = st["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        st["result"]["structuredContent"]
+    );
+
+    let bad = m.call(4, "callers", json!({"id": "ee".repeat(16)}));
+    assert_eq!(bad["result"]["isError"], json!(true), "{bad}");
+    assert!(
+        bad["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown node")
+    );
+}
+
+/// Spec scenario "Standard input closes": exit status 0.
+#[test]
+fn closing_input_exits_zero() {
+    let e = Env::new();
+    let src = source(&e);
+    let mut m = Mcp::start(&e, &src, &[]);
+    m.handshake();
+    m.stdin = None;
+    let status = m.child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    let mut early = Mcp::start(&e, &src, &[]);
+    early.stdin = None;
+    assert!(early.child.wait().unwrap().success(), "input closed before initialize");
+}
+
+/// Spec scenarios "Ping during a long call" and "Cancelled call", and the
+/// tool deadline (`GIRAPH_MCP_DEADLINE_SECS`).
+#[test]
+fn ping_during_a_call_cancel_and_deadline() {
+    let e = Env::new();
+    let src = source(&e);
+    let mut m = Mcp::start(
+        &e,
+        &src,
+        &[("GIRAPH_MCP_PAUSE_MS", "3000"), ("GIRAPH_MCP_DEADLINE_SECS", "1")],
+    );
+    m.handshake();
+
+    m.send(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "graph_status", "arguments": {}}}));
+    m.send(json!({"jsonrpc": "2.0", "id": 11, "method": "ping"}));
+    let first = m.next(Duration::from_secs(10)).unwrap();
+    assert_eq!(first["id"], json!(11), "ping answers before the call ends: {first}");
+    let timed_out = m.response(10);
+    assert_eq!(timed_out["result"]["isError"], json!(true));
+    assert_eq!(timed_out["result"]["content"][0]["text"], json!("timed out"));
+
+    m.send(json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "graph_status", "arguments": {}}}));
+    m.send(
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 12, "reason": "test"}}),
+    );
+    m.send(json!({"jsonrpc": "2.0", "id": 13, "method": "ping"}));
+    assert_eq!(m.response(13)["id"], json!(13));
+    while let Some(v) = m.next(Duration::from_secs(4)) {
+        assert_ne!(v["id"], json!(12), "a cancelled call gets no response: {v}");
+    }
+}
+
+/// Task 6.3: a commit during a server call gets its tag at once. The server
+/// takes no graph lock, so the hook never waits for it (D2).
+#[test]
+fn hook_is_not_blocked_by_a_call() {
+    let e = Env::new();
+    let src = source(&e);
+    let graph = e.root().join("src-graph");
+    let mut m = Mcp::start(&e, &src, &[("GIRAPH_MCP_PAUSE_MS", "3000")]);
+    m.handshake();
+    m.send(json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "graph_status", "arguments": {}}}));
+    std::thread::sleep(Duration::from_millis(300));
+    write(&src, "b.py", "def g():\n    pass\n");
+    let t0 = std::time::Instant::now();
+    let sha = e.commit(&src, "during a call");
+    assert!(
+        t0.elapsed() < Duration::from_secs(3),
+        "the commit waited: {:?}",
+        t0.elapsed()
+    );
+    assert!(e.tag(&graph, &sha).is_some(), "post-commit tagged the commit");
+    assert_eq!(m.response(20)["result"]["isError"], json!(false));
+}
+
+/// Task 6.3, static: no server module names the graph lock (D2).
+#[test]
+fn server_modules_never_take_the_graph_lock() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![root.join("view.rs"), root.join("read.rs")];
+    // Recursive: `store/vector/` (add-embedding-store) is a subdirectory.
+    let mut dirs: Vec<_> = ["serve", "store", "query"].iter().map(|d| root.join(d)).collect();
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).unwrap().flatten() {
+            let p = f.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        for word in ["GraphLock", "repo.lock(", "LOCK_TIMEOUT", "run_write"] {
+            assert!(!text.contains(word), "{} names {word}", f.display());
+        }
+    }
+}
+
+/// Task 6.8: only `giraph mcp` builds an async runtime; the hooks, the
+/// watcher, and the other commands keep the v1 start path.
+#[test]
+fn only_the_mcp_command_builds_a_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let main = std::fs::read_to_string(root.join("main.rs")).unwrap();
+    assert_eq!(main.matches("runtime::Builder").count(), 1);
+    let at = main.find("runtime::Builder").unwrap();
+    let mcp = main.find("fn mcp(").expect("fn mcp");
+    let next = main[mcp + 1..].find("\nfn ").map_or(main.len(), |i| mcp + 1 + i);
+    assert!(mcp < at && at < next, "the runtime is built inside fn mcp only");
+    for f in ["hook.rs", "supervise.rs", "backfill.rs", "init.rs", "install.rs"] {
+        let text = std::fs::read_to_string(root.join(f)).unwrap();
+        assert!(!text.contains("tokio"), "{f} uses tokio");
+    }
+    for f in std::fs::read_dir(root.join("watch")).unwrap().flatten() {
+        assert!(
+            !std::fs::read_to_string(f.path()).unwrap().contains("tokio"),
+            "{}",
+            f.path().display()
+        );
+    }
+}

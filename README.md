@@ -1,0 +1,308 @@
+# GiRaph
+
+giraph builds a graph of the code in a git repository and keeps the graph current. The graph has one node for each file, folder, module, class, function, method, and variable. It has edges for definitions, containment, imports, calls, inheritance, implementation, and renames.
+
+giraph stores the graph in a second git repository, the graph repository. Each commit of your source repository adds one commit to the graph repository. You can read the graph of any commit, and you can read the graph of your uncommitted edits.
+
+An MCP (Model Context Protocol) server gives programs and agents queries over the graph: search, callers, callees, impact, and the graph of one file. An optional embedding store adds search by meaning.
+
+## Contents
+
+- [What giraph records](#what-giraph-records)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Commands](#commands)
+- [The graph repository](#the-graph-repository)
+- [Hooks](#hooks)
+- [The watcher](#the-watcher)
+- [Share a graph](#share-a-graph)
+- [The MCP server](#the-mcp-server)
+- [Search by meaning](#search-by-meaning)
+- [Configuration](#configuration)
+- [Linked worktrees](#linked-worktrees)
+- [Remove giraph](#remove-giraph)
+- [More documentation](#more-documentation)
+
+## What giraph records
+
+**Nodes.** Each node has a kind: `File`, `Folder`, `Module`, `Class`, `Function`, `Method`, or `Variable`. A node has a qualified name (`qn`), a name, a file, a line span, and a hash of its body. The id of a node is a hash of its structural key, so the same code gives the same id in every clone.
+
+**Edges.** An edge has a kind:
+
+| Edge | Meaning |
+|---|---|
+| `DEFINES` | A file or class defines a symbol. |
+| `CONTAINS` | A folder contains a file. |
+| `IMPORTS` | A file imports a module. |
+| `CALLS` | A call that an import or a local definition proves. |
+| `USAGE` | A use of a name that nothing proves. |
+| `INHERITS` | A class inherits from a class. |
+| `IMPLEMENTS` | A class implements an interface. |
+| `TYPE_REF` | A function, method, field, or type names a type in its signature. The target is the type name. Rust, TypeScript, and Python only. |
+| `RENAMED_FROM` | A file or symbol has a new name or path and the same body. |
+
+For Python and TypeScript, an import or a local definition decides if a call is a `CALLS` edge or a `USAGE` edge.
+
+**Languages.** The default build reads more than 150 languages. `docs/port-status.md` lists them. Eight very large grammars (COBOL, Crystal, Fortran, Lean, ObjectScript routine, ObjectScript UDL, SQL, and Verilog) need the build feature `all-languages`.
+
+**Determinism.** The same source commit and the same giraph version always give the same bytes. The fold of all deltas along the history of a commit equals a full index of that commit.
+
+## Install
+
+giraph runs on Linux (x86_64) and on macOS (Apple silicon). It needs `git` 2.31 or newer on `PATH`. Windows is not supported. On Windows, run the Linux package in WSL2 (Windows Subsystem for Linux).
+
+### From a release package
+
+1. Download the archive for your system from the releases page. The archive name is `giraph-<version>-<target>.tar.gz`.
+2. Check the file: `sha256sum -c --ignore-missing SHA256SUMS`.
+3. Extract it: `tar -xzf giraph-<version>-<target>.tar.gz`.
+4. Put the `giraph` file in a directory on your `PATH`.
+
+The Linux package needs glibc (the GNU C library) 2.39 or newer (Ubuntu 24.04 or newer, Debian 13 or newer). The macOS package needs macOS 14 or newer. On macOS, a browser download has a quarantine flag. Remove it with `xattr -d com.apple.quarantine giraph`. `docs/release.md` has the details.
+
+### From source
+
+The build needs Rust. The file `rust-toolchain.toml` names the version, and `rustup` installs it for you. The grammar sources are in a git submodule, so clone with submodules:
+
+```sh
+git clone --recurse-submodules <repository-url> giraph
+cd giraph
+cargo build --release
+```
+
+The binary is `target/release/giraph`. These cargo features change the build:
+
+| Feature | Effect |
+|---|---|
+| `all-languages` | Links the eight languages with very large grammars. |
+| `embed` | Adds `giraph embed`, `giraph search`, and the MCP tool `semantic_search`. See [Search by meaning](#search-by-meaning). |
+| `vector-postgres` | Adds the Postgres vector store. It turns on `embed`. |
+
+Example: `cargo build --release --features all-languages`.
+
+## Quick start
+
+Run these commands in a git repository that has at least one commit.
+
+1. Create the graph repository and install the hooks:
+
+   ```sh
+   giraph init
+   ```
+
+   The command prints the path of the graph repository, where the path came from, the graph commit, and the source commit:
+
+   ```
+   graph repository /home/you/app-graph (from default) at 9d9f7d8… for c842287…
+   ```
+
+2. Commit as usual. Each commit adds a commit to the graph repository. Check it:
+
+   ```sh
+   git commit -am "change"
+   git notes --ref codegraph show HEAD      # the graph commit of HEAD
+   git -C ../app-graph tag                  # one tag, src/<sha>, for each commit
+   ```
+
+3. Optional: build the graph of old commits. `--since` follows the first-parent chain; `--all` covers every commit that `HEAD` reaches, also the commits of merged branches:
+
+   ```sh
+   giraph backfill --since HEAD~50
+   giraph backfill --all
+   ```
+
+4. Optional: start the watcher. It keeps the graph of your uncommitted edits:
+
+   ```sh
+   giraph watch -d
+   ```
+
+5. Start the MCP server from your MCP client. See [The MCP server](#the-mcp-server).
+
+## Commands
+
+Run `giraph` with no arguments to print the usage. A usage error exits with status 2. Any other error exits with status 1 and prints one line.
+
+| Command | What it does |
+|---|---|
+| `giraph --version` (or `-V`) | Prints the version, for example `giraph 0.13.0`. It works in any directory. |
+| `giraph init [--graph-repo <path>]` | Creates the graph repository, writes the graph of `HEAD` as the first delta, tags it `src/<HEAD>`, and installs the hooks. |
+| `giraph install [--force]` | Installs the four hooks only. `init` runs it for you. |
+| `giraph backfill [--since <rev>]` | Tags each commit on the first-parent chain from `<rev>` up to the commit before `HEAD`, with one delta each; a commit that changes no parsed file gets an alias tag and no delta. |
+| `giraph backfill --all` | Tags each commit reachable from `HEAD` that has no tag, parents before children, with one delta against its first parent; a commit that changes no parsed file gets an alias tag and no delta. During a rebase or a bisect it also tags the commits that git later drops. It writes no embed queue line: run `giraph embed --rev <rev>` for a backfilled commit. |
+| `giraph watch [-d \| --stop]` | Runs the watcher in the foreground, starts it detached (`-d`), or stops it (`--stop`). |
+| `giraph index <path> [--rev <rev>] [-o <file>]` | Prints the full delta of the tree at `<rev>` (default `HEAD`) to standard output or to a file. It needs no graph repository. |
+| `giraph push [<remote>]` | Sends the graph tags and the notes to a remote (default `origin`). |
+| `giraph fetch [<remote>]` | Fetches graph tags and notes from a remote and adopts the tags that pass the checks. |
+| `giraph mcp [--store <url>] [--vectors <url>] [--model <name>]` | Runs the MCP server on standard input and output. |
+| `giraph embed [--rev <rev>] [--model <name>] [--vectors <url>]` | Embeds the nodes of a graph. Needs the feature `embed`. |
+| `giraph embed --queue` | Embeds the commits that the hooks queued. Needs the feature `embed`. |
+| `giraph search <text> [--rev <rev>] [--k <n>]` | Prints the nodes nearest in meaning to `<text>`. Needs the feature `embed`. |
+| `giraph hook <name>` | Runs one hook. Git calls it. You do not run it. |
+
+## The graph repository
+
+By default, the graph repository is the directory `<repo>-graph` next to your source repository. For example, the graph of `~/p/app` is in `~/p/app-graph`. You can choose another place:
+
+1. `giraph init --graph-repo <path>` sets the path.
+2. A file `.giraph.toml` in the source repository can hold the line `graph_repo = "../somewhere"`. The path must be relative and must stay inside the parent directory of the source repository.
+
+`init` stores the absolute path in the git config key `giraph.graphRepo` of the source repository. Every later command reads that key.
+
+The graph repository holds these things:
+
+| Item | Content |
+|---|---|
+| `deltas/<source sha>.jsonl` | The changes that one source commit makes to the graph. One JSON object for each line. |
+| Graph commits | One for each source commit. The subject is `src <source sha>`. |
+| Tag `src/<source sha>` | Points at the graph commit of that source commit. The tag is the record of truth. |
+| `deltas/WORKING.jsonl` | The delta of your uncommitted edits. Only the watcher writes it. Git shows it as untracked. |
+
+The source repository holds a note for each source commit, in `refs/notes/codegraph`. The note names the graph commit and the source commit. It mirrors the tag. Read it with `git notes --ref codegraph show <sha>`.
+
+A delta lists `add_node`, `remove_node`, and edge operations. The graph of a commit is the fold of the deltas along its history. Commits that change no supported source file get a tag that points at the graph commit of their parent.
+
+## Hooks
+
+`giraph install` adds one line that calls `giraph hook <name>` to four git hooks:
+
+| Hook | What giraph does |
+|---|---|
+| `post-commit` | Computes the delta against the parent, commits it to the graph repository, and tags it. |
+| `post-merge` | Computes one delta against the first parent for the merge commit. |
+| `post-rewrite` | After `git commit --amend` or `git rebase`, computes a delta for each new commit. The old tags stay. |
+| `post-checkout` | Moves the graph `HEAD` to the graph commit of the checked out commit. If the tag is missing, it computes the delta from the nearest tagged ancestor. |
+
+The hooks never block git. Each hook line ends with `|| true`, and the handler always exits with status 0. A hook that needs more than 20 seconds is stopped, with its git children. Set `GIRAPH_DEADLINE_SECS` to change the limit. A hook writes its errors to `hook.log` in the directory `<git dir>/giraph` and prints one line to standard error.
+
+`install` follows these rules:
+
+- It writes the hooks to `core.hooksPath` if you set it, else to `<git dir>/hooks`. A `core.hooksPath` from the global or system config needs `--force`.
+- If a hook file does not exist, `install` creates it.
+- If a hook file exists and starts with a `sh`, `bash`, `dash`, or `zsh` shebang, `install` appends its line. Any other existing file is refused, and no hook changes.
+- `install` never replaces a file.
+
+## The watcher
+
+The watcher keeps `deltas/WORKING.jsonl` equal to the delta of your working tree against `HEAD`. It reacts to file changes and updates the file in about 2 seconds. A commit removes the file.
+
+| Command | Effect |
+|---|---|
+| `giraph watch` | Runs in the foreground. Stop it with Ctrl+C. |
+| `giraph watch -d` | Starts a detached watcher and prints its process id (pid). |
+| `giraph watch --stop` | Stops the watcher and removes `WORKING.jsonl`. |
+
+Nothing starts the watcher for you. Each source worktree can have one watcher. A second start fails and names the running pid. The watcher keeps its files in `<git dir>/giraph`: a lock file, a stop socket, and a log.
+
+## Share a graph
+
+`giraph push` and `giraph fetch` use a remote of the same name in two repositories:
+
+- The graph repository needs the remote. It receives the tags `src/<sha>`.
+- The source repository needs the remote. It receives the notes in `refs/notes/codegraph`.
+
+```sh
+git -C ../app-graph remote add origin <graph-remote-url>
+giraph push
+```
+
+`push` sends the notes only for graph commits that the remote already has. `fetch` adopts a remote tag only when it passes these checks:
+
+- The chain of commits is well formed.
+- The engine version matches.
+- The fold of the chain equals a full index of the source commit.
+
+If a local tag for the same source commit differs, the local tag stays and `fetch` prints a line for the conflict. After a fetch, every note names the graph commit of the local tag.
+
+## The MCP server
+
+`giraph mcp` runs a Model Context Protocol server on standard input and output. It answers from the graph of the commit that your worktree has checked out. When the watcher runs, it adds your uncommitted edits. The server only reads the graph repository and never changes it.
+
+Add it to an MCP client. For Claude Code, put this in `.mcp.json` in the source repository:
+
+```json
+{
+  "mcpServers": {
+    "giraph": { "command": "giraph", "args": ["mcp"] }
+  }
+}
+```
+
+The server has these tools:
+
+| Tool | What it returns |
+|---|---|
+| `graph_status` | Which graph answers, the counts of nodes, edges, and deps, and the engine fingerprints. |
+| `search_nodes` | Nodes whose name or qualified name matches a query (substring, prefix, or exact). `shape: "names"` gives `{id, kind, name, qn, file, span}` per node. |
+| `get_node` | One node, by `id` or by `qn`, with its edge counts. |
+| `callers` | The nodes that call a node. `shape: "names"` gives `{kind, id, name, file}` per caller. |
+| `callees` | The nodes that a node calls. `shape: "names"` gives `{kind, id, name, file}` or `{kind, to_name}` per callee. |
+| `impact` | The nodes that reach a node through reverse edges, with their depth. `kinds: ["TYPE_REF"]` with `include_unproven: true` lists the symbols that take, return, or hold a type. `shape: "files"` gives one `{file, depth, count}` per affected file; `shape: "names"` gives `{id, name, kind, file, depth}` per node. |
+| `file_graph` | The nodes of a file, their edges, and the edges from other files. `shape: outline` gives the member names by kind with their first lines; `shape: names` gives the members with their ids; `shape: edges` gives the edges and deps without the nodes; `edge_kinds` keeps only some edge kinds. |
+| `commit_changes` | What one commit added, changed, and removed, by name and grouped by file. A function that only moved lines is a count, not a change. |
+| `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file. |
+| `semantic_search` | The nodes nearest in meaning to a text. Needs the feature `embed`. |
+
+Each answer but `commit_changes` and `history` has a `view` block. It names the source commit, whether the graph is exact for it, and whether the answer includes uncommitted edits; `graph_status` also names the graph commit that answered. A tool call that takes more than 60 seconds ends with the error `timed out`. Set `GIRAPH_MCP_DEADLINE_SECS` to change that.
+
+The server keeps a cache of the graph in an index store: a SQLite file for each worktree under `<graph repo>/.git/giraph/index/`. You can delete the cache at any time. `docs/mcp-server.md` describes the tool parameters, the limits, and how to select another store.
+
+## Search by meaning
+
+The embedding store adds search by meaning. giraph embeds the body of each class, function, method, and variable with a local model, and keeps the vectors in a vector store (SQLite or Postgres with pgvector). Build giraph with the feature `embed`, then select a vector store:
+
+```sh
+git config giraph.vectorUrl sqlite:
+giraph watch -d                  # embeds each new commit in the background
+giraph search "parse a config file" --k 5
+```
+
+`docs/embedding-store.md` describes the models, the Postgres store, and the queue.
+
+## Configuration
+
+giraph reads these settings. For a setting with more than one source, the first source in the list wins.
+
+| Setting | Sources |
+|---|---|
+| Graph repository path | `--graph-repo`, git config `giraph.graphRepo`, `.giraph.toml` key `graph_repo`, the default `<repo>-graph` |
+| Index store of the MCP server | `--store`, `GIRAPH_INDEX_URL`, git config `giraph.indexUrl`, the default `sqlite:` |
+| Vector store | `--vectors`, `GIRAPH_VECTOR_URL`, git config `giraph.vectorUrl` |
+| Embedding model | `--model`, `GIRAPH_EMBED_MODEL`, git config `giraph.embedModel` |
+| Embedding precision | `--precision`, `GIRAPH_EMBED_PRECISION`, git config `giraph.embedPrecision`, the default `fp16` for the default model, else `fp32` |
+| Embedding token limit | `--max-tokens`, `GIRAPH_EMBED_MAX_TOKENS`, git config `giraph.embedMaxTokens`, the default `1536` |
+| Embedding memory budget | `--max-memory`, `GIRAPH_EMBED_MAX_MEMORY`, git config `giraph.embedMaxMemory`, the default `8g` |
+
+| Environment variable | Use |
+|---|---|
+| `GIRAPH_DEADLINE_SECS` | The time limit of a hook, in seconds. The default is 20. |
+| `GIRAPH_MCP_DEADLINE_SECS` | The time limit of one MCP tool call. The default is 60. |
+| `GIRAPH_INDEX_NAMESPACE` | The namespace of the slots in a shared index store. |
+| `GIRAPH_EMBED_DEADLINE_SECS` | The time limit of one embed run that the watcher starts. The default is 1800. |
+
+Do not put a password in a git config key or in `.giraph.toml`. giraph refuses such a URL. A Postgres store reads its password from `PGPASSWORD` or `~/.pgpass`.
+
+## Linked worktrees
+
+One graph repository serves all worktrees of a source repository. Each source worktree has its own graph worktree with its own graph `HEAD` and its own `WORKING.jsonl`. Tags, notes, and objects are shared. A commit in one worktree never changes the working delta of another worktree. giraph creates the graph worktree for a new source worktree, and removes it when the source worktree is gone.
+
+## Remove giraph
+
+1. Stop the watcher: `giraph watch --stop`.
+2. Delete the lines that name `giraph` from the four hook files (`post-commit`, `post-merge`, `post-rewrite`, `post-checkout`).
+3. Remove the config key: `git config --unset giraph.graphRepo`.
+4. Delete the graph repository directory.
+5. Optional: delete the notes with `git update-ref -d refs/notes/codegraph`.
+
+## More documentation
+
+| File | Content |
+|---|---|
+| `docs/mcp-server.md` | The MCP tools, the view block, and the index store. |
+| `docs/embedding-store.md` | Embeddings, models, vector stores, and the queue. |
+| `docs/release.md` | The release packages and how to publish them. |
+| `docs/port-status.md` | The languages and their state. |
+| `openspec/specs/` | The specifications of each part. |
+| `THIRD_PARTY_NOTICES` | Licenses of ported code and grammars. |
+
+giraph is licensed under the MIT license, as `Cargo.toml` declares.

@@ -1,0 +1,24 @@
+# Third-party licenses
+
+This file lists the licenses of the Rust crates linked into this binary.
+Each distinct license text appears once, followed by the crates that use it.
+
+## Overview
+
+{{#each overview}}
+- {{name}}: {{count}} crates
+{{/each}}
+{{#each licenses}}
+
+## {{name}}
+
+Used by:
+
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+````text
+{{{text}}}
+````
+{{/each}}

@@ -1,0 +1,322 @@
+//! Python resolver (design D5, task 5.2). Semantics follow CPython import
+//! rules and upstream `py_lsp.c` import binding (codebase-memory-mcp @
+//! d4980ad7570b, MIT) without its type inference:
+//!
+//! - Module search: package `m/__init__.py` before module `m.py`; neither
+//!   gives a namespace package `m/`. Absolute imports search the roots: the
+//!   repository root, then the roots that `pyproject.toml` declares
+//!   (`[tool.setuptools.packages.find] where`, `package-dir = {"" = ...}`,
+//!   poetry `from = ...`). The first root where the module is a file wins.
+//! - Relative imports: one dot is the importer's package (its directory).
+//! - Module scope (namespace facts, last binding wins): a `def`/`class`, an
+//!   import (`from m import x` follows `x` in `m`: binding first, then the
+//!   submodule `m.x`), a shadowing assignment (unproven). With no binding: a
+//!   definition of that QN (a def inside a compound statement), then the star
+//!   imports, last first, each limited by `__all__` when the target sets it,
+//!   else by the public-name rule.
+//! - Bindings come from `FileFacts::py_namespace`. An UNKNOWN fact binds no
+//!   name, so a binding before it stays valid (upstream withholds proof).
+//! - Re-exports through `__init__.py` are bindings of the package module, so
+//!   `from pkg import f` with `from .impl import f` in `pkg/__init__.py`
+//!   proves `pkg/impl.py`'s `f`.
+
+use std::sync::Arc;
+
+use crate::resolve::{
+    Lang, Lookup, MAX_DEPTH, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn,
+};
+use crate::{FileFacts, Import, PyNsFact, PyNsKind};
+
+pub(crate) struct PyResolver;
+
+pub(crate) static PY_RESOLVER: PyResolver = PyResolver;
+
+impl Resolver for PyResolver {
+    fn name(&self) -> &'static str {
+        "python"
+    }
+    // 2: the top-level scope is `def_scope` (def-scope-one-owner D3).
+    fn version(&self) -> u32 {
+        2
+    }
+    fn manifests(&self) -> &'static [&'static str] {
+        &["pyproject.toml"]
+    }
+    fn resolve(&self, file: &FileFacts, view: &mut dyn ModuleView) -> Resolution {
+        run(&mut Py { view, roots: None }, file)
+    }
+}
+
+struct Py<'v> {
+    view: &'v mut dyn ModuleView,
+    /// Package roots, read once per call from `pyproject.toml`.
+    roots: Option<Vec<String>>,
+}
+
+/// The first quoted string after `key` on a `key = ...` line.
+fn quoted_after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let rest = line.trim_start().strip_prefix(key)?.trim_start().strip_prefix('=')?;
+    let i = rest.find(['"', '\''])?;
+    let q = &rest[i..i + 1];
+    let s = &rest[i + 1..];
+    Some(&s[..s.find(q)?])
+}
+
+/// Package roots `pyproject.toml` declares, by a line scan (no TOML parser
+/// in the tree; invalid TOML gives no roots, deterministically).
+/// ponytail: line scan, not TOML; inline tables spanning lines are missed.
+fn pyproject_roots(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        let root = quoted_after(l, "where")
+            .or_else(|| {
+                quoted_after(l, "package-dir").and_then(|_| l.split_once("\"\"").and_then(|(_, r)| quoted_after(r, "")))
+            })
+            .or_else(|| l.find("from").and_then(|i| quoted_after(&l[i..], "from")));
+        if let Some(r) = root.map(|r| r.trim_matches('/')).filter(|r| !r.is_empty() && *r != ".")
+            && !out.iter().any(|o| o == r)
+        {
+            out.push(r.to_owned());
+        }
+    }
+    out
+}
+
+/// `__all__` of a module after its namespace facts: `None` when never set
+/// or deleted, `Some(None)` when set to a value the facts cannot read.
+fn all_of(f: &FileFacts) -> Option<Option<Vec<String>>> {
+    let mut all: Option<Option<Vec<String>>> = None;
+    for n in &f.py_namespace.facts {
+        match n.kind {
+            PyNsKind::AllSet => all = Some(Some(n.names.clone())),
+            PyNsKind::AllAppend => {
+                if let Some(Some(a)) = &mut all {
+                    a.extend(n.names.iter().cloned());
+                } else {
+                    all = Some(None);
+                }
+            }
+            PyNsKind::AllUnknown => all = Some(None),
+            PyNsKind::AllDelete => all = None,
+            _ => {}
+        }
+    }
+    all
+}
+
+/// The module string of an import fact, relative dots included.
+fn import_module(n: &PyNsFact) -> String {
+    let dots = ".".repeat(n.relative_level as usize);
+    let m = if n.binds_root {
+        n.local_name.as_deref()
+    } else {
+        n.module_name.as_deref()
+    };
+    format!("{dots}{}", m.unwrap_or_default())
+}
+
+impl Py<'_> {
+    fn facts(&mut self, path: &str) -> Option<Arc<FileFacts>> {
+        self.view.facts(path)
+    }
+
+    fn roots(&mut self) -> Vec<String> {
+        if self.roots.is_none() {
+            let text = self.view.manifest("pyproject.toml");
+            let mut roots = vec![String::new()];
+            roots.extend(text.map_or_else(Vec::new, |t| pyproject_roots(&String::from_utf8_lossy(&t))));
+            self.roots = Some(roots);
+        }
+        self.roots.clone().unwrap_or_default()
+    }
+
+    /// Submodule `name` of the package directory `dir`.
+    fn submodule(&mut self, dir: &str, name: &str) -> Mod {
+        let pkg = join(dir, name);
+        let init = join(&pkg, "__init__.py");
+        if self.facts(&init).is_some() {
+            return Mod {
+                file: Some(init),
+                dir: Some(pkg),
+            };
+        }
+        let module = format!("{pkg}.py");
+        if self.facts(&module).is_some() {
+            return Mod {
+                file: Some(module),
+                dir: None,
+            };
+        }
+        Mod {
+            file: None,
+            dir: Some(pkg),
+        }
+    }
+
+    /// Dotted module path below the directory `dir`.
+    fn find(&mut self, dir: &str, dotted: &str) -> Option<Mod> {
+        let mut m = Mod {
+            file: None,
+            dir: Some(dir.to_owned()),
+        };
+        for seg in dotted.split('.') {
+            let d = m.dir?;
+            m = self.submodule(&d, seg);
+        }
+        Some(m)
+    }
+
+    /// The module `module` (leading dots: relative) names from `importer`.
+    fn module(&mut self, importer: &str, module: &str) -> Option<Mod> {
+        let rest = module.trim_start_matches('.');
+        let level = module.len() - rest.len();
+        if level > 0 {
+            let mut base = dir_of(importer);
+            for _ in 1..level {
+                base = match base.rsplit_once('/') {
+                    Some((d, _)) => d,
+                    None if !base.is_empty() => "",
+                    None => return None,
+                };
+            }
+            if rest.is_empty() {
+                let init = join(base, "__init__.py");
+                let file = self.facts(&init).map(|_| init);
+                return Some(Mod {
+                    file,
+                    dir: Some(base.to_owned()),
+                });
+            }
+            return self.find(base, rest);
+        }
+        if rest.is_empty() {
+            return None;
+        }
+        let roots = self.roots();
+        let mut first = None;
+        for r in &roots {
+            let Some(m) = self.find(r, rest) else { continue };
+            if m.file.is_some() {
+                return Some(m);
+            }
+            first.get_or_insert(m);
+        }
+        first
+    }
+
+    /// The module scope of `file`: bindings (last wins), then a definition of
+    /// that QN, then the star imports.
+    fn lookup(&mut self, file: &str, name: &str, depth: u32) -> Lookup {
+        if depth > MAX_DEPTH {
+            return Lookup::Bound(None);
+        }
+        let Some(f) = self.facts(file) else {
+            return Lookup::Unbound;
+        };
+        let qn = top_qn(&f, name);
+        // Last binding fact of `name` wins. UNKNOWN barriers bind no name:
+        // ponytail: an UNKNOWN (effect, compound) could rebind it; upstream
+        // withholds proof there, v1 accepts the binding before it.
+        let bound = f.py_namespace.facts.iter().rev().find(|n| {
+            matches!(
+                n.kind,
+                PyNsKind::OwnDef | PyNsKind::ImportModule | PyNsKind::ImportName | PyNsKind::Shadow | PyNsKind::Delete
+            ) && n.local_name.as_deref() == Some(name)
+        });
+        if let Some(n) = bound {
+            let v = match n.kind {
+                PyNsKind::OwnDef => def_val(&f, &qn),
+                PyNsKind::ImportModule => self.module(file, &import_module(n)).map(Val::Module),
+                PyNsKind::ImportName => {
+                    let member = n.member_name.clone().unwrap_or_default();
+                    self.module(file, &import_module(n))
+                        .and_then(|m| self.attr(&m, &member, depth + 1))
+                }
+                _ => None,
+            };
+            return Lookup::Bound(v);
+        }
+        if let Some(v) = def_val(&f, &qn) {
+            return Lookup::Bound(Some(v));
+        }
+        for n in f
+            .py_namespace
+            .facts
+            .iter()
+            .rev()
+            .filter(|n| n.kind == PyNsKind::ImportStar)
+        {
+            let Some(m) = self.module(file, &import_module(n)) else {
+                continue;
+            };
+            let Some(t) = m.file.as_deref().and_then(|p| self.facts(p)) else {
+                continue;
+            };
+            let exported = match all_of(&t) {
+                None => !name.starts_with('_'),
+                Some(Some(a)) => a.iter().any(|x| x == name),
+                Some(None) => false,
+            };
+            if exported && let Some(v) = self.attr(&m, name, depth + 1) {
+                return Lookup::Bound(Some(v));
+            }
+        }
+        Lookup::Unbound
+    }
+}
+
+impl Lang for Py<'_> {
+    fn view(&mut self) -> &mut dyn ModuleView {
+        &mut *self.view
+    }
+
+    fn scope(&mut self, file: &str, name: &str, depth: u32) -> Lookup {
+        self.lookup(file, name, depth)
+    }
+
+    /// A module attribute: a binding of the module, else (package) the
+    /// submodule of that name (`from pkg import mod`).
+    fn attr(&mut self, m: &Mod, name: &str, depth: u32) -> Option<Val> {
+        if let Some(f) = &m.file
+            && let Lookup::Bound(v) = self.lookup(f, name, depth)
+        {
+            return v;
+        }
+        let dir = m.dir.clone()?;
+        Some(Val::Module(self.submodule(&dir, name)))
+    }
+
+    /// `import a.b` / `from a.b import c` record the joined path `a.b[.c]`;
+    /// the longest prefix that is a module file is the imported module.
+    fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String> {
+        let p = i.module_path.as_str();
+        let rest = p.trim_start_matches('.');
+        let dots = &p[..p.len() - rest.len()];
+        let segs: Vec<&str> = if rest.is_empty() {
+            Vec::new()
+        } else {
+            rest.split('.').collect()
+        };
+        let min = usize::from(dots.is_empty());
+        for k in (min..=segs.len()).rev() {
+            let module = format!("{dots}{}", segs[..k].join("."));
+            if let Some(f) = self.module(&file.path, &module).and_then(|m| m.file) {
+                return Some(f);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pyproject_roots;
+
+    #[test]
+    fn pyproject_roots_by_line_scan() {
+        let t = "[tool.setuptools.packages.find]\nwhere = [\"src\"]\n[tool.setuptools]\npackage-dir = {\"\" = \"lib\"}\n[tool.poetry]\npackages = [{ include = \"x\", from = \"py\" }]\n";
+        assert_eq!(pyproject_roots(t), ["src", "lib", "py"]);
+        assert!(pyproject_roots("not toml {{").is_empty());
+    }
+}

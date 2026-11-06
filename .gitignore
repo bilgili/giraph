@@ -1,0 +1,6 @@
+/target
+/.giraph/
+/.omc/state/
+/openspec/changes/*/states/
+/dist-out/
+__pycache__/

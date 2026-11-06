@@ -1,0 +1,62 @@
+[package]
+name = "giraph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gg-extract.workspace = true
+blake3.workspace = true
+serde_json.workspace = true
+# Embedding model (add-embedding-store D14). Optional: `ort` downloads ONNX
+# Runtime at build time, so the default build stays offline. Pinned: its
+# version is an input of `model_fp` (`embed::model::FASTEMBED_VERSION`).
+fastembed = { version = "=7.5.0", default-features = false, features = ["ort-download-binaries-native-tls", "hf-hub-native-tls"], optional = true }
+# Model file download and cache; the same version and features as fastembed.
+hf-hub = { version = "0.5", default-features = false, features = ["ureq", "native-tls"], optional = true }
+# The CPU execution provider option that turns the ONNX Runtime memory arena
+# off (fix-embed-token-batching D3); fastembed does not re-export it. Same
+# version as fastembed's dependency.
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true }
+# SQLite vector backend (add-embedding-store D13): `sqlite-vec` builds with
+# SQLITE_CORE, so it links against the bundled SQLite of `sqlx`, whose
+# `libsqlite3-sys` gives `sqlite3_auto_extension`.
+sqlite-vec = { version = "0.1.6", optional = true }
+libsqlite3-sys = { version = "0.37", default-features = false, optional = true }
+notify = "8.2.0"
+libc = "0.2.191"
+# Async index store and MCP server (add-mcp-query-server D15). Only `giraph mcp`
+# starts a runtime; hooks and the watcher stay synchronous.
+tokio = { version = "1.54", features = ["sync", "rt", "macros", "time", "io-util", "io-std"] }
+tokio-stream = "0.1.19"
+# MCP server (add-mcp-query-server D12): the official Rust SDK, handler written by hand.
+rmcp = { version = "3.8", default-features = false, features = ["server"] }
+# SQLite index store (add-mcp-query-server D9); default, so `sqlite:` is the default store.
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"], optional = true }
+
+# Test seams (GIRAPH_CRASH_AT, GIRAPH_WATCH_PAUSE_BEFORE_LOCK_MS,
+# GIRAPH_PAUSE_IN_WRITE_MS) are
+# compiled out unless this feature is on. The self dev-dependency turns it on
+# for `cargo test`, including the binary the integration tests run.
+[features]
+default = ["store-sqlite"]
+store-sqlite = ["dep:sqlx"]
+test-seams = []
+# Link every language, including the heavy opt-in grammars (US-006).
+all-languages = ["gg-extract/all-languages"]
+# Embedding store (add-embedding-store D14): the model, the queue append, and
+# the watcher drain loop. Not default.
+embed = ["dep:fastembed", "dep:hf-hub", "dep:ort", "dep:sqlite-vec", "dep:libsqlite3-sys", "store-sqlite"]
+# Postgres vector backend (add-embedding-store D13, D14; design note I7):
+# `sqlx` Postgres. Vectors cross as `halfvec` text, so no `pgvector` crate.
+vector-postgres = ["embed", "sqlx/postgres"]
+
+[dev-dependencies]
+giraph = { path = ".", features = ["test-seams"] }
+gg-toy-plugin.workspace = true
+proptest.workspace = true
+tempfile = "3"
+# Postgres vector backend tests (add-embedding-store task 3.5): a
+# `pgvector/pgvector:pg17` container. Needs a Docker host.
+testcontainers-modules = { version = "0.15.0", features = ["postgres"] }

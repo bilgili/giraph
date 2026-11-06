@@ -1,0 +1,1168 @@
+//! The server pipeline on real repositories (add-mcp-query-server D2–D4, D8,
+//! D13; tasks 6.2, 6.4, 6.5): view resolution, the slot advance, the working
+//! overlay, and the read-only rule. The MCP protocol layer is tested apart.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::{Daemon, Env, alive, wait_until, write};
+use giraph::serve::{self, Server};
+use serde_json::{Map, Value, json};
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn obj(v: Value) -> Map<String, Value> {
+    v.as_object().cloned().unwrap_or_default()
+}
+
+fn source(e: &Env) -> (PathBuf, PathBuf) {
+    let src = e.bare_source();
+    write(
+        &src,
+        "a.py",
+        "def f():\n    return 1\n\nclass C:\n    def m(self):\n        f()\n",
+    );
+    e.commit(&src, "one");
+    let graph = e.init(&src);
+    (src, graph)
+}
+
+async fn call(s: &Server, tool: &str, args: Value) -> Value {
+    s.call(tool, &obj(args))
+        .await
+        .unwrap_or_else(|e| panic!("{tool}: {}", e.0))
+}
+
+async fn id_of(s: &Server, name: &str) -> Option<String> {
+    let v = call(
+        s,
+        "search_nodes",
+        json!({"query": name, "field": "name", "mode": "exact", "kinds": ["Function", "Method"]}),
+    )
+    .await;
+    v["items"]
+        .as_array()
+        .unwrap()
+        .first()
+        .map(|n| n["id"].as_str().unwrap().to_owned())
+}
+
+fn stores(e: &Env) -> Vec<String> {
+    vec!["memory:".into(), format!("sqlite:{}", e.root().join("index").display())]
+}
+
+/// D3 exact view, D13 tools, on both stores; a second call reuses the slot.
+#[test]
+fn exact_view_and_tools_on_both_stores() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let head = e.git(&src, &["rev-parse", "HEAD"]);
+    for url in stores(&e) {
+        rt().block_on(async {
+            let s = serve::open(&src, Some(&url)).await.unwrap();
+            let st = call(&s, "graph_status", json!({})).await;
+            let view = &st["view"];
+            assert_eq!(view["source_head"], json!(head), "{url}");
+            assert_eq!(view["graph_rev"], json!(e.tag(&graph, &head).unwrap()));
+            assert_eq!(
+                (view["exact"].clone(), view["working"].clone()),
+                (json!(true), json!("absent"))
+            );
+            assert_eq!(view["engine_match"], json!(true));
+            assert!(st["counts"]["nodes"].as_u64().unwrap() >= 4, "{st}");
+            let f = id_of(&s, "f").await.expect("f");
+            let callers = call(&s, "callers", json!({"id": f})).await;
+            let items = callers["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "{callers}");
+            assert_eq!(items[0]["strength"], json!("proven"));
+            assert_eq!(items[0]["node"]["name"], json!("m"));
+            let again = call(&s, "graph_status", json!({})).await;
+            assert_eq!(again["counts"], st["counts"]);
+            let err = s
+                .call("callers", &obj(json!({"id": "ee".repeat(16)})))
+                .await
+                .unwrap_err();
+            assert!(err.0.contains("unknown node"), "{}", err.0);
+            s.store().close().await;
+        });
+    }
+}
+
+/// Spec scenarios "Untagged HEAD" and "Reset without a hook".
+#[test]
+fn untagged_head_then_reset_without_hook() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let one = e.git(&src, &["rev-parse", "HEAD"]);
+    write(&src, "b.py", "def g():\n    pass\n");
+    let two = e.commit_nohook(&src, "two");
+    assert!(e.tag(&graph, &two).is_none());
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let v = call(&s, "graph_status", json!({})).await["view"].clone();
+        assert_eq!(
+            (v["source_head"].clone(), v["exact"].clone()),
+            (json!(two), json!(false))
+        );
+        assert_eq!(v["graph_rev"], json!(e.tag(&graph, &one).unwrap()));
+        // compact-answers D4: a tool other than graph_status names both commits.
+        let v = call(&s, "search_nodes", json!({"query": "f"})).await["view"].clone();
+        assert_eq!(
+            keys(&v),
+            BTreeSet::from(["engine_match", "exact", "graph_source", "source_head", "working"])
+        );
+        assert_eq!(
+            (v["source_head"].clone(), v["graph_source"].clone(), v["exact"].clone()),
+            (json!(two), json!(one), json!(false))
+        );
+        e.git(&src, &["update-ref", "HEAD", &one]);
+        let v = call(&s, "graph_status", json!({})).await["view"].clone();
+        assert_eq!(
+            (v["source_head"].clone(), v["exact"].clone()),
+            (json!(one), json!(true))
+        );
+    });
+}
+
+/// Spec scenario "No graph": no tagged commit on the first-parent chain.
+#[test]
+fn no_graph_names_init_and_backfill() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    let hooks = format!("core.hooksPath={}", e.root().join("nohooks").display());
+    e.git(&src, &["-c", &hooks, "checkout", "-q", "--orphan", "other"]);
+    e.commit_nohook(&src, "orphan");
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let err = s.call("graph_status", &Map::new()).await.unwrap_err();
+        assert!(
+            err.0.contains("giraph init") && err.0.contains("giraph backfill"),
+            "{}",
+            err.0
+        );
+    });
+}
+
+fn graph_state(e: &Env, graph: &Path, src: &Path) -> String {
+    [
+        e.git(graph, &["for-each-ref"]),
+        e.git(graph, &["rev-parse", "HEAD"]),
+        e.git(graph, &["status", "--porcelain", "--untracked-files=all"]),
+        e.git(src, &["for-each-ref", "refs/notes"]),
+        e.git(graph, &["count-objects", "-v"]),
+    ]
+    .join("\n")
+}
+
+/// D2, spec scenario "No graph writes": every tool leaves the graph
+/// repository and the source notes as they were.
+#[test]
+fn tools_change_nothing_in_the_graph_repository() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let before = graph_state(&e, &graph, &src);
+    rt().block_on(async {
+        let s = serve::open(&src, Some(&stores(&e)[1])).await.unwrap();
+        let f = id_of(&s, "f").await.unwrap();
+        for (tool, args) in [
+            ("graph_status", json!({})),
+            ("search_nodes", json!({"query": "a"})),
+            ("get_node", json!({"id": f})),
+            ("callers", json!({"id": f, "include_unproven": true})),
+            ("callees", json!({"id": f})),
+            ("impact", json!({"id": f})),
+            ("file_graph", json!({"path": "a.py"})),
+            ("commit_changes", json!({"rev": "HEAD"})),
+            ("history", json!({"name": "f"})),
+        ] {
+            call(&s, tool, args).await;
+        }
+        s.store().close().await;
+    });
+    assert_eq!(graph_state(&e, &graph, &src), before);
+}
+
+fn keys(v: &Value) -> BTreeSet<&str> {
+    v.as_object().unwrap().keys().map(String::as_str).collect()
+}
+
+/// Spec scenarios "File graph names shape", "File graph default unchanged",
+/// and "Bad arguments" (`file-graph-views` D2, D3, D7).
+#[test]
+fn file_graph_shapes() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let plain = call(&s, "file_graph", json!({"path": "a.py"})).await;
+        let full = call(
+            &s,
+            "file_graph",
+            json!({"path": "a.py", "shape": "full", "edge_kinds": []}),
+        )
+        .await;
+        assert_eq!(plain, full);
+        let nodes = full["nodes"]["items"].as_array().unwrap();
+        assert!(nodes.len() >= 3, "{full}");
+        for n in nodes {
+            assert_eq!(
+                keys(n),
+                BTreeSet::from(["exported", "file", "id", "kind", "label", "name", "qn", "sig", "span"])
+            );
+        }
+        assert!(!full["out_edges"]["items"].as_array().unwrap().is_empty(), "{full}");
+
+        let names = call(&s, "file_graph", json!({"path": "a.py", "shape": "names"})).await;
+        let short = names["nodes"]["items"].as_array().unwrap();
+        assert_eq!(short.len(), nodes.len());
+        for (n, f) in short.iter().zip(nodes) {
+            assert_eq!(keys(n), BTreeSet::from(["id", "kind", "name", "qn", "span"]));
+            assert_eq!(n["id"], f["id"]);
+            assert_eq!(n["qn"], f["qn"]);
+        }
+        for list in ["out_edges", "in_edges"] {
+            assert_eq!(keys(&names[list]), BTreeSet::from(["count", "truncated"]), "{list}");
+            assert_eq!(
+                names[list]["count"],
+                json!(full[list]["items"].as_array().unwrap().len())
+            );
+            assert_eq!(names[list]["truncated"], full[list]["truncated"]);
+        }
+        assert_eq!(names["deps"], full["deps"]);
+        assert_eq!(
+            names["view"], full["view"],
+            "the view block does not depend on the shape"
+        );
+
+        let calls = call(&s, "file_graph", json!({"path": "a.py", "edge_kinds": ["CALLS"]})).await;
+        let out = calls["out_edges"]["items"].as_array().unwrap();
+        assert!(out.iter().all(|e| e["kind"] == json!("CALLS")), "{calls}");
+        assert!(
+            out.len() < full["out_edges"]["items"].as_array().unwrap().len(),
+            "{full}"
+        );
+        let counted = call(
+            &s,
+            "file_graph",
+            json!({"path": "a.py", "shape": "names", "edge_kinds": ["CALLS"]}),
+        )
+        .await;
+        assert_eq!(counted["out_edges"]["count"], json!(out.len()));
+
+        for (bad, want) in [
+            (
+                json!({"path": "a.py", "shape": "other"}),
+                "shape must be full, names, edges, or outline: other",
+            ),
+            (json!({"path": "a.py", "shape": 3}), "shape must be a string"),
+            (json!({"path": "a.py", "edge_kinds": ["NOPE"]}), "bad edge_kinds item"),
+        ] {
+            let err = s.call("file_graph", &obj(bad.clone())).await.unwrap_err();
+            assert!(err.0.contains(want), "{bad}: {}", err.0);
+        }
+    });
+}
+
+/// Spec scenarios "Impact names shape", "Impact default unchanged", and
+/// "Bad impact shape" (`impact-shapes` D2, D3, D6, D7).
+#[test]
+fn impact_shapes() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let f = id_of(&s, "f").await.unwrap();
+        let plain = call(&s, "impact", json!({"id": f, "include_unproven": true})).await;
+        let full = call(
+            &s,
+            "impact",
+            json!({"id": f, "include_unproven": true, "shape": "full"}),
+        )
+        .await;
+        assert_eq!(plain, full);
+        let hits = full["items"].as_array().unwrap();
+        assert!(!hits.is_empty(), "{full}");
+
+        let names = call(
+            &s,
+            "impact",
+            json!({"id": f, "include_unproven": true, "shape": "names"}),
+        )
+        .await;
+        let short = names["items"].as_array().unwrap();
+        assert_eq!(short.len(), hits.len());
+        for (n, h) in short.iter().zip(hits) {
+            assert_eq!(keys(n), BTreeSet::from(["depth", "file", "id", "kind", "name"]));
+            assert_eq!(n["id"], h["node"]["id"]);
+            assert_eq!(n["depth"], h["depth"]);
+        }
+        assert_eq!(names["truncated"], full["truncated"]);
+
+        let files = call(
+            &s,
+            "impact",
+            json!({"id": f, "include_unproven": true, "shape": "files"}),
+        )
+        .await;
+        let groups = files["items"].as_array().unwrap();
+        for g in groups {
+            assert_eq!(keys(g), BTreeSet::from(["count", "depth", "file"]));
+        }
+        let total: u64 = groups.iter().map(|g| g["count"].as_u64().unwrap()).sum();
+        assert_eq!(total as usize, short.len());
+        // No Folder is reached here; a Folder is `<dir>/` in `files` only.
+        let a: BTreeSet<&str> = groups.iter().map(|g| g["file"].as_str().unwrap()).collect();
+        let b: BTreeSet<&str> = short.iter().map(|n| n["file"].as_str().unwrap()).collect();
+        assert_eq!(a, b);
+        assert_eq!(files["truncated"], full["truncated"]);
+
+        for (bad, want) in [
+            (
+                json!({"id": f, "shape": "other"}),
+                "shape must be full, names, or files: other",
+            ),
+            (json!({"id": f, "shape": 3}), "shape must be a string"),
+        ] {
+            let err = s.call("impact", &obj(bad.clone())).await.unwrap_err();
+            assert!(err.0.contains(want), "{bad}: {}", err.0);
+        }
+    });
+}
+
+/// Spec scenarios "Live edit" and "Killed watcher" (D4).
+#[test]
+fn live_edit_then_killed_watcher() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let d = Daemon::start(&e, &src, &[]);
+    write(
+        &src,
+        "a.py",
+        "def f():\n    return 1\n\ndef added():\n    f()\n\nclass C:\n    def m(self):\n        f()\n",
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), || graph.join("deltas/WORKING.jsonl").exists()),
+        "no WORKING.jsonl:\n{}",
+        d.log()
+    );
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let st = call(&s, "graph_status", json!({})).await;
+        assert_eq!(st["view"]["working"], json!("applied"), "{st}");
+        assert!(id_of(&s, "added").await.is_some(), "the working change is visible");
+        let f = id_of(&s, "f").await.unwrap();
+        let callers = call(&s, "callers", json!({"id": f})).await;
+        assert_eq!(callers["items"].as_array().unwrap().len(), 2, "{callers}");
+
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &d.pid.to_string()])
+            .status();
+        assert!(wait_until(Duration::from_secs(5), || !alive(d.pid)));
+        assert!(graph.join("deltas/WORKING.jsonl").exists(), "kill -9 leaves the file");
+        let st = call(&s, "graph_status", json!({})).await;
+        assert_eq!(st["view"]["working"], json!("no_watcher"), "{st}");
+        assert!(id_of(&s, "added").await.is_none());
+    });
+}
+
+/// A stand-in watcher: a listener on `watch.sock` in the state directory, so
+/// the liveness probe sees a live watcher, with no watcher process.
+struct FakeWatcher {
+    _link: tempfile::TempDir,
+}
+
+impl FakeWatcher {
+    fn start(src: &Path) -> FakeWatcher {
+        let state = common::state_dir(src);
+        // Bind through a short link: the state path can pass the socket limit.
+        let link = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&state, link.path().join("s")).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(link.path().join("s/watch.sock")).unwrap();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                drop(s);
+            }
+        });
+        FakeWatcher { _link: link }
+    }
+}
+
+fn working_delta(base: &str, parent: &str, records: giraph::graph::model::Records) -> Vec<u8> {
+    use giraph::graph::model::{Delta, DeltaKind, Header};
+    giraph::graph::codec::encode(&Delta {
+        header: Header {
+            kind: DeltaKind::Working,
+            source_sha: None,
+            base_source_sha: Some(base.to_owned()),
+            parent_graph_rev: Some(parent.to_owned()),
+            engine: giraph::graph::build::engine(),
+            fingerprint: giraph::graph::build::fingerprint(),
+        },
+        records,
+    })
+}
+
+fn adds(name: &str) -> giraph::graph::model::Records {
+    use gg_extract::{Kind, NodeKey};
+    use giraph::graph::model::{Node, Records};
+    let n = Node::new(
+        NodeKey::new(Kind::Function, "w.py", &format!("w.{name}"), "()"),
+        name.into(),
+        "Function".into(),
+        [1, 2],
+        [7; 16],
+        true,
+    );
+    let mut r = Records::default();
+    r.add_nodes.insert(n.id, n);
+    r
+}
+
+/// D4 and R3/R4 with exact control of `WORKING.jsonl`: a stale base, a
+/// valid delta, an in-place rewrite with the same size and inode, and a
+/// delta that the validator rejects (task 6.5).
+#[test]
+fn working_overlay_rules() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let head = e.git(&src, &["rev-parse", "HEAD"]);
+    let g = e.tag(&graph, &head).unwrap();
+    let _w = FakeWatcher::start(&src);
+    let path = graph.join("deltas/WORKING.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let working = |v: Value| v["view"]["working"].as_str().unwrap().to_owned();
+
+        std::fs::write(&path, working_delta(&"0".repeat(40), &g, adds("zz1"))).unwrap();
+        assert_eq!(working(call(&s, "graph_status", json!({})).await), "stale_base");
+        std::fs::write(&path, working_delta(&head, &"0".repeat(40), adds("zz1"))).unwrap();
+        assert_eq!(
+            working(call(&s, "graph_status", json!({})).await),
+            "stale_base",
+            "parent check (R4)"
+        );
+
+        std::fs::write(&path, working_delta(&head, &g, adds("zz1"))).unwrap();
+        assert_eq!(working(call(&s, "graph_status", json!({})).await), "applied");
+        assert!(id_of(&s, "zz1").await.is_some());
+
+        // Same size, same inode, in place (R3): the content hash notices.
+        let ino = |p: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap());
+        let before = ino(&path);
+        let bytes = working_delta(&head, &g, adds("zz2"));
+        assert_eq!(bytes.len() as u64, std::fs::metadata(&path).unwrap().len());
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all_at(&bytes, 0)
+            .unwrap();
+        assert_eq!(ino(&path), before);
+        assert!(id_of(&s, "zz2").await.is_some(), "the rewrite is seen");
+        assert!(id_of(&s, "zz1").await.is_none());
+
+        let mut bad = giraph::graph::model::Records::default();
+        bad.remove_nodes.insert(giraph::graph::model::NodeId([0xee; 16]));
+        std::fs::write(&path, working_delta(&head, &g, bad)).unwrap();
+        let st = call(&s, "graph_status", json!({})).await;
+        assert_eq!(working(st), "invalid");
+        std::fs::write(&path, b"not a delta\n").unwrap();
+        assert_eq!(working(call(&s, "graph_status", json!({})).await), "invalid");
+    });
+}
+
+/// Spec scenario "Probe does not block a watcher start" (task 6.5).
+#[test]
+fn probing_does_not_block_a_watcher_start() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    let state = common::state_dir(&src);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let probes = {
+        let (stop, state) = (stop.clone(), state.clone());
+        std::thread::spawn(move || {
+            let mut n = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = giraph::watch::probe::probe(&state);
+                n += 1;
+            }
+            n
+        })
+    };
+    let d = Daemon::start(&e, &src, &[]);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(probes.join().unwrap() > 0);
+    // The probe loop can outrun the one accept thread of the daemon, and the stopped loop leaves
+    // closed connections in the listen queue. On macOS a full queue makes `connect` fail with
+    // ECONNREFUSED, which `probe` reports as `NotLive`. The queue drains in microseconds, so wait
+    // for it: the property is that the watcher is live once the probes stop, not at that instant.
+    use giraph::watch::probe::{Probe, probe};
+    assert!(
+        wait_until(Duration::from_secs(10), || probe(&state) == Probe::Live),
+        "the watcher is not live after the probes stopped: {:?}",
+        probe(&state)
+    );
+    drop(d);
+}
+
+/// Two worktrees, two slots; two servers on one slot; concurrent calls in
+/// one server (task 6.6). Uses the default `sqlite:` store.
+#[test]
+fn worktrees_slots_and_concurrent_calls() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let wt = e.root().join("wt");
+    e.git(&src, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "topic"]);
+    write(&wt, "b.py", "def g():\n    pass\n");
+    let wt_head = e.commit(&wt, "on topic");
+    let main_head = e.git(&src, &["rev-parse", "HEAD"]);
+    rt().block_on(async {
+        let a = serve::open(&src, None).await.unwrap();
+        let b = serve::open(&wt, None).await.unwrap();
+        let (va, vb) = (
+            call(&a, "graph_status", json!({})).await,
+            call(&b, "graph_status", json!({})).await,
+        );
+        assert_eq!(va["view"]["store"], json!("sqlite"));
+        assert_eq!(
+            (va["view"]["source_head"].clone(), va["view"]["slot"].clone()),
+            (json!(main_head), json!("main"))
+        );
+        assert_eq!(vb["view"]["source_head"], json!(wt_head));
+        assert_ne!(vb["view"]["slot"], json!("main"));
+        assert!(id_of(&b, "g").await.is_some() && id_of(&a, "g").await.is_none());
+
+        let a2 = serve::open(&src, None).await.unwrap();
+        let (none, search) = (Map::new(), obj(json!({"query": "f"})));
+        let callers = obj(json!({"id": id_of(&a, "f").await.unwrap()}));
+        let (x, y, z, w) = tokio::join!(
+            a.call("graph_status", &none),
+            a2.call("graph_status", &none),
+            a.call("search_nodes", &search),
+            a2.call("callers", &callers)
+        );
+        let (x, y) = (x.unwrap(), y.unwrap());
+        assert_eq!(x["counts"], y["counts"]);
+        assert!(z.is_ok() && w.is_ok());
+        for s in [&a, &a2, &b] {
+            s.store().close().await;
+        }
+    });
+    let index = graph.join(".git/giraph/index");
+    let mut files: Vec<String> = std::fs::read_dir(&index)
+        .unwrap()
+        .flatten()
+        .map(|f| f.file_name().to_string_lossy().into_owned())
+        .filter(|f| f.ends_with(".sqlite"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 2, "one file per slot: {files:?}");
+    assert!(files.contains(&"main.sqlite".to_owned()));
+}
+
+/// Codex finding 3, spec scenario "Unusable store file": a symbolic link
+/// side file makes the server use `memory:` from the start.
+#[test]
+fn unusable_sqlite_file_falls_back_to_memory_at_open() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let index = graph.join(".git/giraph/index");
+    std::fs::create_dir_all(&index).unwrap();
+    for d in [graph.join(".git/giraph"), index.clone()] {
+        std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    }
+    let target = e.root().join("elsewhere");
+    std::fs::write(&target, b"x").unwrap();
+    std::os::unix::fs::symlink(&target, index.join("main.sqlite-wal")).unwrap();
+    rt().block_on(async {
+        let s = serve::open(&src, None).await.unwrap();
+        let st = call(&s, "graph_status", json!({})).await;
+        assert_eq!(st["view"]["store"], json!("memory"), "{st}");
+        assert!(
+            st["store_fallback"].as_str().unwrap().contains("not a regular file"),
+            "{st}"
+        );
+    });
+    assert_eq!(std::fs::read(&target).unwrap(), b"x");
+}
+
+fn names_of(entry: &Value, list: &str) -> Vec<String> {
+    entry[list]
+        .as_array()
+        .map(|a| a.iter().map(|n| n["name"].as_str().unwrap().to_owned()).collect())
+        .unwrap_or_default()
+}
+
+fn entry<'v>(v: &'v Value, file: &str) -> &'v Value {
+    v["files"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["file"] == json!(file))
+        .unwrap_or_else(|| panic!("no entry {file}: {v}"))
+}
+
+/// Spec scenarios "Body change and span move", "Removal names the node",
+/// "Merge commit", "Commit with no graph change", and "No graph commit"
+/// (add-commit-changes-tool D2 to D5, D8).
+#[test]
+fn commit_changes_body_move_removal_merge_alias() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(
+        &src,
+        "a.py",
+        "def f():\n    return 1\n\ndef g():\n    return 2\n\ndef h():\n    return 3\n",
+    );
+    e.commit(&src, "one");
+    let graph = e.init(&src);
+    write(
+        &src,
+        "a.py",
+        "def f():\n    return 10\n    # x\n    # y\n\ndef g():\n    return 2\n",
+    );
+    write(&src, "e.py", "def p():\n    pass\n");
+    let two = e.commit(&src, "two");
+    e.git(&src, &["checkout", "-q", "-b", "side"]);
+    write(&src, "b.py", "def k():\n    pass\n");
+    e.commit(&src, "side");
+    e.git(&src, &["checkout", "-q", "main"]);
+    write(&src, "c.py", "def m():\n    pass\n");
+    let main = e.commit(&src, "main");
+    e.git(&src, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    let merge = e.git(&src, &["rev-parse", "HEAD"]);
+    e.git(&src, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    let empty = e.git(&src, &["rev-parse", "HEAD"]);
+    write(&src, "d.py", "def n():\n    pass\n");
+    let untagged = e.commit_nohook(&src, "untagged");
+    for sha in [&two, &main, &merge, &empty] {
+        assert!(e.tag(&graph, sha).is_some(), "the hook did not tag {sha}");
+    }
+    assert_eq!(e.tag(&graph, &empty), e.tag(&graph, &merge), "an empty-delta alias");
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+
+        let v = call(&s, "commit_changes", json!({"rev": &two[..7]})).await;
+        assert_eq!(v["commit"], json!(two), "a short sha resolves");
+        assert!(v.get("view").is_none(), "{v}");
+        let a = entry(&v, "a.py");
+        assert_eq!(names_of(a, "changed"), ["f"], "{v}");
+        assert_eq!(names_of(a, "removed"), ["h"], "{v}");
+        assert_eq!(a["removed"][0], json!({"name": "h", "kind": "Function"}));
+        assert!(a.get("added").is_none() && a.get("status").is_none(), "{v}");
+        assert_eq!(a["moved"], json!(1), "g only moved: {v}");
+        assert_eq!(v["files"]["truncated"], json!(false));
+        let v = call(&s, "commit_changes", json!({"rev": two, "limit": 1})).await;
+        let items = v["files"]["items"].as_array().unwrap();
+        assert_eq!((items.len(), v["files"]["truncated"].clone()), (1, json!(true)), "{v}");
+        assert_eq!(items[0]["file"], json!("a.py"), "sorted by path");
+
+        let v = call(&s, "commit_changes", json!({"rev": merge})).await;
+        let parents = v["parents"].as_array().unwrap();
+        assert_eq!(parents.len(), 2, "{v}");
+        assert_eq!(v["base"], json!(main));
+        assert_eq!(v["base"], parents[0]);
+        let b = entry(&v, "b.py");
+        assert_eq!(b["status"], json!("added"));
+        assert_eq!(names_of(b, "added"), ["k"], "first-parent change of the merge: {v}");
+
+        let v = call(&s, "commit_changes", json!({"rev": empty})).await;
+        assert_eq!(v["base"], json!(merge));
+        assert_eq!(v["files"]["items"], json!([]), "{v}");
+
+        let v = call(&s, "commit_changes", json!({"rev": merge, "path": "c"})).await;
+        assert_eq!(v["files"]["items"], json!([]), "path filter: {v}");
+        let v = call(&s, "commit_changes", json!({"rev": merge, "path": "b"})).await;
+        assert_eq!(v["files"]["items"].as_array().unwrap().len(), 1, "path filter: {v}");
+
+        for (rev, want) in [("nope", "unknown revision"), (untagged.as_str(), "backfill")] {
+            let err = s.call("commit_changes", &obj(json!({"rev": rev}))).await.unwrap_err();
+            assert!(err.0.contains(want), "{rev}: {}", err.0);
+        }
+        let err = s.call("commit_changes", &obj(json!({}))).await.unwrap_err();
+        assert!(err.0.contains("missing argument rev"), "{}", err.0);
+    });
+}
+
+/// Spec scenario "Snapshot root after a backfill" (D2, design review
+/// finding 1): `init` writes a root delta at HEAD; a later backfill tags
+/// the parent. The change of HEAD is against that parent, not the empty graph.
+#[test]
+fn commit_changes_snapshot_root_after_backfill() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "a.py", "def f():\n    return 1\n");
+    let one = e.commit(&src, "one");
+    write(&src, "b.py", "def g():\n    pass\n");
+    let two = e.commit(&src, "two");
+    let graph = e.init(&src);
+    assert!(e.tag(&graph, &one).is_none());
+    // Git parents, but no tagged ancestor yet: an error, not the whole repo.
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let err = s.call("commit_changes", &obj(json!({"rev": two}))).await.unwrap_err();
+        assert!(
+            err.0.contains("first-parent chain") && err.0.contains("backfill"),
+            "{}",
+            err.0
+        );
+    });
+    let out = e.giraph(&src, &["backfill", "--all"], &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(e.tag(&graph, &one).is_some());
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let v = call(&s, "commit_changes", json!({"rev": two})).await;
+        assert_eq!(v["base"], json!(one));
+        let files: Vec<&str> = v["files"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["file"].as_str().unwrap())
+            .collect();
+        assert_eq!(files, ["b.py"], "{v}");
+        assert_eq!(names_of(entry(&v, "b.py"), "added"), ["g"]);
+        // The root commit: everything it holds is new.
+        let v = call(&s, "commit_changes", json!({"rev": one})).await;
+        assert_eq!((v["base"].clone(), v["parents"].clone()), (Value::Null, json!([])));
+        assert_eq!(names_of(entry(&v, "a.py"), "added"), ["f"]);
+    });
+}
+
+/// Spec scenarios "Compact view", "Compact view on an alias tag", "Search
+/// names shape", "Callers names shape", "Hit shapes default unchanged", and
+/// "Bad hit shape" (`compact-answers` D2–D5, D7).
+#[test]
+fn compact_answers() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    // A call of `f` with no import: a USAGE edge with a name target.
+    write(&src, "c.py", "def k():\n    f()\n");
+    let one = e.commit(&src, "c");
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let full = call(&s, "search_nodes", json!({"query": "f"})).await;
+        assert_eq!(
+            keys(&full["view"]),
+            BTreeSet::from(["engine_match", "exact", "source_head", "working"])
+        );
+        assert_eq!(full["view"]["source_head"], json!(one));
+        let status = call(&s, "graph_status", json!({})).await;
+        assert_eq!(keys(&status["view"]).len(), 8, "{status}");
+
+        assert_eq!(
+            call(&s, "search_nodes", json!({"query": "f", "shape": "full"})).await,
+            full
+        );
+        assert!(full["items"][0].get("sig").is_some(), "the default is full: {full}");
+        let names = call(&s, "search_nodes", json!({"query": "f", "shape": "names"})).await;
+        let (a, b) = (full["items"].as_array().unwrap(), names["items"].as_array().unwrap());
+        assert!(!a.is_empty());
+        assert_eq!(a.len(), b.len());
+        for (f, n) in a.iter().zip(b) {
+            assert_eq!(keys(n), BTreeSet::from(["file", "id", "kind", "name", "qn", "span"]));
+            assert_eq!((&n["id"], &n["file"]), (&f["id"], &f["file"]));
+        }
+
+        let f = id_of(&s, "f").await.unwrap();
+        let m = id_of(&s, "m").await.unwrap();
+        for (tool, id) in [("callers", &f), ("callees", &m)] {
+            let args = json!({"id": id, "include_unproven": true});
+            let full = call(&s, tool, args.clone()).await;
+            let mut with = args.clone();
+            with["shape"] = json!("full");
+            assert_eq!(call(&s, tool, with.clone()).await, full, "{tool}");
+            with["shape"] = json!("names");
+            let names = call(&s, tool, with).await;
+            let (a, b) = (full["items"].as_array().unwrap(), names["items"].as_array().unwrap());
+            assert!(!a.is_empty(), "{tool}: {full}");
+            assert_eq!(a.len(), b.len(), "{tool}");
+            for (f, n) in a.iter().zip(b) {
+                assert_eq!(n["kind"], f["kind"], "{tool}");
+                let mut want = BTreeSet::from(["kind"]);
+                if f.get("node").is_some() {
+                    want.extend(["id", "name", "file"]);
+                    assert_eq!(n["id"], f["node"]["id"]);
+                }
+                if f.get("to_name").is_some() {
+                    want.insert("to_name");
+                    assert_eq!(n["to_name"], f["to_name"]);
+                }
+                assert_eq!(keys(n), want, "{tool}: {n}");
+            }
+        }
+        let callers = call(&s, "callers", json!({"id": f, "shape": "names"})).await;
+        assert_eq!(callers["items"][0]["name"], json!("m"), "{callers}");
+        // Spec scenarios "Callers names shape" (USAGE half) and "Callee by name".
+        let callers = call(
+            &s,
+            "callers",
+            json!({"id": f, "include_unproven": true, "shape": "names"}),
+        )
+        .await;
+        let usage = callers["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == json!("USAGE"));
+        let usage = usage.unwrap_or_else(|| panic!("no USAGE caller: {callers}"));
+        assert_eq!(keys(usage), BTreeSet::from(["file", "id", "kind", "name", "to_name"]));
+        assert_eq!((&usage["name"], &usage["file"]), (&json!("k"), &json!("c.py")));
+        let k = usage["id"].clone();
+        let callees = call(&s, "callees", json!({"id": k, "shape": "names"})).await;
+        assert!(
+            callees["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| keys(i) == BTreeSet::from(["kind", "to_name"])),
+            "{callees}"
+        );
+
+        for tool in ["search_nodes", "callers", "callees"] {
+            for (bad, want) in [
+                (json!("other"), "shape must be full or names: other"),
+                (json!(3), "shape must be a string"),
+            ] {
+                let err = s
+                    .call(tool, &obj(json!({"query": "f", "id": f, "shape": bad})))
+                    .await
+                    .unwrap_err();
+                assert!(err.0.contains(want), "{tool}: {}", err.0);
+            }
+        }
+    });
+
+    // A commit with no graph content: its tag aliases the parent's graph
+    // commit, the view is exact, and the compact block names HEAD only.
+    e.git(&src, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    let two = e.git(&src, &["rev-parse", "HEAD"]);
+    assert_eq!(e.tag(&graph, &two), e.tag(&graph, &one));
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let v = call(&s, "search_nodes", json!({"query": "f"})).await["view"].clone();
+        assert_eq!(
+            (v["exact"].clone(), v["source_head"].clone()),
+            (json!(true), json!(two))
+        );
+        assert!(v.get("graph_source").is_none(), "{v}");
+        let st = call(&s, "graph_status", json!({})).await["view"].clone();
+        assert_eq!(st["graph_source"], json!(one), "{st}");
+    });
+}
+
+/// Spec scenario "File graph edges shape" (`compact-answers` D1, D7).
+#[test]
+fn file_graph_edges_shape() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "b.py", "def g():\n    pass\n");
+    write(&src, "a.py", "from b import g\nimport os\n\ndef h():\n    g()\n");
+    e.commit(&src, "one");
+    e.init(&src);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let args = |shape: &str| json!({"path": "a.py", "shape": shape, "edge_kinds": ["IMPORTS"]});
+        let full = call(&s, "file_graph", args("full")).await;
+        let edges = call(&s, "file_graph", args("edges")).await;
+        assert_eq!(keys(&edges["nodes"]), BTreeSet::from(["count", "truncated"]));
+        assert_eq!(
+            edges["nodes"]["count"],
+            json!(full["nodes"]["items"].as_array().unwrap().len())
+        );
+        for list in ["out_edges", "in_edges", "deps"] {
+            assert_eq!(edges[list], full[list], "{list}");
+        }
+        assert!(!edges["out_edges"]["items"].as_array().unwrap().is_empty(), "{edges}");
+        assert!(
+            edges["deps"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["path"] == json!("b.py")),
+            "{edges}"
+        );
+        let err = s
+            .call("file_graph", &obj(json!({"path": "a.py", "shape": "other"})))
+            .await
+            .unwrap_err();
+        assert!(
+            err.0.contains("shape must be full, names, edges, or outline: other"),
+            "{}",
+            err.0
+        );
+    });
+}
+
+/// Spec scenarios "File graph outline shape" and "File graph outline of a
+/// folder" (`file-graph-outline` D1, D4).
+#[test]
+fn file_graph_outline_shape() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "pkg/b.py", "def g():\n    pass\n");
+    let big: String = (0..2000).map(|i| format!("def f{i}():\n    pass\n")).collect();
+    write(&src, "big.py", &big);
+    write(
+        &src,
+        "a.py",
+        "def f():\n    g()\n\nclass C:\n    def m(self):\n        pass\n",
+    );
+    e.commit(&src, "one");
+    e.init(&src);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let full = call(&s, "file_graph", json!({"path": "a.py"})).await;
+        let o = call(&s, "file_graph", json!({"path": "a.py", "shape": "outline"})).await;
+        assert_eq!(keys(&o["nodes"]), BTreeSet::from(["outline", "truncated"]));
+        assert_eq!(
+            o["nodes"]["outline"],
+            json!({"Class": {"C": 4}, "Function": {"f": 1}, "Method": {"C.m": 5}}),
+            "{o}"
+        );
+        assert_eq!(o["nodes"]["truncated"], json!(false));
+        for list in ["out_edges", "in_edges"] {
+            assert_eq!(keys(&o[list]), BTreeSet::from(["count", "truncated"]), "{list}");
+            assert_eq!(
+                o[list]["count"],
+                json!(full[list]["items"].as_array().unwrap().len()),
+                "{list}"
+            );
+        }
+        assert_eq!(o["deps"], full["deps"]);
+        let folder = call(&s, "file_graph", json!({"path": "pkg/"})).await;
+        assert!(
+            folder["nodes"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["kind"] == json!("Folder")),
+            "{folder}"
+        );
+        let folder = call(&s, "file_graph", json!({"path": "pkg/", "shape": "outline"})).await;
+        assert_eq!(folder["nodes"]["outline"], json!({}), "{folder}");
+        // D3: the file module is found before the 500-node limit, so every
+        // name stays short when the limit cuts the list.
+        let full_big = call(&s, "file_graph", json!({"path": "big.py"})).await;
+        let kinds: Vec<&Value> = full_big["nodes"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| &n["kind"])
+            .collect();
+        assert!(
+            !kinds.contains(&&json!("Module")),
+            "the fixture needs the file module past the limit"
+        );
+        let big = call(&s, "file_graph", json!({"path": "big.py", "shape": "outline"})).await;
+        assert_eq!(big["nodes"]["truncated"], json!(true));
+        let names = big["nodes"]["outline"]["Function"].as_object().unwrap();
+        assert!(names.len() > 490, "{}", names.len());
+        assert!(
+            names.keys().all(|k| k.starts_with('f') && !k.contains('.')),
+            "{names:?}"
+        );
+    });
+}
+
+/// Spec scenarios "Symbol history", "Removed only", "Renamed file", "Side
+/// branch and merge", "Untagged commit", "History limit", and "Bad history
+/// arguments" (`add-history-tool` D2 to D6, D8).
+#[test]
+fn history_tool() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "a.py", "def f():\n    return 1\n\ndef g():\n    return 2\n");
+    let c1 = e.commit(&src, "one");
+    e.init(&src);
+    write(&src, "a.py", "def f():\n    return 3\n\n\n\ndef g():\n    return 2\n");
+    let c2 = e.commit(&src, "f body, g moves");
+    e.git(&src, &["mv", "a.py", "b.py"]);
+    let c3 = e.commit(&src, "rename");
+    write(&src, "b.py", "def g():\n    return 2\n");
+    let c4 = e.commit(&src, "drop f");
+    let main = e.git(&src, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    e.git(&src, &["checkout", "-q", "-b", "side"]);
+    write(&src, "c.py", "def h():\n    pass\n");
+    let c5 = e.commit(&src, "h");
+    e.git(&src, &["checkout", "-q", &main]);
+    e.git(&src, &["merge", "-q", "--no-ff", "side", "-m", "merge"]);
+    let c6 = e.git(&src, &["rev-parse", "HEAD"]);
+    write(&src, "b.py", "def g():\n    return 7\n");
+    e.commit_nohook(&src, "no hook");
+    write(&src, "b.py", "def g():\n    return 8\n");
+    let c8 = e.commit(&src, "g again");
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let rows = |v: &Value| -> Vec<(String, String, String, Option<String>)> {
+            v["changes"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    let str = |k: &str| i[k].as_str().unwrap().to_owned();
+                    (
+                        str("commit"),
+                        str("change"),
+                        str("file"),
+                        i["from"].as_str().map(str::to_owned),
+                    )
+                })
+                .collect()
+        };
+        let row = |c: &str, change: &str, file: &str, from: Option<&str>| {
+            (
+                c.to_owned(),
+                change.to_owned(),
+                file.to_owned(),
+                from.map(str::to_owned),
+            )
+        };
+        let oldest = call(&s, "history", json!({"name": "f", "order": "oldest"})).await;
+        assert!(oldest.get("view").is_none(), "{oldest}");
+        let want = vec![
+            row(&c1, "added", "a.py", None),
+            row(&c2, "changed", "a.py", None),
+            row(&c3, "moved", "b.py", Some("a.py")),
+            row(&c4, "removed", "b.py", None),
+        ];
+        assert_eq!(rows(&oldest), want, "{oldest}");
+        let newest = call(&s, "history", json!({"name": "f"})).await;
+        assert_eq!(rows(&newest), want.into_iter().rev().collect::<Vec<_>>());
+
+        let g = call(&s, "history", json!({"name": "g", "order": "oldest"})).await;
+        let g_rows = rows(&g);
+        assert!(g_rows.iter().all(|r| r.0 != c2), "g only moved in c2: {g}");
+        assert_eq!(g["untagged"], json!(1), "{g}");
+        let last = g["changes"]["items"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(
+            (last["commit"].clone(), last["base"].clone()),
+            (json!(c8), json!(c6)),
+            "{g}"
+        );
+
+        let removed = call(&s, "history", json!({"name": "f", "change": ["removed"]})).await;
+        assert_eq!(rows(&removed), vec![row(&c4, "removed", "b.py", None)]);
+        let renamed = call(&s, "history", json!({"path": "b.py", "change": ["renamed"]})).await;
+        assert_eq!(rows(&renamed), vec![row(&c3, "renamed", "b.py", Some("a.py"))]);
+        // A rename out of `path` names the new path (pre-merge review finding 3).
+        let old = call(&s, "history", json!({"path": "a.py", "change": ["renamed"]})).await;
+        assert_eq!(rows(&old), vec![row(&c3, "renamed", "b.py", Some("a.py"))]);
+        let h = call(&s, "history", json!({"name": "h"})).await;
+        assert_eq!(rows(&h), vec![row(&c5, "added", "c.py", None)]);
+
+        same_as_commit_changes(&s, &src).await;
+        let one = call(&s, "history", json!({"name": "f", "limit": 1})).await;
+        assert_eq!(one["changes"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(one["changes"]["truncated"], json!(true));
+        for (bad, want) in [
+            (json!({}), "give name or path"),
+            (json!({"name": "f", "change": ["nope"]}), "bad change item"),
+        ] {
+            let err = s.call("history", &obj(bad.clone())).await.unwrap_err();
+            assert!(err.0.contains(want), "{bad}: {}", err.0);
+        }
+    });
+}
+
+/// `history` over every file gives, for each commit that `commit_changes`
+/// answers, the same files with the same status (add-history-tool D7: the
+/// prefilter skips no item). A rename is one item in `history`.
+async fn same_as_commit_changes(s: &Server, src: &Path) {
+    let all = call(s, "history", json!({"path": "", "limit": 500})).await;
+    assert_eq!(all["changes"]["truncated"], json!(false));
+    let e = Env::new();
+    for sha in e.git(src, &["rev-list", "--no-merges", "HEAD"]).lines() {
+        let Ok(c) = s.call("commit_changes", &obj(json!({"rev": sha}))).await else {
+            continue;
+        };
+        let want: BTreeSet<(String, String)> = c["files"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                (
+                    f["file"].as_str().unwrap().to_owned(),
+                    f["status"].as_str().unwrap_or("changed").to_owned(),
+                )
+            })
+            .collect();
+        let mut got = BTreeSet::new();
+        for i in all["changes"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["commit"] == json!(sha))
+        {
+            let file = i["file"].as_str().unwrap().to_owned();
+            match i["change"].as_str().unwrap() {
+                "renamed" => {
+                    got.insert((file, "added".to_owned()));
+                    got.insert((i["from"].as_str().unwrap().to_owned(), "removed".to_owned()));
+                }
+                change => {
+                    got.insert((file, change.to_owned()));
+                }
+            }
+        }
+        assert_eq!(got, want, "{sha}: {c}");
+    }
+}
+
+/// Pre-merge review findings 1 and 2 (`add-history-tool` D7): `init` on a
+/// commit that is not the root, and a tag that `backfill` makes after an
+/// alias tag. Both deltas are not the step from the base tag.
+#[test]
+fn history_after_late_init_and_backfill() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "a.py", "def g():\n    return 2\n\ndef f():\n    return 1\n");
+    e.commit(&src, "one");
+    write(&src, "a.py", "def g():\n    return 2\n\ndef f():\n    return 2\n");
+    e.commit(&src, "two");
+    e.init(&src);
+    write(&src, "a.py", "def g():\n    return 2\n");
+    // `g` keeps its span, so the delta of `three` names no `g` id: the
+    // alias tag of `back` below names that delta, and only the trust test
+    // of the prefilter makes the walk compare `back`.
+    let three = e.commit(&src, "drop f");
+    rt().block_on(async {
+        // `one` has no tag, and `two` has the root delta of `init`.
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let f = call(&s, "history", json!({"name": "f"})).await;
+        let items = f["changes"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{f}");
+        assert_eq!(
+            (items[0]["commit"].clone(), items[0]["change"].clone()),
+            (json!(three), json!("removed"))
+        );
+        assert_eq!(f["untagged"], json!(2), "one (no tag) and two (no tagged base): {f}");
+    });
+    write(&src, "a.py", "def g():\n    return 3\n");
+    let u = e.commit_nohook(&src, "g 3, no hook");
+    write(&src, "a.py", "def g():\n    return 2\n");
+    let back = e.commit(&src, "g back to 2");
+    assert!(e.giraph(&src, &["backfill", "--all"], &[]).status.success());
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let g = call(&s, "history", json!({"name": "g", "order": "oldest"})).await;
+        let commits: Vec<&str> = g["changes"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["commit"].as_str().unwrap())
+            .collect();
+        assert_eq!(&commits[commits.len() - 2..], [u.as_str(), back.as_str()], "{g}");
+        same_as_commit_changes(&s, &src).await;
+    });
+}

@@ -1,0 +1,148 @@
+# Gate for pull requests, pushes to main, and releases (design D5, D7, D11, D12).
+# release.yml reuses this file through workflow_call, so one definition serves both.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+    secrets:
+      # Token that reads this repository and the grammar repository (D5).
+      GRAMMARS_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+# Only pull requests share a group, so a newer push cancels the older run of the same
+# pull request. Every other run, a release run that reuses this file included, gets a
+# group of its own (the run id of the caller): this gate must never queue behind another
+# run, because a newer pending run would cancel the older one and a release could be
+# lost (G4, design D7). Literal `ci-` prefix: a called workflow sees the github.workflow
+# of its caller.
+concurrency:
+  group: "ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+env:
+  CARGO_TERM_COLOR: always
+  # Smaller test binaries and no incremental state: the runners have 14 GB of disk (D12).
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check the action pins
+        run: .github/scripts/check-pins.sh
+
+  # The release scripts: lint them and run the publish test against a fake API (D7).
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Lint the scripts
+        run: shellcheck -x .github/scripts/*.sh
+      - name: Test publish.sh against a fake API
+        run: .github/scripts/test-publish.sh
+
+  fmt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      # rustup 1.28+ does not install the toolchain of rust-toolchain.toml by itself (D11).
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          token: ${{ secrets.GRAMMARS_TOKEN || github.token }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check the grammar submodule
+        run: |
+          if [ ! -f third_party/grammars/MANIFEST.md ]; then
+            echo "::error::third_party/grammars is empty. Set the repository secret GRAMMARS_TOKEN to a token that can read this repository and the grammar repository."
+            exit 1
+          fi
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ github.job }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      # Each test binary links every grammar, and the Linux runner has too little free disk
+      # space for all of them. Delete toolsets no step uses (change ci-runner-disk, D1).
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          token: ${{ secrets.GRAMMARS_TOKEN || github.token }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check the grammar submodule
+        run: |
+          if [ ! -f third_party/grammars/MANIFEST.md ]; then
+            echo "::error::third_party/grammars is empty. Set the repository secret GRAMMARS_TOKEN to a token that can read this repository and the grammar repository."
+            exit 1
+          fi
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ github.job }}
+      - name: Report disk use after the cache restore
+        run: |
+          df -h / /mnt || true
+          du -sh target || true
+      - run: cargo test --workspace --no-fail-fast --locked
+      - name: Report disk use
+        if: always()
+        run: |
+          df -h . || true
+          du -sh target || true

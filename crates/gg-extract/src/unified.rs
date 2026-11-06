@@ -1,0 +1,335 @@
+//! Port of upstream `internal/cbm/extract_unified.c` (codebase-memory-mcp @
+//! d4980ad7570b, MIT): the single cursor walk that carries the scope stack and
+//! calls the call and usage handlers per node.
+//!
+//! Kept: the scope stack (function, class, lexical frames), the enclosing
+//! function QN, Python parameter binding. Dropped: the node budget
+//! (`CBM_WALK_MAX_NODES`, `CBM_TEST_WALK_BUDGET_NODES`; G12), and the handlers
+//! that feed only dropped fields (string constants, URL builders, throws,
+//! read/writes, type refs, env accesses, type assigns, string refs, YAML and
+//! infra bindings), and the lexical-binding table that only feeds the dropped
+//! semantic pass (`cbm_finalize_lexical_usages`).
+
+use std::collections::BTreeMap;
+use std::ops::ControlFlow;
+
+use tree_sitter::Node;
+
+use crate::helpers::node_text;
+use crate::spec::{ClassNameSite, kind_in};
+use crate::{ExtractCtx, calls, usages};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScopeKind {
+    Func,
+    Class,
+    Lexical,
+}
+
+/// `CBMWalkScope`: one frame with the tuple it displaced.
+struct Scope {
+    kind: ScopeKind,
+    depth: u32,
+    qn: Option<String>,
+    prev_func: String,
+    prev_class: Option<String>,
+    prev_params: usize,
+}
+
+/// `OS_TYPE_MAP_CAP` (extract_unified.h:26).
+const OS_TYPE_MAP_CAP: usize = 64;
+
+/// ObjectScript variable-to-class map (`os_type_map_t`, extract_unified.h:36).
+/// A variable name is stored as written and found without case. The first
+/// `class_base` entries (class properties) survive a method-scope reset.
+#[derive(Default)]
+pub struct TypeMap {
+    entries: Vec<(String, String)>,
+    class_base: usize,
+}
+
+impl TypeMap {
+    /// `os_type_map_add` (extract_unified.c:691): insert or update; silent on overflow.
+    pub fn add(&mut self, var: &str, class: &str) {
+        if self.entries.len() >= OS_TYPE_MAP_CAP {
+            return;
+        }
+        match self.entries.iter_mut().find(|e| e.0 == var) {
+            Some(e) => e.1 = class.to_owned(),
+            None => self.entries.push((var.to_owned(), class.to_owned())),
+        }
+    }
+
+    /// The class of a variable, compared without case (`strcasecmp`).
+    pub fn get(&self, var: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|e| e.0.eq_ignore_ascii_case(var))
+            .map(|e| e.1.as_str())
+    }
+
+    /// `class_base_count = count`: the entries so far are class-level.
+    pub fn set_class_base(&mut self) {
+        self.class_base = self.entries.len();
+    }
+
+    /// Entering a method: drop the local entries, keep the class-level ones.
+    pub fn reset_to_class_base(&mut self) {
+        self.entries.truncate(self.class_base);
+    }
+
+    /// Entering a class: drop every entry.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.class_base = 0;
+    }
+}
+
+/// `WalkState` subset.
+pub struct Walk {
+    scopes: Vec<Scope>,
+    pub enclosing_func_qn: String,
+    pub enclosing_class_qn: Option<String>,
+    params: Vec<String>,
+    param_counts: BTreeMap<String, u32>,
+    /// ObjectScript variable types (`WalkState.os_type_map`); empty for every other row.
+    pub type_map: TypeMap,
+}
+
+impl Walk {
+    /// `push_scope` (extract_unified.c:309).
+    pub(crate) fn push(&mut self, kind: ScopeKind, depth: u32, qn: Option<String>) {
+        self.scopes.push(Scope {
+            kind,
+            depth,
+            qn: qn.clone(),
+            prev_func: self.enclosing_func_qn.clone(),
+            prev_class: self.enclosing_class_qn.clone(),
+            prev_params: self.params.len(),
+        });
+        match kind {
+            ScopeKind::Func => self.enclosing_func_qn = qn.unwrap_or_default(),
+            ScopeKind::Class => self.enclosing_class_qn = qn,
+            ScopeKind::Lexical => {}
+        }
+    }
+
+    /// `pop_expired_scopes` (extract_unified.c:440).
+    fn pop_expired(&mut self, depth: u32) {
+        while self.scopes.last().is_some_and(|s| s.depth >= depth) {
+            let f = self.scopes.pop().expect("checked non-empty");
+            self.enclosing_func_qn = f.prev_func;
+            self.enclosing_class_qn = f.prev_class;
+            while self.params.len() > f.prev_params {
+                let name = self.params.pop().expect("checked length");
+                if let Some(c) = self.param_counts.get_mut(&name) {
+                    *c = c.saturating_sub(1);
+                }
+            }
+        }
+    }
+
+    /// `py_nearest_scope_qn` (extract_unified.c:924): the nearest function or
+    /// class frame QN.
+    pub fn nearest_func_or_class_qn(&self) -> Option<String> {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|f| matches!(f.kind, ScopeKind::Func | ScopeKind::Class) && f.qn.is_some())
+            .and_then(|f| f.qn.clone())
+    }
+
+    /// `py_param_bind` (extract_unified.c:215), onto the top frame.
+    pub fn bind_param(&mut self, name: String) {
+        if self.scopes.is_empty() || name.is_empty() {
+            return;
+        }
+        *self.param_counts.entry(name.clone()).or_default() += 1;
+        self.params.push(name);
+    }
+
+    /// Whether a function frame is open (OCaml `outer_func_only`).
+    pub fn has_func_scope(&self) -> bool {
+        self.scopes.iter().any(|s| s.kind == ScopeKind::Func)
+    }
+
+    pub fn has_scope(&self) -> bool {
+        !self.scopes.is_empty()
+    }
+
+    /// `cbm_walk_python_param_is_bound` (extract_unified.c:257).
+    pub fn param_is_bound(&self, name: &str) -> bool {
+        self.param_counts.get(name).is_some_and(|c| *c > 0)
+    }
+}
+
+/// `compute_func_qn` (extract_unified.c:935): the language branch of the
+/// row (`LangHooks::func_qn`), else the generic tail.
+pub(crate) fn compute_func_qn(ctx: &ExtractCtx, walk: &Walk, node: Node) -> Option<String> {
+    if let Some(h) = ctx.spec.hooks.func_qn
+        && let ControlFlow::Break(qn) = h(ctx, walk, node)
+    {
+        return qn;
+    }
+    scope_qn(
+        ctx,
+        walk,
+        &node_text(crate::defs::resolve_func_name(ctx.spec, node)?, ctx.src),
+    )
+}
+
+/// `compute_class_qn` (extract_unified.c:1137): the language branch of the
+/// row (`LangHooks::class_qn`), else the generic tail.
+fn compute_class_qn(ctx: &ExtractCtx, walk: &Walk, node: Node) -> Option<String> {
+    if let Some(h) = ctx.spec.hooks.class_qn
+        && let ControlFlow::Break(qn) = h(ctx, walk, node)
+    {
+        return qn;
+    }
+    let name = crate::defs::class_name_of(ctx.spec, node, ClassNameSite::WalkScope)?;
+    scope_qn(ctx, walk, &node_text(name, ctx.src))
+}
+
+/// The generic tail of `compute_func_qn` / `compute_class_qn`: `name` inside
+/// the outer scope, else in the module. An empty name has no scope.
+pub(crate) fn scope_qn(ctx: &ExtractCtx, walk: &Walk, name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    Some(match outer_qn(ctx, walk) {
+        Some(o) => format!("{o}.{name}"),
+        None => ctx.fqn(Some(name)),
+    })
+}
+
+fn outer_qn(ctx: &ExtractCtx, walk: &Walk) -> Option<String> {
+    match ctx.spec.hooks.qn_outer {
+        Some(h) => h(walk),
+        None => walk.enclosing_class_qn.clone(),
+    }
+}
+
+/// `lexical_boundary_kind` (extract_unified.c:2345): frames that bound the
+/// lifetime of parameter bindings.
+fn is_lexical_boundary(kind: &str) -> bool {
+    matches!(
+        kind,
+        "mod_item"
+            | "list_comprehension"
+            | "set_comprehension"
+            | "dictionary_comprehension"
+            | "generator_expression"
+            | "comprehension_expression"
+            | "lambda"
+            | "lambda_expression"
+            | "anonymous_function"
+            | "anonymous_function_creation_expression"
+            | "anonymous_method_expression"
+            | "arrow_function"
+            | "closure_expression"
+            | "func_literal"
+            | "function_expression"
+            | "function_literal"
+            | "block"
+            | "statement_block"
+            | "compound_statement"
+            | "switch_body"
+            | "catch_clause"
+            | "except_clause"
+            | "finally_clause"
+            | "for_statement"
+            | "for_in_statement"
+            | "for_of_statement"
+            | "enhanced_for_statement"
+            | "foreach_statement"
+            | "foreach_clause"
+            | "loop_expression"
+            | "match_block"
+            | "case_block"
+            | "script_block"
+            | "do_block"
+    )
+}
+
+/// `push_boundary_scopes` (extract_unified.c:2423), generic function and
+/// class branches, the lexical boundary, and the parameter hook.
+fn push_boundary_scopes(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
+    let spec = ctx.spec;
+    if kind_in(node, spec.function_node_types) {
+        // Only the outermost function node opens a scope (extract_unified.c:2439).
+        let nested = spec.hooks.outer_func_only && walk.has_func_scope();
+        if !nested && let Some(qn) = compute_func_qn(ctx, walk, node) {
+            walk.push(ScopeKind::Func, depth, Some(qn));
+        }
+    } else if spec.hooks.namespace_kinds.contains(&node.kind()) {
+        // SCOPE_NAMESPACE (extract_unified.c:2506) sets the enclosing class QN
+        // as a class scope does.
+        if let Some(qn) = compute_class_qn(ctx, walk, node) {
+            walk.push(ScopeKind::Class, depth, Some(qn));
+        }
+    } else if kind_in(node, spec.class_node_types)
+        && let Some(qn) = compute_class_qn(ctx, walk, node)
+    {
+        walk.push(ScopeKind::Class, depth, Some(qn));
+    }
+    // ponytail: no `node_already_has_lexical_scope` dedupe; a duplicate frame
+    // only nests the same parameter lifetime once more.
+    if is_lexical_boundary(node.kind()) {
+        walk.push(ScopeKind::Lexical, depth, None);
+    }
+    if let Some(h) = spec.hooks.boundary {
+        h(ctx, walk, node, depth);
+    }
+    if let Some(h) = spec.hooks.params {
+        h(ctx, walk, node);
+    }
+}
+
+/// `cbm_extract_unified` (extract_unified.c:2619).
+pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
+    let mut walk = Walk {
+        scopes: Vec::new(),
+        enclosing_func_qn: ctx.facts.module_qn.clone(),
+        enclosing_class_qn: None,
+        params: Vec::new(),
+        param_counts: BTreeMap::new(),
+        type_map: TypeMap::default(),
+    };
+    let mut cursor = ctx.root.walk();
+    let mut depth: u32 = 0;
+    // The ancestors of the current node, nearest last (see `LangHooks::usage_site_in`).
+    let mut ancestors: Vec<Node> = Vec::new();
+    loop {
+        let node = cursor.node();
+        let trivia = node.is_extra(); // is_unified_trivia_node (extract_unified.c:2088)
+        if !trivia {
+            walk.pop_expired(depth);
+            if let Some(h) = ctx.spec.hooks.pre_node {
+                h(ctx, &mut walk, node, &ancestors, depth);
+            }
+            calls::handle_calls(ctx, &walk, node, &ancestors);
+            usages::handle_usages(ctx, &walk, node, &ancestors);
+            push_boundary_scopes(ctx, &mut walk, node, depth);
+        }
+        if cursor.goto_first_child() {
+            ancestors.push(node);
+            depth += 1;
+            continue;
+        }
+        if cursor.goto_next_sibling() {
+            continue;
+        }
+        let mut found = false;
+        while cursor.goto_parent() {
+            depth -= 1;
+            ancestors.pop();
+            if cursor.goto_next_sibling() {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            break;
+        }
+    }
+}

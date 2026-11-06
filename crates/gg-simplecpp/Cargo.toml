@@ -1,0 +1,12 @@
+[package]
+name = "gg-simplecpp"
+description = "Rust port of the vendored simplecpp preprocessor and codebase-memory-mcp's preprocessor glue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true

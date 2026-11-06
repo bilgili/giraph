@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/gg-extract", "crates/gg-simplecpp", "crates/gg-toy-plugin", "crates/giraph"]
+
+[workspace.package]
+version = "0.13.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.99"
+
+[workspace.dependencies]
+gg-extract = { path = "crates/gg-extract" }
+gg-toy-plugin = { path = "crates/gg-toy-plugin" }
+blake3 = "1"
+serde_json = "1"
+proptest = "1"
+tree-sitter = "0.25"
+# Grammar crate pinned to the upstream vendored python grammar (v0.25.0, see PORTING.md).
+tree-sitter-python = "=0.25.0"
+# Pinned to the upstream vendored typescript grammar (v0.23.2, see PORTING.md).
+tree-sitter-typescript = "=0.23.2"
+# `LanguageFn` of vendored grammars (US-006).
+tree-sitter-language = "0.1"
+# Distributed slice for the language plugin registry (design D4).
+linkme = "0.3"

@@ -1,0 +1,215 @@
+# Release pipeline on the self-hosted GitLab (OpenSpec change gitlab-release-pipeline).
+# A tag push runs the version check, the gate, both builds with their smoke tests, and
+# publish.sh, which drafts the GitHub release. A pipeline started in the web UI is the
+# dry run: it builds and tests everything and publishes nothing (design D3).
+# The scripts in .github/scripts own the logic; this file only calls them.
+
+include:
+  # Pinned: the include runs in the publish job, next to the GitHub token (design D6).
+  - project: root/ci-includes
+    ref: 7155f28463316e24937d6d26e9829c864a9494e0
+    file: /gitlab-runner/ci/infisical-oidc.gitlab-ci.yml
+
+workflow:
+  rules:
+    # Wide on purpose: the version job applies the full semver expression (design D3).
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+    # A pipeline that a person starts in the web UI or through the API is the dry run.
+    - if: $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
+
+stages: [check, gate, build, publish]
+
+variables:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  GIT_DEPTH: "1"
+  GIT_SUBMODULE_STRATEGY: recursive
+
+# --------------------------------------------------------------------- templates
+
+.grammars:
+  script:
+    - |
+      if [ ! -f third_party/grammars/MANIFEST.md ]; then
+        echo "third_party/grammars is empty. Add root/giraph to the job token allowlist of root/giraph-grammars, and push the grammar commit to the gitlab remote of giraph-grammars."
+        exit 1
+      fi
+
+# Linux jobs: the instance runner linux-runner, in a digest-pinned Ubuntu 24.04, so the
+# glibc floor of floors.sh holds (design D4).
+.linux:
+  image: ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+  variables:
+    DEBIAN_FRONTEND: noninteractive
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends build-essential git curl jq file shellcheck python3 ca-certificates pkg-config >/dev/null
+
+.linux-rust:
+  extends: .linux
+  variables:
+    RUSTUP_HOME: /usr/local/rustup
+    CARGO_HOME: /usr/local/cargo
+    CARGO_BUILD_JOBS: "4"
+  before_script:
+    - !reference [.linux, before_script]
+    - curl -fsSLo /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init
+    - echo "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  /tmp/rustup-init" | sha256sum -c -
+    - chmod +x /tmp/rustup-init && /tmp/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain none
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    # Reads rust-toolchain.toml.
+    - rustup toolchain install --no-self-update
+    - rustc --version
+
+# macOS jobs: the project runner on the Mac (shell executor, protected refs only). A fresh
+# clone and a target directory inside it give a clean build (design D5).
+.macos:
+  tags: [macos-arm64]
+  variables:
+    GIT_STRATEGY: clone
+    CARGO_TARGET_DIR: $CI_PROJECT_DIR/target
+  before_script:
+    # The shell executor starts a login shell, and path_helper puts /opt/homebrew/bin (a
+    # Homebrew Rust that ignores rust-toolchain.toml) ahead of the runner PATH.
+    - export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+    - '[ "$(command -v rustc)" = /opt/homebrew/opt/rustup/bin/rustc ] || { echo "rustc is not the rustup proxy: $(command -v rustc)"; exit 1; }'
+    # Keeps the Mac awake until this job's shell exits.
+    - caffeinate -i -w $$ &
+    - rustup toolchain install --no-self-update
+    - rustc --version
+
+.cargo-about:
+  script:
+    # The `cli` feature builds the binary. Plain `cargo install` builds none.
+    - cargo about --version 2>/dev/null | grep -qx 'cargo-about 0.9.3' || cargo install --locked cargo-about --version 0.9.3 --features cli
+
+.package:
+  artifacts:
+    paths:
+      - dist-out/*.tar.gz
+      - dist-out/*.sha256
+    expire_in: 14 days
+
+# --------------------------------------------------------------------- check
+
+version:
+  stage: check
+  extends: .linux-rust
+  timeout: 10m
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - |
+      # No --no-deps: only a full resolve makes --locked fail on a stale Cargo.lock.
+      version=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "giraph") | .version')
+      [ -n "$version" ] || { echo "cannot read the version of the giraph package"; exit 1; }
+      prerelease=false
+      if [ "$CI_PIPELINE_SOURCE" = push ]; then
+        re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+        [[ $CI_COMMIT_TAG =~ $re ]] || { echo "tag '$CI_COMMIT_TAG' is not vMAJOR.MINOR.PATCH[-suffix]"; exit 1; }
+        [ "${CI_COMMIT_TAG#v}" = "$version" ] || { echo "tag '$CI_COMMIT_TAG' differs from the package version '$version'"; exit 1; }
+        [[ $CI_COMMIT_TAG == *-* ]] && prerelease=true
+      fi
+      printf 'VERSION=%s\nPRERELEASE=%s\n' "$version" "$prerelease" | tee version.env
+  artifacts:
+    reports:
+      dotenv: version.env
+
+# --------------------------------------------------------------------- gate
+
+fmt:
+  stage: gate
+  extends: .linux-rust
+  timeout: 10m
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - cargo fmt --all --check
+
+scripts:
+  stage: gate
+  extends: .linux
+  timeout: 10m
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - shellcheck -x .github/scripts/*.sh
+    - .github/scripts/test-publish.sh
+
+clippy:
+  stage: gate
+  extends: .linux-rust
+  timeout: 45m
+  script:
+    - !reference [.grammars, script]
+    - cargo clippy --workspace --all-targets --locked -- -D warnings
+
+test-linux:
+  stage: gate
+  extends: .linux-rust
+  timeout: 60m
+  script:
+    - !reference [.grammars, script]
+    - cargo test --workspace --no-fail-fast --locked
+
+test-macos:
+  stage: gate
+  extends: .macos
+  timeout: 60m
+  script:
+    - !reference [.grammars, script]
+    - cargo test --workspace --no-fail-fast --locked
+
+# --------------------------------------------------------------------- build
+
+build-linux:
+  stage: build
+  extends: [.linux-rust, .package]
+  timeout: 90m
+  variables:
+    GIT_STRATEGY: clone
+  script:
+    - !reference [.grammars, script]
+    - !reference [.cargo-about, script]
+    - archive=$(.github/scripts/package.sh dist-out)
+    - .github/scripts/smoke.sh "$archive"
+
+build-macos:
+  stage: build
+  extends: [.macos, .package]
+  timeout: 90m
+  script:
+    - !reference [.grammars, script]
+    - !reference [.cargo-about, script]
+    - archive=$(.github/scripts/package.sh dist-out)
+    - .github/scripts/smoke.sh "$archive"
+
+# --------------------------------------------------------------------- publish
+
+# Drafts the GitHub release. Only for a tag push, never for a web pipeline on a tag. One
+# publish job at a time over all tags (design D2). The token comes from Infisical for the
+# run of publish.sh only (design D6). GITHUB_SHA comes from the checkout, not from a
+# variable, for guard G2 (design D7).
+publish:
+  stage: publish
+  extends: [.macos, .with_infisical]
+  timeout: 15m
+  resource_group: release
+  needs:
+    - job: version
+    - job: build-linux
+      artifacts: true
+    - job: build-macos
+      artifacts: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    INFISICAL_PATH: /gitgraph
+  script:
+    - export GITHUB_SHA="$(git rev-parse HEAD)" GITHUB_REPOSITORY=bilgili/gitgraph TAG="$CI_COMMIT_TAG"
+    - >-
+      infisical run --domain="$INFISICAL_API_URL"
+      --projectId="$INFISICAL_PROJECT_ID" --path="$INFISICAL_PATH" --env=prod
+      -- sh -c 'GH_TOKEN="$GITHUB_RELEASE_TOKEN" exec .github/scripts/publish.sh dist-out'

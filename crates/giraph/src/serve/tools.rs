@@ -1,0 +1,923 @@
+//! Tool schemas and JSON mapping (add-mcp-query-server D12, D13). Parses
+//! the arguments, calls `query`, and writes the result as JSON. No protocol
+//! code: the MCP layer passes a tool name and its arguments in.
+
+use std::collections::BTreeMap;
+
+use gg_extract::Kind;
+use serde_json::{Map, Value, json};
+
+use crate::graph::changes::Status;
+use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
+use crate::history::{self, CommitChanges};
+use crate::query::{self, FileGraph, Hit, Impact, Lookup, NodeInfo, Page, Strength};
+use crate::read::{Field, GraphRead, Match};
+
+/// A tool error: the MCP layer sends it as a result with `isError` (D12).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ToolError(pub String);
+
+impl<E: std::fmt::Display> From<E> for ToolError {
+    fn from(e: E) -> ToolError {
+        ToolError(e.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, ToolError>;
+
+/// `(name, description, input schema)` of each tool, in list order.
+pub fn list() -> Vec<(&'static str, &'static str, Value)> {
+    let id = json!({"type": "string", "description": "node id: 32 lowercase hex"});
+    let limit = json!({"type": "integer", "minimum": 1, "maximum": query::LIMIT_MAX, "default": query::LIMIT_DEFAULT});
+    let edge_kinds = json!({"type": "array", "items": {"type": "string", "enum": EdgeKind::ALL.map(EdgeKind::as_str)}});
+    let mut file_kinds = edge_kinds.clone();
+    file_kinds["description"] = json!("absent or empty: every kind");
+    let node_kinds = json!({"type": "array", "items": {"type": "string", "enum": Kind::ALL.map(Kind::as_str)}});
+    let hit_shape = json!({"enum": ["full", "names"], "default": "full"});
+    let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    vec![
+        (
+            "graph_status",
+            "The view (source HEAD, graph commit, working delta state), node, edge and dep counts, and the engine fingerprints.",
+            obj(json!({}), &[]),
+        ),
+        (
+            "search_nodes",
+            "Find nodes by qualified name or name: substring (default), prefix, or exact; byte-exact, case-sensitive. shape \"names\": {id, kind, name, qn, file, span} per node.",
+            obj(
+                json!({"query": {"type": "string"}, "field": {"enum": ["qn", "name"], "default": "qn"},
+                       "mode": {"enum": ["substring", "prefix", "exact"], "default": "substring"},
+                       "kinds": node_kinds, "file_prefix": {"type": "string"}, "limit": limit, "shape": hit_shape}),
+                &["query"],
+            ),
+        ),
+        (
+            "get_node",
+            "One node by id, or the nodes of a qualified name (optional file and kind), with edge counts per kind.",
+            obj(
+                json!({"id": id, "qn": {"type": "string"}, "file": {"type": "string"}, "kind": {"type": "string"}}),
+                &[],
+            ),
+        ),
+        (
+            "callers",
+            "CALLS edges to a node (proven); with include_unproven, USAGE edges whose name matches (unproven). shape \"names\": {kind, id, name, file} of the caller (kind: the edge kind), plus to_name for USAGE.",
+            obj(
+                json!({"id": id, "include_unproven": {"type": "boolean", "default": false}, "limit": limit, "shape": hit_shape}),
+                &["id"],
+            ),
+        ),
+        (
+            "callees",
+            "CALLS edges from a node with their targets; with include_unproven (default), USAGE edges with their names. shape \"names\": {kind, id, name, file} of the target, or {kind, to_name} (kind: the edge kind).",
+            obj(
+                json!({"id": id, "include_unproven": {"type": "boolean", "default": true}, "limit": limit, "shape": hit_shape}),
+                &["id"],
+            ),
+        ),
+        (
+            "impact",
+            "The nodes that reach a node through reverse edges of the given kinds, with their smallest depth. kinds absent: CALLS, INHERITS, IMPLEMENTS, IMPORTS; kinds []: every kind. With include_unproven, also through USAGE, INHERITS, IMPLEMENTS, and TYPE_REF edges that match the node name, for the kinds that kinds names (USAGE also for CALLS). The implementors of a trait: kinds [\"IMPLEMENTS\"], include_unproven true. The functions, methods, fields, and types that take, return, or hold a type: kinds [\"TYPE_REF\"], include_unproven true, depth 1; TYPE_REF edges are name-only, so without include_unproven that call is empty. shape \"full\" (default) gives each item as {depth, node} with every node field. shape \"names\" gives each item as {id, name, kind, file, depth}: use it for the affected symbols. shape \"files\" gives one item {file, depth, count} per file of the reached nodes (\"<dir>/\" for a folder), with their smallest depth and their number, by depth then file: use it for the paths of the affected files or tests. The 1,000-node limit applies before the grouping; when truncated is true, a count is a lower bound and a file can be absent.",
+            obj(
+                json!({"id": id, "kinds": edge_kinds, "include_unproven": {"type": "boolean", "default": false},
+                       "shape": {"enum": ["full", "names", "files"], "default": "full"},
+                       "depth": {"type": "integer", "minimum": 1, "maximum": query::DEPTH_MAX, "default": query::DEPTH_DEFAULT}}),
+                &["id"],
+            ),
+        ),
+        (
+            "file_graph",
+            "The nodes of a file partition (\"<dir>/\" for a folder), their outgoing edges, the incoming edges from other partitions, and the deps. shape \"full\" (default) gives every node field and every edge. shape \"names\" gives each node as {id, kind, name, qn, span} and out_edges and in_edges as {count, truncated}; deps unchanged. shape \"edges\": nodes as {count, truncated}, edges and deps in full; with edge_kinds [\"IMPORTS\"] it lists what a file imports. shape \"outline\": nodes as {outline, truncated}, outline as {kind: {name inside the file: first line}} (Group.adopt for a method), a list of two or more lines when a kind and name repeat, no File, Folder, or file Module node, no ids; edges and deps as in \"names\". Use it to list the members of a file. edge_kinds keeps only those kinds in out_edges and in_edges, before the 500-item limit; it does not filter deps. edge_kinds [\"TYPE_REF\"] lists the type names that the signature of each node of the file names.",
+            obj(
+                json!({"path": {"type": "string"}, "shape": {"enum": ["full", "names", "edges", "outline"], "default": "full"},
+                       "edge_kinds": file_kinds}),
+                &["path"],
+            ),
+        ),
+        (
+            COMMIT_CHANGES,
+            "What one commit changed, by name, grouped by file: the change from its base (the nearest first-parent ancestor with a graph commit; for a merge, the first parent) to the commit. Each file entry has added, changed, and removed lists of {name, kind, qn?, sig?} (qn: the name inside the file, only when it differs from name; sig: only to tell overloads apart), moved (the count of nodes whose only change is their line span), and status added or removed for a new or deleted file. rev: any revision, such as a short sha. path: only files whose path starts with it. limit: the number of file entries. No view block: history does not depend on HEAD.",
+            obj(
+                json!({"rev": {"type": "string"}, "path": {"type": "string"}, "limit": limit}),
+                &["rev"],
+            ),
+        ),
+        (
+            HISTORY,
+            "The commits that changed a symbol (name) or the files under path, by the rules of commit_changes, over the commits that rev (default HEAD) reaches; merges give no items. Items: {commit, change, file, kind?, qn?, from?}; change is added, changed, removed, moved (to another file), or renamed (a file; from: the old path). change filter, order newest (default) or oldest. First commit of X: change [\"added\"], order oldest. untagged: commits left out for lack of a graph commit. base: on an item whose base is not its first parent.",
+            obj(
+                json!({"name": {"type": "string"}, "path": {"type": "string"},
+                       "change": {"type": "array", "items": {"enum": history::Change::ALL.map(history::Change::as_str)}},
+                       "order": {"enum": ["newest", "oldest"], "default": "newest"},
+                       "rev": {"type": "string"}, "limit": limit}),
+                &[],
+            ),
+        ),
+    ]
+}
+
+/// The history tool (add-commit-changes-tool). It reads the graph repository
+/// through the fold cache, not the index store, so the server runs it apart.
+pub const COMMIT_CHANGES: &str = "commit_changes";
+
+/// The history walk tool (add-history-tool), run apart like `commit_changes`.
+pub const HISTORY: &str = "history";
+
+/// `(rev, filter)` of a `history` call (add-history-tool D5, D6).
+pub fn history_args(args: &Map<String, Value>) -> Result<(String, history::Filter)> {
+    let f = history::Filter {
+        name: str_arg(args, "name")?,
+        path: str_arg(args, "path")?,
+        changes: list_arg(args, "change", history::Change::parse)?.unwrap_or_default(),
+        oldest: match str_arg(args, "order")?.as_deref() {
+            None | Some("newest") => false,
+            Some("oldest") => true,
+            Some(v) => return Err(ToolError(format!("order must be newest or oldest: {v}"))),
+        },
+        limit: query::clamp_limit(usize_arg(args, "limit")?),
+    };
+    if f.name.is_none() && f.path.is_none() {
+        return Err(ToolError("give name or path".into()));
+    }
+    Ok((str_arg(args, "rev")?.unwrap_or_else(|| "HEAD".into()), f))
+}
+
+/// The result of `history` (D5, D6): `sig` only when two items of one
+/// commit share `file`, `name`, and `qn`.
+pub fn history_json(h: &history::History) -> Value {
+    fn key(i: &history::Item) -> Option<(&str, &str, &str, &str)> {
+        i.node
+            .as_ref()
+            .map(|n| (i.commit.as_str(), i.file.as_str(), n.name.as_str(), n.qn.as_str()))
+    }
+    let mut seen: BTreeMap<(&str, &str, &str, &str), usize> = BTreeMap::new();
+    for k in h.items.iter().filter_map(key) {
+        *seen.entry(k).or_default() += 1;
+    }
+    let items: Vec<Value> = h
+        .items
+        .iter()
+        .map(|i| {
+            let mut v = json!({"commit": i.commit, "change": i.change.as_str(), "file": i.file});
+            if let Some(from) = &i.from {
+                v["from"] = json!(from);
+            }
+            if let Some(n) = &i.node {
+                v["kind"] = json!(n.kind.as_str());
+                let qn = n.short_qn(i.module_qn.as_deref());
+                if qn != n.name {
+                    v["qn"] = json!(qn);
+                }
+                if key(i).is_some_and(|k| seen[&k] > 1) {
+                    v["sig"] = json!(n.sig);
+                }
+            }
+            if let Some(b) = &i.base {
+                v["base"] = json!(b);
+            }
+            if i.engine_changed {
+                v["engine_changed"] = json!(true);
+            }
+            v
+        })
+        .collect();
+    json!({"changes": {"items": items, "truncated": h.truncated}, "untagged": h.untagged})
+}
+
+/// `(rev, path, limit)` of a `commit_changes` call.
+pub fn commit_args(args: &Map<String, Value>) -> Result<(String, Option<String>, usize)> {
+    Ok((
+        need(args, "rev")?,
+        str_arg(args, "path")?,
+        query::clamp_limit(usize_arg(args, "limit")?),
+    ))
+}
+
+/// One list entry of a `commit_changes` file (D5): `qn` without the module
+/// prefix when it differs from `name`, `sig` only when `dup`.
+fn change_json(n: &Node, module: Option<&str>, dup: bool) -> Value {
+    let mut v = json!({"name": n.name, "kind": n.kind.as_str()});
+    let qn = n.short_qn(module);
+    if qn != n.name {
+        v["qn"] = json!(qn);
+    }
+    if dup {
+        v["sig"] = json!(n.sig);
+    }
+    v
+}
+
+fn changes_list(nodes: &[Node], module: Option<&str>) -> Value {
+    let mut seen: std::collections::BTreeMap<(&str, &str), usize> = std::collections::BTreeMap::new();
+    for n in nodes {
+        *seen.entry((&n.name, &n.qn)).or_default() += 1;
+    }
+    Value::Array(
+        nodes
+            .iter()
+            .map(|n| change_json(n, module, seen[&(n.name.as_str(), n.qn.as_str())] > 1))
+            .collect(),
+    )
+}
+
+/// The result of `commit_changes` (D5): empty lists, a zero `moved`, and an
+/// absent `status` are left out. `files` is a page, so `cap` cuts it.
+pub fn changes_json(c: &CommitChanges) -> Value {
+    let files: Vec<Value> = c
+        .files
+        .iter()
+        .map(|f| {
+            let module = f.module_qn.as_deref();
+            let mut v = json!({"file": f.file});
+            match f.status {
+                Some(Status::Added) => v["status"] = json!("added"),
+                Some(Status::Removed) => v["status"] = json!("removed"),
+                None => {}
+            }
+            for (k, list) in [("added", &f.added), ("changed", &f.changed), ("removed", &f.removed)] {
+                if !list.is_empty() {
+                    v[k] = changes_list(list, module);
+                }
+            }
+            if f.moved > 0 {
+                v["moved"] = json!(f.moved);
+            }
+            v
+        })
+        .collect();
+    let mut v = json!({"commit": c.commit, "parents": c.parents, "base": c.base,
+                       "files": {"items": files, "truncated": c.truncated}});
+    if c.engine_changed {
+        v["engine_changed"] = json!(true);
+    }
+    v
+}
+
+fn arg<'a>(args: &'a Map<String, Value>, k: &str) -> Option<&'a Value> {
+    args.get(k).filter(|v| !v.is_null())
+}
+
+fn str_arg(args: &Map<String, Value>, k: &str) -> Result<Option<String>> {
+    match arg(args, k) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(ToolError(format!("{k} must be a string"))),
+    }
+}
+
+fn need(args: &Map<String, Value>, k: &str) -> Result<String> {
+    str_arg(args, k)?.ok_or_else(|| ToolError(format!("missing argument {k}")))
+}
+
+fn bool_arg(args: &Map<String, Value>, k: &str, default: bool) -> Result<bool> {
+    match arg(args, k) {
+        None => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(ToolError(format!("{k} must be a boolean"))),
+    }
+}
+
+fn usize_arg(args: &Map<String, Value>, k: &str) -> Result<Option<usize>> {
+    match arg(args, k) {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(|n| Some(n as usize))
+            .ok_or_else(|| ToolError(format!("{k} must be a positive integer"))),
+    }
+}
+
+fn id_arg(args: &Map<String, Value>) -> Result<NodeId> {
+    let s = need(args, "id")?;
+    NodeId::parse(&s).ok_or_else(|| ToolError(format!("id must be 32 lowercase hex: {s}")))
+}
+
+fn list_arg<T>(args: &Map<String, Value>, k: &str, parse: impl Fn(&str) -> Option<T>) -> Result<Option<Vec<T>>> {
+    match arg(args, k) {
+        None => Ok(None),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .and_then(&parse)
+                    .ok_or_else(|| ToolError(format!("bad {k} item {v}")))
+            })
+            .collect::<Result<Vec<T>>>()
+            .map(Some),
+        Some(_) => Err(ToolError(format!("{k} must be an array"))),
+    }
+}
+
+pub fn node_json(n: &Node) -> Value {
+    json!({"id": n.id.to_string(), "kind": n.kind.as_str(), "label": n.label, "file": n.file, "qn": n.qn,
+           "sig": n.sig, "name": n.name, "span": n.span, "exported": n.exported})
+}
+
+pub fn edge_json(e: &Edge) -> Value {
+    let mut v = json!({"kind": e.kind.as_str(), "from": e.from.to_string()});
+    match &e.to {
+        Target::Node(id) => v["to"] = json!(id.to_string()),
+        Target::Name(n) => v["to_name"] = json!(n),
+    }
+    match Strength::of(e.kind) {
+        Some(Strength::Proven) => v["strength"] = json!("proven"),
+        Some(Strength::Unproven) => v["strength"] = json!("unproven"),
+        None => {}
+    }
+    v
+}
+
+fn dep_json(d: &Dep) -> Value {
+    json!({"file": d.file, "path": d.path})
+}
+
+fn page<T>(p: &Page<T>, f: impl Fn(&T) -> Value) -> Value {
+    json!({"items": p.items.iter().map(f).collect::<Vec<_>>(), "truncated": p.truncated})
+}
+
+fn hit_json(h: &Hit) -> Value {
+    let mut v = edge_json(&h.edge);
+    if let Some(n) = &h.node {
+        v["node"] = node_json(n);
+    }
+    v
+}
+
+/// A hit in the `names` shape (compact-answers D3): the edge kind, the other
+/// end of the edge, and `to_name` for a name target.
+fn hit_names_json(h: &Hit, callers: bool) -> Value {
+    let mut v = json!({"kind": h.edge.kind.as_str()});
+    match (&h.node, &h.edge.to) {
+        (Some(n), _) => {
+            v["id"] = json!(n.id.to_string());
+            v["name"] = json!(n.name);
+            v["file"] = json!(n.file);
+        }
+        (None, _) if callers => v["from"] = json!(h.edge.from.to_string()),
+        (None, Target::Node(id)) => v["to"] = json!(id.to_string()),
+        (None, Target::Name(_)) => {}
+    }
+    if let Target::Name(t) = &h.edge.to {
+        v["to_name"] = json!(t);
+    }
+    v
+}
+
+/// `shape` of `search_nodes`, `callers`, and `callees` (compact-answers D5):
+/// true for `names`.
+fn names_shape(args: &Map<String, Value>) -> Result<bool> {
+    match str_arg(args, "shape")?.as_deref() {
+        None | Some("full") => Ok(false),
+        Some("names") => Ok(true),
+        Some(v) => Err(ToolError(format!("shape must be full or names: {v}"))),
+    }
+}
+
+fn counts_json(v: &[(EdgeKind, u64)]) -> Value {
+    Value::Object(v.iter().map(|(k, n)| (k.as_str().to_owned(), json!(n))).collect())
+}
+
+fn info_json(i: &NodeInfo) -> Value {
+    json!({"node": node_json(&i.node), "out": counts_json(&i.out), "in": counts_json(&i.r#in)})
+}
+
+/// The shape of an `impact` result (impact-shapes D1).
+#[derive(Clone, Copy)]
+enum ImpactShape {
+    /// `{depth, node}` with every node field.
+    Full,
+    /// `{id, name, kind, file, depth}` per hit (D2).
+    Names,
+    /// `{file, depth, count}` per partition of the hits (D3).
+    Files,
+}
+
+/// The walk limit cut `i` before this projection, so `truncated` is the
+/// same in every shape (D3).
+fn impact_json(i: &Impact, shape: ImpactShape) -> Value {
+    let hits: Vec<Value> = match shape {
+        ImpactShape::Full => i
+            .hits
+            .iter()
+            .map(|(n, d)| json!({"depth": d, "node": node_json(n)}))
+            .collect(),
+        ImpactShape::Names => i
+            .hits
+            .iter()
+            .map(|(n, d)| json!({"id": n.id.to_string(), "name": n.name, "kind": n.kind.as_str(), "file": n.file, "depth": d}))
+            .collect(),
+        ImpactShape::Files => {
+            let mut files: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+            for (n, d) in &i.hits {
+                let (depth, count) = files.entry(n.partition_key()).or_insert((*d, 0));
+                *depth = (*depth).min(*d);
+                *count += 1;
+            }
+            let mut v: Vec<(String, (usize, usize))> = files.into_iter().collect();
+            // Stable over the file order of the map: by depth, then file.
+            v.sort_by_key(|(_, (d, _))| *d);
+            v.into_iter()
+                .map(|(f, (d, c))| json!({"file": f, "depth": d, "count": c}))
+                .collect()
+        }
+    };
+    json!({"items": hits, "truncated": i.truncated})
+}
+
+/// The shape of a `file_graph` result (file-graph-views D2).
+#[derive(Clone, Copy)]
+enum Shape {
+    /// Every node field and every edge.
+    Full,
+    /// Nodes as `{id, kind, name, qn, span}`; each edge list as its count.
+    Names,
+    /// Nodes as their count; edges and deps as in `Full` (compact-answers D1).
+    Edges,
+    /// Nodes as kind -> name inside the file -> first line; edges as `Names`
+    /// (file-graph-outline D1).
+    Outline,
+}
+
+fn names_json(n: &Node) -> Value {
+    json!({"id": n.id.to_string(), "kind": n.kind.as_str(), "name": n.name, "qn": n.qn, "span": n.span})
+}
+
+/// A `search_nodes` node in the `names` shape (compact-answers D2).
+fn search_names_json(n: &Node) -> Value {
+    let mut v = names_json(n);
+    v["file"] = json!(n.file);
+    v
+}
+
+/// The `outline` of a `file_graph` partition (file-graph-outline D1, D4): the
+/// first line of each node by kind and name inside the file, a list of lines
+/// when a kind and name repeat. No File, Folder, or file module node.
+fn outline_json(nodes: &[Node], module: Option<&str>) -> Value {
+    let mut by: BTreeMap<&str, BTreeMap<&str, Vec<u32>>> = BTreeMap::new();
+    for n in nodes
+        .iter()
+        .filter(|n| !matches!(n.kind, Kind::File | Kind::Folder) && !n.is_file_module())
+    {
+        by.entry(n.kind.as_str())
+            .or_default()
+            .entry(n.short_qn(module))
+            .or_default()
+            .push(n.span[0]);
+    }
+    let mut out = Map::new();
+    for (kind, names) in by {
+        let mut m = Map::new();
+        for (q, mut l) in names {
+            l.sort_unstable();
+            m.insert(q.to_owned(), if l.len() == 1 { json!(l[0]) } else { json!(l) });
+        }
+        out.insert(kind.to_owned(), Value::Object(m));
+    }
+    Value::Object(out)
+}
+
+/// A page as its count (D3): no `items`, so `cap` leaves it alone.
+fn count_json<T>(p: &Page<T>) -> Value {
+    json!({"count": p.items.len(), "truncated": p.truncated})
+}
+
+fn file_json(f: &FileGraph, shape: Shape) -> Value {
+    match shape {
+        Shape::Full => json!({"nodes": page(&f.nodes, node_json), "out_edges": page(&f.out_edges, edge_json),
+                             "in_edges": page(&f.in_edges, edge_json), "deps": page(&f.deps, dep_json)}),
+        Shape::Names => json!({"nodes": page(&f.nodes, names_json), "out_edges": count_json(&f.out_edges),
+                              "in_edges": count_json(&f.in_edges), "deps": page(&f.deps, dep_json)}),
+        Shape::Edges => json!({"nodes": count_json(&f.nodes), "out_edges": page(&f.out_edges, edge_json),
+                              "in_edges": page(&f.in_edges, edge_json), "deps": page(&f.deps, dep_json)}),
+        Shape::Outline => json!({
+            "nodes": {"outline": outline_json(&f.nodes.items, f.module_qn.as_deref()), "truncated": f.nodes.truncated},
+            "out_edges": count_json(&f.out_edges), "in_edges": count_json(&f.in_edges),
+            "deps": page(&f.deps, dep_json)}),
+    }
+}
+
+/// Largest serialized tool result (D13): 1 MiB.
+pub const MAX_RESULT: usize = 1 << 20;
+
+/// Cuts `v` to at most `max` serialized bytes: drops whole items from the
+/// end of its lists (each `{"items": [...], "truncated": _}` object, also
+/// nested as in `file_graph`), longest list first, and sets `truncated` on
+/// each list it cut. A result that cannot fit keeps its empty lists.
+pub fn cap(v: &mut Value, max: usize) {
+    let mut total = serde_json::to_vec(v).map_or(0, |b| b.len());
+    if total <= max {
+        return;
+    }
+    let mut pages: Vec<&mut Map<String, Value>> = Vec::new();
+    fn collect<'a>(v: &'a mut Value, out: &mut Vec<&'a mut Map<String, Value>>) {
+        if let Value::Object(m) = v {
+            if m.get("items").is_some_and(Value::is_array) {
+                out.push(m);
+            } else {
+                for child in m.values_mut() {
+                    collect(child, out);
+                }
+            }
+        }
+    }
+    collect(v, &mut pages);
+    while total > max {
+        let Some(page) = pages
+            .iter_mut()
+            .max_by_key(|p| p["items"].as_array().map_or(0, Vec::len))
+        else {
+            return;
+        };
+        let Some(item) = page.get_mut("items").and_then(Value::as_array_mut).and_then(Vec::pop) else {
+            return;
+        };
+        total = total.saturating_sub(serde_json::to_vec(&item).map_or(0, |b| b.len()) + 1);
+        page.insert("truncated".into(), Value::Bool(true));
+    }
+}
+
+/// Runs the query tool `name` (every tool but `graph_status`, which needs
+/// the view) over `r`.
+pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>) -> Result<Value> {
+    match name {
+        "search_nodes" => {
+            let names = names_shape(args)?;
+            let field = match str_arg(args, "field")?.as_deref() {
+                None | Some("qn") => Field::Qn,
+                Some("name") => Field::Name,
+                Some(f) => return Err(ToolError(format!("field must be qn or name: {f}"))),
+            };
+            let mode = match str_arg(args, "mode")?.as_deref() {
+                None | Some("substring") => Match::Substring,
+                Some("prefix") => Match::Prefix,
+                Some("exact") => Match::Exact,
+                Some(m) => return Err(ToolError(format!("mode must be substring, prefix, or exact: {m}"))),
+            };
+            let kinds = list_arg(args, "kinds", Kind::parse)?.unwrap_or_default();
+            let p = query::search_nodes(
+                r,
+                &need(args, "query")?,
+                field,
+                mode,
+                kinds,
+                str_arg(args, "file_prefix")?,
+                usize_arg(args, "limit")?,
+            )
+            .await?;
+            Ok(page(&p, if names { search_names_json } else { node_json }))
+        }
+        "get_node" => {
+            let lookup = match (str_arg(args, "id")?, str_arg(args, "qn")?) {
+                (Some(_), _) => Lookup::Id(id_arg(args)?),
+                (None, Some(qn)) => {
+                    let kind = match str_arg(args, "kind")? {
+                        Some(k) => Some(Kind::parse(&k).ok_or_else(|| ToolError(format!("unknown kind {k}")))?),
+                        None => None,
+                    };
+                    Lookup::Qn {
+                        qn,
+                        file: str_arg(args, "file")?,
+                        kind,
+                    }
+                }
+                (None, None) => return Err(ToolError("give id or qn".into())),
+            };
+            Ok(page(&query::get_node(r, lookup).await?, info_json))
+        }
+        "callers" => {
+            let names = names_shape(args)?;
+            let p = query::callers(
+                r,
+                &id_arg(args)?,
+                bool_arg(args, "include_unproven", false)?,
+                usize_arg(args, "limit")?,
+            )
+            .await?;
+            Ok(if names {
+                page(&p, |h| hit_names_json(h, true))
+            } else {
+                page(&p, hit_json)
+            })
+        }
+        "callees" => {
+            let names = names_shape(args)?;
+            let p = query::callees(
+                r,
+                &id_arg(args)?,
+                bool_arg(args, "include_unproven", true)?,
+                usize_arg(args, "limit")?,
+            )
+            .await?;
+            Ok(if names {
+                page(&p, |h| hit_names_json(h, false))
+            } else {
+                page(&p, hit_json)
+            })
+        }
+        "impact" => {
+            let shape = match str_arg(args, "shape")?.as_deref() {
+                None | Some("full") => ImpactShape::Full,
+                Some("names") => ImpactShape::Names,
+                Some("files") => ImpactShape::Files,
+                Some(v) => return Err(ToolError(format!("shape must be full, names, or files: {v}"))),
+            };
+            let kinds = list_arg(args, "kinds", EdgeKind::parse)?.unwrap_or_else(|| query::IMPACT_KINDS.to_vec());
+            let i = query::impact(
+                r,
+                &id_arg(args)?,
+                &kinds,
+                bool_arg(args, "include_unproven", false)?,
+                usize_arg(args, "depth")?,
+            )
+            .await?;
+            Ok(impact_json(&i, shape))
+        }
+        "file_graph" => {
+            let shape = match str_arg(args, "shape")?.as_deref() {
+                None | Some("full") => Shape::Full,
+                Some("names") => Shape::Names,
+                Some("edges") => Shape::Edges,
+                Some("outline") => Shape::Outline,
+                Some(v) => return Err(ToolError(format!("shape must be full, names, edges, or outline: {v}"))),
+            };
+            let kinds = list_arg(args, "edge_kinds", EdgeKind::parse)?.unwrap_or_default();
+            let f = query::file_graph(r, &need(args, "path")?, &kinds).await?;
+            Ok(file_json(&f, shape))
+        }
+        other => Err(ToolError(format!("unknown tool {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `commit_changes` shape (add-commit-changes-tool D5): `qn` without the
+    /// module prefix only when it differs from `name`, `sig` only on a
+    /// collision, empty parts left out.
+    #[test]
+    fn changes_json_shape() {
+        use crate::graph::changes::FileChanges;
+        use gg_extract::NodeKey;
+        // Each node has the path of its entry: `short_qn` reads it.
+        let nf = |file: &str, kind, qn: &str, sig: &str| {
+            Node::new(
+                NodeKey::new(kind, file, qn, sig),
+                qn.rsplit('.').next().unwrap().into(),
+                "x".into(),
+                [1, 2],
+                [0; 16],
+                true,
+            )
+        };
+        let n = |kind, qn: &str, sig: &str| nf("a.rs", kind, qn, sig);
+        let c = CommitChanges {
+            commit: "c".into(),
+            parents: vec!["p".into()],
+            base: Some("p".into()),
+            engine_changed: true,
+            files: vec![
+                FileChanges {
+                    file: "a.rs".into(),
+                    status: Some(Status::Added),
+                    added: vec![n(Kind::Function, "m.f", "()"), n(Kind::Method, "m.S.g", "()")],
+                    changed: vec![n(Kind::Method, "m.S.h", "(a)"), n(Kind::Method, "m.S.h", "(b)")],
+                    removed: vec![n(Kind::Function, "other.k", "()")],
+                    moved: 0,
+                    module_qn: Some("m".into()),
+                },
+                FileChanges {
+                    file: "b.rs".into(),
+                    moved: 2,
+                    ..FileChanges::default()
+                },
+                FileChanges {
+                    file: "pkg/__init__.py".into(),
+                    added: vec![nf("pkg/__init__.py", Kind::Function, "pkg.f", "()")],
+                    module_qn: Some("pkg.__init__".into()),
+                    ..FileChanges::default()
+                },
+                FileChanges {
+                    file: "src/index.ts".into(),
+                    added: vec![nf("src/index.ts", Kind::Method, "src.index.m", "()")],
+                    module_qn: Some("src.index".into()),
+                    ..FileChanges::default()
+                },
+            ],
+            truncated: false,
+        };
+        let v = changes_json(&c);
+        let a = &v["files"]["items"][0];
+        assert_eq!(a["status"], json!("added"));
+        assert_eq!(
+            a["added"],
+            json!([{"name": "f", "kind": "Function"}, {"name": "g", "kind": "Method", "qn": "S.g"}])
+        );
+        assert_eq!(
+            a["changed"][1],
+            json!({"name": "h", "kind": "Method", "qn": "S.h", "sig": "(b)"})
+        );
+        assert_eq!(
+            a["removed"],
+            json!([{"name": "k", "kind": "Function", "qn": "other.k"}])
+        );
+        assert!(a.get("moved").is_none());
+        assert_eq!(v["files"]["items"][1], json!({"file": "b.rs", "moved": 2}));
+        assert_eq!(
+            v["files"]["items"][2]["added"],
+            json!([{"name": "f", "kind": "Function"}]),
+            "a package module drops __init__ from the prefix"
+        );
+        assert_eq!(
+            v["files"]["items"][3]["added"],
+            json!([{"name": "m", "kind": "Method", "qn": "index.m"}]),
+            "a member of a type named index keeps the type name"
+        );
+        assert_eq!(v["engine_changed"], json!(true));
+        assert_eq!((v["base"].clone(), v["parents"].clone()), (json!("p"), json!(["p"])));
+    }
+
+    #[test]
+    fn outline_shape() {
+        use gg_extract::NodeKey;
+        let n = |kind, file: &str, qn: &str, sig: &str, name: &str, line| {
+            Node::new(
+                NodeKey::new(kind, file, qn, sig),
+                name.into(),
+                "x".into(),
+                [line, line + 1],
+                [0; 16],
+                true,
+            )
+        };
+        let nodes = vec![
+            n(Kind::File, "a.ts", "", "", "a.ts", 1),
+            n(Kind::Module, "a.ts", "t.a", "", "a.ts", 1),
+            n(Kind::Module, "a.ts", "t.a.NS", "", "NS", 2),
+            n(Kind::Class, "a.ts", "t.a.C", "", "C", 3),
+            n(Kind::Method, "a.ts", "t.a.C.m", "(b)", "m", 9),
+            n(Kind::Method, "a.ts", "t.a.C.m", "(a)", "m", 4),
+            n(Kind::Function, "a.ts", "t.a.f", "()", "f", 12),
+            n(Kind::Folder, "a.ts", "t", "", "t", 0),
+        ];
+        assert_eq!(
+            outline_json(&nodes, Some("t.a")),
+            json!({"Class": {"C": 3}, "Function": {"f": 12}, "Method": {"C.m": [4, 9]}, "Module": {"NS": 2}})
+        );
+        assert_eq!(
+            outline_json(&nodes, None)["Function"],
+            json!({"t.a.f": 12}),
+            "no module: whole qn"
+        );
+        let f = FileGraph {
+            nodes: Page {
+                items: nodes,
+                truncated: false,
+            },
+            out_edges: Page {
+                items: vec![],
+                truncated: false,
+            },
+            in_edges: Page {
+                items: vec![],
+                truncated: false,
+            },
+            deps: Page {
+                items: vec![],
+                truncated: false,
+            },
+            module_qn: Some("t.a".into()),
+        };
+        let v = file_json(&f, Shape::Outline);
+        assert_eq!(v["nodes"]["truncated"], json!(false));
+        assert_eq!(v["out_edges"], json!({"count": 0, "truncated": false}));
+        assert_eq!(v["nodes"]["outline"]["Function"], json!({"f": 12}));
+    }
+
+    #[test]
+    fn cap_drops_whole_items_and_marks_truncated() {
+        let big = "x".repeat(10_000);
+        let items: Vec<Value> = (0..300).map(|i| json!({"i": i, "label": big})).collect();
+        let mut v = json!({"items": items, "truncated": false, "view": {"exact": true}});
+        cap(&mut v, MAX_RESULT);
+        let n = v["items"].as_array().unwrap().len();
+        assert!(serde_json::to_vec(&v).unwrap().len() <= MAX_RESULT);
+        assert!(n > 90 && n < 300, "{n}");
+        assert_eq!(v["items"][n - 1]["i"], json!(n - 1), "items are dropped from the end");
+        assert_eq!(v["truncated"], json!(true));
+        assert_eq!(v["view"]["exact"], json!(true));
+
+        let page = |k: usize| json!({"items": (0..k).map(|i| json!({"i": i, "label": big})).collect::<Vec<_>>(), "truncated": false});
+        let mut f = json!({"nodes": page(150), "out_edges": page(10), "in_edges": page(0), "deps": page(1)});
+        cap(&mut f, MAX_RESULT);
+        assert!(serde_json::to_vec(&f).unwrap().len() <= MAX_RESULT);
+        assert_eq!(f["nodes"]["truncated"], json!(true));
+        assert_eq!(f["deps"]["truncated"], json!(false));
+
+        let mut small = json!({"items": [1, 2], "truncated": false});
+        cap(&mut small, MAX_RESULT);
+        assert_eq!(small, json!({"items": [1, 2], "truncated": false}));
+
+        // A `names` result (file-graph-views D3): the count objects stay,
+        // the node list is cut.
+        let count = json!({"count": 7, "truncated": false});
+        let mut names = json!({"nodes": page(150), "out_edges": count, "in_edges": count, "deps": page(0)});
+        cap(&mut names, MAX_RESULT);
+        assert!(serde_json::to_vec(&names).unwrap().len() <= MAX_RESULT);
+        assert_eq!(names["nodes"]["truncated"], json!(true));
+        assert_eq!(names["out_edges"], count);
+        assert_eq!(names["in_edges"], count);
+    }
+
+    /// compact-answers D3, D7: a hit without a node keeps the other end of
+    /// its edge; a name target adds `to_name`.
+    #[test]
+    fn hit_names_without_node() {
+        let (a, b) = (
+            NodeId::parse(&"aa".repeat(16)).unwrap(),
+            NodeId::parse(&"bb".repeat(16)).unwrap(),
+        );
+        let hit = |kind, to| Hit {
+            edge: Edge { kind, from: a, to },
+            node: None,
+        };
+        let by_id = hit(EdgeKind::Calls, Target::Node(b));
+        let by_name = hit(EdgeKind::Usage, Target::Name("x.g".into()));
+        assert_eq!(
+            hit_names_json(&by_id, true),
+            json!({"kind": "CALLS", "from": a.to_string()})
+        );
+        assert_eq!(
+            hit_names_json(&by_id, false),
+            json!({"kind": "CALLS", "to": b.to_string()})
+        );
+        assert_eq!(
+            hit_names_json(&by_name, true),
+            json!({"kind": "USAGE", "from": a.to_string(), "to_name": "x.g"})
+        );
+        assert_eq!(
+            hit_names_json(&by_name, false),
+            json!({"kind": "USAGE", "to_name": "x.g"})
+        );
+    }
+
+    /// impact-shapes D2, D3, D7: the projections, the order of `files`, and
+    /// `truncated` in every shape.
+    #[test]
+    fn impact_shapes() {
+        use gg_extract::NodeKey;
+        let node = |kind: Kind, file: &str, name: &str| {
+            Node::new(
+                NodeKey::new(kind, file, &format!("{file}.{name}"), ""),
+                name.into(),
+                "L".into(),
+                [1, 2],
+                [0; 16],
+                true,
+            )
+        };
+        // b.py before a.py at depth 1, c.py first seen at depth 2, and 0.py
+        // first in byte order but at depth 2: the order is by depth, then
+        // file, and depth is the minimum.
+        let hits = vec![
+            (node(Kind::Function, "b.py", "f"), 1),
+            (node(Kind::Function, "a.py", "g"), 1),
+            (node(Kind::Function, "c.py", "h"), 2),
+            (node(Kind::Method, "a.py", "k"), 2),
+            (node(Kind::Folder, "crates/x", "x"), 2),
+            (node(Kind::Function, "c.py", "m"), 1),
+            (node(Kind::Function, "0.py", "n"), 2),
+        ];
+        for truncated in [true, false] {
+            let i = Impact {
+                hits: hits.clone(),
+                truncated,
+            };
+            let full = impact_json(&i, ImpactShape::Full);
+            assert_eq!(full["items"][0], json!({"depth": 1, "node": node_json(&hits[0].0)}));
+            let names = impact_json(&i, ImpactShape::Names);
+            let items = names["items"].as_array().unwrap();
+            assert_eq!(items.len(), hits.len());
+            for (v, (n, d)) in items.iter().zip(&hits) {
+                assert_eq!(
+                    *v,
+                    json!({"id": n.id.to_string(), "name": n.name, "kind": n.kind.as_str(), "file": n.file, "depth": d})
+                );
+            }
+            let files = impact_json(&i, ImpactShape::Files);
+            assert_eq!(
+                files["items"],
+                json!([
+                    {"file": "a.py", "depth": 1, "count": 2},
+                    {"file": "b.py", "depth": 1, "count": 1},
+                    {"file": "c.py", "depth": 1, "count": 2},
+                    {"file": "0.py", "depth": 2, "count": 1},
+                    {"file": "crates/x/", "depth": 2, "count": 1},
+                ])
+            );
+            for v in [&full, &names, &files] {
+                assert_eq!(v["truncated"], json!(truncated));
+            }
+        }
+    }
+}

@@ -1,0 +1,937 @@
+//! TypeScript `LangSpec` row (upstream
+//! `internal/cbm/lang_specs.c:216-254,1727-1748`) and the
+//! `case CBM_LANG_TYPESCRIPT` / `CBM_LANG_TSX` / `CBM_LANG_JAVASCRIPT` branches
+//! of `extract_defs.c`, `extract_imports.c`, `extract_calls.c`,
+//! `extract_unified.c`, and `extract_usages.c` as `LangHooks`
+//! (codebase-memory-mcp @ d4980ad7570b, MIT).
+//!
+//! The TSX row lives in `lang/tsx.rs` and the JavaScript row in
+//! `lang/javascript.rs`; both use the hooks of this module. The JavaScript
+//! hooks are the TypeScript hooks minus the TypeScript-only branches (heritage
+//! walker, namespaces), as upstream gates them.
+
+use tree_sitter::Node;
+
+use crate::ExtractCtx;
+use crate::defs::{compute_class_qn, new_def, push_var_def};
+use crate::facts::{Call, EsNsFact, Import};
+use crate::helpers::{JS_KEYWORDS, node_text, path_last};
+use crate::spec::{LangHooks, LangSpec};
+use crate::type_refs::TypeNames;
+use crate::unified::Walk;
+use crate::usages::{is_direct_argument_value, paren_wrapped_direct_argument};
+
+pub(super) const TS_FUNC: &[&str] = &[
+    "function_declaration",
+    "generator_function_declaration",
+    "function_expression",
+    "arrow_function",
+    "method_definition",
+    "function_signature",
+];
+pub(super) const TS_CLASS: &[&str] = &[
+    "class_declaration",
+    "class",
+    "abstract_class_declaration",
+    "enum_declaration",
+    "interface_declaration",
+    "type_alias_declaration",
+    "internal_module",
+];
+pub(super) const JS_IMPORT: &[&str] = &["import_statement", "export_statement", "import", "extends", "require"];
+pub(super) const JS_BRANCH: &[&str] = &[
+    "if_statement",
+    "for_statement",
+    "for_in_statement",
+    "while_statement",
+    "switch_statement",
+    "switch_case",
+    "switch_default",
+    "try_statement",
+    "catch_clause",
+    "do_statement",
+];
+pub(super) const JS_VAR: &[&str] = &["lexical_declaration", "variable_declaration"];
+pub(super) const JS_ASSIGN: &[&str] = &["assignment_expression", "augmented_assignment_expression"];
+
+#[cfg(feature = "lang-typescript")]
+pub static TYPESCRIPT: LangSpec = LangSpec {
+    name: "typescript",
+    extensions: &["ts", "mts", "cts"], // src/discover/language.c:290-292
+    grammar: Some(|| tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+    function_node_types: TS_FUNC,
+    class_node_types: TS_CLASS,
+    field_node_types: &[],
+    module_node_types: &["program"],
+    call_node_types: &["call_expression", "new_expression"],
+    import_node_types: JS_IMPORT,
+    import_from_types: JS_IMPORT,
+    branching_node_types: JS_BRANCH,
+    variable_node_types: JS_VAR,
+    assignment_node_types: JS_ASSIGN,
+    throw_node_types: &["throw_statement"],
+    throws_clause_field: None,
+    decorator_node_types: &["decorator"],
+    embedded: &[],
+    hooks: &TS_HOOKS,
+    resolver: Some(&crate::ts_resolve::TS_RESOLVER),
+    version: 4, // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`)
+};
+
+#[cfg(feature = "lang-typescript")]
+crate::plugin::register_row!(P_TYPESCRIPT, TYPESCRIPT);
+
+/// Branches shared by all three rows.
+const JS_BASE: LangHooks = LangHooks {
+    bases: Some(ts_bases),
+    vars: Some(vars),
+    import: Some(parse_imports),
+    call: Some(call_flags),
+    usage_site: Some(usage_site),
+    keywords: JS_KEYWORDS,
+    descend_func: true,
+    ..LangHooks::NONE
+};
+
+/// The TypeScript-only branches (`CBM_LANG_TYPESCRIPT || CBM_LANG_TSX`).
+const TS_BASE: LangHooks = LangHooks {
+    implements: Some(ts_implements),
+    namespace_kinds: &["internal_module"], // cbm_is_namespace_scope_kind, helpers.c:600
+    namespace_def: Some(namespace_def),
+    ..JS_BASE
+};
+
+pub(crate) static JS_HOOKS: LangHooks = LangHooks {
+    node_calls: Some(jsx_component_ref),
+    ..JS_BASE
+};
+// The type names hook sits on the two TypeScript rows, not on `TS_BASE`
+// (`signature-type-edges` D3). ArkTS copies these hooks and clears it.
+#[cfg(feature = "lang-typescript")]
+static TS_HOOKS: LangHooks = LangHooks {
+    type_refs: Some(type_refs),
+    ..TS_BASE
+};
+pub(super) static TSX_HOOKS: LangHooks = LangHooks {
+    node_calls: Some(jsx_component_ref),
+    type_refs: Some(type_refs),
+    ..TS_BASE
+};
+
+// ---- extract_defs.c ----
+
+/// `strip_quotes` (extract_imports.c:82).
+fn strip_quotes(s: String) -> String {
+    let b = s.as_bytes();
+    if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[b.len() - 1] == b[0] {
+        return s[1..s.len() - 1].to_owned();
+    }
+    s
+}
+
+/// `is_require_import_call` (extract_defs.c:9546).
+fn is_require_import_call(ctx: &ExtractCtx, value: Node) -> bool {
+    if value.kind() != "call_expression" {
+        return false;
+    }
+    let Some(f) = value.child_by_field_name("function") else {
+        return false;
+    };
+    if f.kind() != "identifier" || node_text(f, ctx.src) != "require" {
+        return false;
+    }
+    let Some(args) = value.child_by_field_name("arguments") else {
+        return false;
+    };
+    let mut c = args.walk();
+    args.named_children(&mut c)
+        .any(|a| matches!(a.kind(), "string" | "string_literal" | "template_string"))
+}
+
+/// `destructure_ident` (extract_defs.c:9567).
+fn destructure_ident(pat: Node) -> Option<Node> {
+    match pat.kind() {
+        "shorthand_property_identifier_pattern" | "identifier" => Some(pat),
+        "pair_pattern" => pat.child_by_field_name("value"),
+        _ => pat.named_child(0),
+    }
+}
+
+/// `extract_js_vars` (extract_defs.c:9703) with `extract_destructured_vars`
+/// (extract_defs.c:9583): declarators bound to a function are not variables;
+/// `const x = require(...)` is an import binding, not a variable. The axios
+/// client marker is dropped (design D4).
+fn vars(ctx: &mut ExtractCtx, node: Node) {
+    let mut c = node.walk();
+    let declarators: Vec<Node> = node.named_children(&mut c).collect();
+    for child in declarators {
+        if child.kind() != "variable_declarator" {
+            continue;
+        }
+        let mut is_require = false;
+        if let Some(value) = child.child_by_field_name("value") {
+            if matches!(
+                value.kind(),
+                "arrow_function" | "function_expression" | "generator_function"
+            ) {
+                continue;
+            }
+            is_require = is_require_import_call(ctx, value);
+        }
+        let Some(vname) = child.child_by_field_name("name") else {
+            continue;
+        };
+        if matches!(vname.kind(), "object_pattern" | "array_pattern") {
+            let mut pc = vname.walk();
+            let pats: Vec<Node> = vname.named_children(&mut pc).collect();
+            for p in pats {
+                if let Some(id) = destructure_ident(p) {
+                    let name = node_text(id, ctx.src);
+                    push_var_def(ctx, &name, child);
+                }
+            }
+        } else if !is_require {
+            let name = node_text(vname, ctx.src);
+            push_var_def(ctx, &name, child);
+        }
+    }
+}
+
+/// `collect_ts_bases` (extract_defs.c:4303) with `push_base_text`
+/// (extract_defs.c:4273): generic arguments and a leading namespace path are
+/// stripped.
+fn collect_ts_bases(ctx: &ExtractCtx, clause: Node, out: &mut Vec<String>) {
+    const CAP: usize = 15; // MAX_BASES_MINUS_1
+    let push = |n: Node, out: &mut Vec<String>| {
+        if out.len() >= CAP {
+            return;
+        }
+        let mut t = node_text(n, ctx.src);
+        if let Some(i) = t.find('<') {
+            t.truncate(i);
+        }
+        if let Some(i) = t.rfind('\\') {
+            t = t[i + 1..].to_owned();
+        }
+        if !t.is_empty() {
+            out.push(t);
+        }
+    };
+    match clause.kind() {
+        "extends_clause" => {
+            if let Some(v) = clause.child_by_field_name("value") {
+                push(v, out);
+            }
+        }
+        "implements_clause" | "extends_type_clause" => {
+            let mut c = clause.walk();
+            for n in clause.named_children(&mut c) {
+                if out.len() >= CAP {
+                    break;
+                }
+                if n.kind() == "type_arguments" {
+                    continue;
+                }
+                if n.kind() == "generic_type"
+                    && let Some(nm) = n.child_by_field_name("name")
+                {
+                    push(nm, out);
+                    continue;
+                }
+                push(n, out);
+            }
+        }
+        // JavaScript heritage: `class_heritage` holds the `extends` token and the
+        // superclass expression itself, with no `extends_clause`. Deliberate
+        // deviation: upstream gates the walker on TS/TSX/ArkTS (extract_defs.c:4610)
+        // and gives JavaScript the raw `extends B` text (PORTING.md, Batch B3).
+        "comment" => {}
+        _ if clause.is_named() && clause.parent().is_some_and(|p| p.kind() == "class_heritage") => push(clause, out),
+        _ => {}
+    }
+}
+
+/// `declared-implements-edges` D3: the `implements_clause` of a class
+/// heritage, through `collect_ts_bases`, the reduction `ts_bases` applies to
+/// the same clause. JavaScript has no such clause and no hook.
+fn ts_implements(ctx: &ExtractCtx, node: Node) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut c = node.walk();
+    for h in node.children(&mut c).filter(|k| k.kind() == "class_heritage") {
+        let mut hc = h.walk();
+        for clause in h.children(&mut hc).filter(|k| k.kind() == "implements_clause") {
+            collect_ts_bases(ctx, clause, &mut out);
+        }
+    }
+    out
+}
+
+/// `extract_ts_bases` (extract_defs.c:4338): bases live in `class_heritage`
+/// (class) or `extends_type_clause` (interface).
+fn ts_bases(ctx: &ExtractCtx, node: Node) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut c = node.walk();
+    let kids: Vec<Node> = node.children(&mut c).collect();
+    for child in kids {
+        match child.kind() {
+            "class_heritage" => {
+                let mut hc = child.walk();
+                let clauses: Vec<Node> = child.children(&mut hc).collect();
+                for clause in clauses {
+                    collect_ts_bases(ctx, clause, &mut out);
+                }
+            }
+            "extends_type_clause" => collect_ts_bases(ctx, child, &mut out),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `extract_typescript_namespace_def` (extract_defs.c:11917): a namespace is a
+/// Module def under the enclosing scope.
+fn namespace_def<'t>(ctx: &mut ExtractCtx<'t>, node: Node<'t>, saved: &Option<String>) {
+    let Some(name_node) = node.child_by_field_name("name") else {
+        return;
+    };
+    let name = node_text(name_node, ctx.src);
+    let Some(qn) = compute_class_qn(ctx, node, saved).filter(|q| !q.is_empty()) else {
+        return;
+    };
+    if name.is_empty() {
+        return;
+    }
+    let mut def = new_def(ctx, node, "Module", &name, qn);
+    def.exported = true;
+    ctx.facts.defs.push(def);
+}
+
+// ---- extract_imports.c ----
+
+fn push_import(
+    ctx: &mut ExtractCtx,
+    local_name: String,
+    module_path: String,
+    member: Option<String>,
+    is_default: bool,
+) {
+    ctx.facts.imports.push(Import {
+        local_name,
+        module_path,
+        member,
+        is_default,
+        type_checking_only: false,
+    });
+}
+
+/// Module-scope binding of an import (resolver input, [`EsNsFact::Import`]).
+fn bind(ctx: &mut ExtractCtx, local: &str, module: &str, member: Option<&str>) {
+    ctx.facts.es_namespace.push(EsNsFact::Import {
+        local: local.to_owned(),
+        module: module.to_owned(),
+        member: member.map(str::to_owned),
+    });
+}
+
+/// Export facts of an `export` statement (resolver input): `export * from`,
+/// `export * as n from`, `export { a as b } [from]`, `export default x`.
+fn export_facts(ctx: &mut ExtractCtx, node: Node, source: Option<&str>) {
+    let text = |n: Node| strip_quotes(node_text(n, ctx.src));
+    let mut c = node.walk();
+    let kids: Vec<Node> = node.children(&mut c).collect();
+    let mut facts = Vec::new();
+    for k in &kids {
+        match (k.kind(), source) {
+            ("*", Some(m)) if !kids.iter().any(|n| n.kind() == "namespace_export") => {
+                facts.push(EsNsFact::Star { module: m.to_owned() })
+            }
+            ("namespace_export", Some(m)) => {
+                if let Some(n) = k.named_child(0) {
+                    facts.push(EsNsFact::ReExport {
+                        name: text(n),
+                        module: m.to_owned(),
+                        member: None,
+                    });
+                }
+            }
+            ("export_clause", _) => {
+                let mut c = k.walk();
+                for spec in k.named_children(&mut c).filter(|n| n.kind() == "export_specifier") {
+                    let Some(name) = spec.child_by_field_name("name").map(text) else {
+                        continue;
+                    };
+                    let exported = spec.child_by_field_name("alias").map_or_else(|| name.clone(), text);
+                    facts.push(match source {
+                        Some(m) => EsNsFact::ReExport {
+                            name: exported,
+                            module: m.to_owned(),
+                            member: Some(name),
+                        },
+                        None => EsNsFact::Export {
+                            name: exported,
+                            local: name,
+                        },
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if source.is_none() && kids.iter().any(|n| n.kind() == "default") {
+        let local = node
+            .child_by_field_name("value")
+            .filter(|v| v.kind() == "identifier")
+            .or_else(|| {
+                node.child_by_field_name("declaration")
+                    .and_then(|d| d.child_by_field_name("name"))
+            });
+        if let Some(l) = local {
+            facts.push(EsNsFact::Export {
+                name: "default".into(),
+                local: node_text(l, ctx.src),
+            });
+        }
+    }
+    ctx.facts.es_namespace.extend(facts);
+}
+
+/// `find_es_source_node` (extract_imports.c:1076).
+fn es_source_node(node: Node) -> Option<Node> {
+    node.child_by_field_name("source").or_else(|| {
+        let mut c = node.walk();
+        let kids: Vec<Node> = node.children(&mut c).collect();
+        kids.into_iter()
+            .rev()
+            .find(|k| matches!(k.kind(), "string" | "string_literal"))
+    })
+}
+
+/// `process_named_imports` (extract_imports.c:1092): `{A, B as C}`.
+fn named_imports(ctx: &mut ExtractCtx, sub: Node, path: &str) -> bool {
+    let mut found = false;
+    let mut c = sub.walk();
+    let specs: Vec<Node> = sub.children(&mut c).collect();
+    for spec in specs {
+        if spec.kind() != "import_specifier" {
+            continue;
+        }
+        let local = spec.child_by_field_name("alias");
+        let Some(orig) = spec.child_by_field_name("name").or_else(|| spec.child(0)) else {
+            continue;
+        };
+        let member = node_text(orig, ctx.src);
+        let local_name = local.map_or_else(|| member.clone(), |l| node_text(l, ctx.src));
+        bind(ctx, &local_name, path, Some(&member));
+        push_import(ctx, local_name, path.to_owned(), Some(member), false);
+        found = true;
+    }
+    found
+}
+
+/// `process_import_clause` (extract_imports.c:1118): default, namespace, and
+/// named imports.
+fn import_clause(ctx: &mut ExtractCtx, clause: Node, path: &str) -> bool {
+    let mut found = false;
+    let mut c = clause.walk();
+    let subs: Vec<Node> = clause.children(&mut c).collect();
+    for sub in subs {
+        match sub.kind() {
+            "identifier" => {
+                let name = node_text(sub, ctx.src);
+                bind(ctx, &name, path, Some("default"));
+                push_import(ctx, name, path.to_owned(), None, true);
+                found = true;
+            }
+            "namespace_import" => {
+                let as_name = sub
+                    .child_by_field_name("name")
+                    .or_else(|| sub.child(sub.child_count().saturating_sub(1)));
+                if let Some(n) = as_name {
+                    let name = node_text(n, ctx.src);
+                    bind(ctx, &name, path, None);
+                    push_import(ctx, name, path.to_owned(), None, false);
+                    found = true;
+                }
+            }
+            "named_imports" => found |= named_imports(ctx, sub, path),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `process_es_import_statement` (extract_imports.c:1151).
+fn es_import_statement(ctx: &mut ExtractCtx, node: Node) -> bool {
+    let Some(source) = es_source_node(node) else {
+        return false;
+    };
+    let path = strip_quotes(node_text(source, ctx.src));
+    if path.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    let mut c = node.walk();
+    let kids: Vec<Node> = node.children(&mut c).collect();
+    for child in kids {
+        match child.kind() {
+            "identifier" => {
+                let name = node_text(child, ctx.src);
+                bind(ctx, &name, &path, None);
+                push_import(ctx, name, path.clone(), None, false);
+                found = true;
+            }
+            "import_clause" => found |= import_clause(ctx, child, &path),
+            _ => {}
+        }
+    }
+    if !found {
+        push_import(ctx, path_last(&path), path, None, false);
+    }
+    true
+}
+
+/// `process_commonjs_require` (extract_imports.c:1188): `const x = require("p")`
+/// binds `x`; a bare `require("p")` binds the last path component.
+fn commonjs_require(ctx: &mut ExtractCtx, call: Node) -> bool {
+    if call.child_count() < 2 {
+        return false;
+    }
+    let Some(f) = call.child_by_field_name("function").or_else(|| call.child(0)) else {
+        return false;
+    };
+    if f.kind() != "identifier" || node_text(f, ctx.src) != "require" {
+        return false;
+    }
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return false;
+    };
+    let mut c = args.walk();
+    let Some(arg) = args
+        .named_children(&mut c)
+        .find(|a| matches!(a.kind(), "string" | "string_literal" | "template_string"))
+    else {
+        return false;
+    };
+    let path = strip_quotes(node_text(arg, ctx.src));
+    if path.is_empty() {
+        return false;
+    }
+    let bound = call
+        .parent()
+        .filter(|p| p.kind() == "variable_declarator")
+        .and_then(|p| p.child_by_field_name("name"))
+        .filter(|n| n.kind() == "identifier")
+        .map(|n| node_text(n, ctx.src));
+    if let Some(b) = &bound {
+        bind(ctx, b, &path, None);
+    }
+    let local = bound.unwrap_or_else(|| path_last(&path));
+    push_import(ctx, local, path, None, false);
+    true
+}
+
+/// `walk_es_imports` (extract_imports.c:1244) and `parse_es_imports`
+/// (extract_imports.c:1291): pre-order over the whole tree. A handled import
+/// or `require` call is not descended into. A re-export with a `source`
+/// records the module as an import.
+fn parse_imports(ctx: &mut ExtractCtx) {
+    let mut stack = vec![ctx.root];
+    while let Some(node) = stack.pop() {
+        let mut descend = true;
+        match node.kind() {
+            "import_statement" => descend = !es_import_statement(ctx, node),
+            "export_statement" => {
+                let path = node
+                    .child_by_field_name("source")
+                    .map(|s| strip_quotes(node_text(s, ctx.src)));
+                match path.filter(|p| !p.is_empty()) {
+                    Some(path) => {
+                        export_facts(ctx, node, Some(&path));
+                        push_import(ctx, path_last(&path), path, None, false);
+                    }
+                    None => export_facts(ctx, node, None),
+                }
+            }
+            "call_expression" => descend = !commonjs_require(ctx, node),
+            _ => {}
+        }
+        if descend {
+            let mut c = node.walk();
+            let kids: Vec<Node> = node.children(&mut c).collect();
+            stack.extend(kids.into_iter().rev());
+        }
+    }
+}
+
+// ---- extract_calls.c ----
+
+/// `handle_calls` TS/JS receiver guard (extract_calls.c:4482): a member call
+/// whose receiver is not `this` or `super`.
+fn call_flags(_ctx: &ExtractCtx, _walk: &Walk, node: Node, call: &mut Call) {
+    if node.kind() != "call_expression" {
+        return;
+    }
+    let Some(f) = node
+        .child_by_field_name("function")
+        .filter(|f| f.kind() == "member_expression")
+    else {
+        return;
+    };
+    if let Some(obj) = f.child_by_field_name("object")
+        && !matches!(obj.kind(), "this" | "super")
+    {
+        call.is_method = true;
+    }
+}
+
+/// `extract_jsx_component_ref` (extract_calls.c:3169): an uppercase JSX tag is
+/// a call of the component. Upstream marks it `requires_lsp_resolution`; v1
+/// has no language-server pass, so the resolver (slice 5) owns the proof.
+fn jsx_component_ref(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
+    if !matches!(node.kind(), "jsx_self_closing_element" | "jsx_opening_element") {
+        return;
+    }
+    let Some(name_node) = node.child_by_field_name("name") else {
+        return;
+    };
+    let name = node_text(name_node, ctx.src);
+    if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+        ctx.facts.calls.push(Call {
+            callee_name: name,
+            enclosing_func_qn: walk.enclosing_func_qn.clone(),
+            is_method: false,
+            callee_is_locally_bound: false,
+            receiver_is_self_attribute: false,
+        });
+    }
+}
+
+// ---- extract_usages.c ----
+
+/// `call_reference_candidate_site` (extract_usages.c:1610), TS cases: a static
+/// member name passed as an argument (`f(a.b)`), or a direct (possibly
+/// parenthesised) identifier argument.
+fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
+    match node.kind() {
+        "property_identifier" => {
+            let Some((&parent, rest)) = ancestors.split_last() else {
+                return false;
+            };
+            parent.kind() == "member_expression"
+                && parent.child_by_field_name("property") == Some(node)
+                && rest.last().is_some_and(|a| a.kind() == "arguments")
+        }
+        "identifier" => is_direct_argument_value(node, ancestors) || paren_wrapped_direct_argument(node, ancestors),
+        _ => false,
+    }
+}
+
+// ---- signature-type-edges ----
+
+/// Standard-library generics, utility types, and wrapper objects
+/// (`signature-type-edges` D4).
+const TS_TYPE_BUILTINS: &[&str] = &[
+    "Array",
+    "ReadonlyArray",
+    "Promise",
+    "PromiseLike",
+    "Awaited",
+    "Record",
+    "Partial",
+    "Required",
+    "Readonly",
+    "Pick",
+    "Omit",
+    "Exclude",
+    "Extract",
+    "NonNullable",
+    "ReturnType",
+    "Parameters",
+    "InstanceType",
+    "Map",
+    "Set",
+    "WeakMap",
+    "WeakSet",
+    "ReadonlyMap",
+    "ReadonlySet",
+    "Iterable",
+    "Iterator",
+    "IterableIterator",
+    "AsyncIterable",
+    "AsyncIterator",
+    "Generator",
+    "AsyncGenerator",
+    "Object",
+    "String",
+    "Number",
+    "Boolean",
+    "Symbol",
+    "BigInt",
+    "Function",
+];
+
+/// The `type_refs` hook (`signature-type-edges` D3, D4): the parameter
+/// types, return type, and type parameters of a function (and the declared
+/// type of the class field that holds it); the body of an interface; the
+/// property and signature members of a class; the type parameters and value
+/// of a type alias.
+fn type_refs(ctx: &ExtractCtx, node: Node) -> Vec<String> {
+    let field = |f: &str| node.child_by_field_name(f);
+    let funcs = ctx.spec.function_node_types;
+    let mut positions: Vec<Node> = Vec::new();
+    match node.kind() {
+        k if funcs.contains(&k) => {
+            // `onClick: Handler = () => {}`: the field is the Method def.
+            if let Some(f) = node.parent().filter(|f| f.kind() == "public_field_definition")
+                && f.child_by_field_name("value") == Some(node)
+            {
+                positions.extend(f.child_by_field_name("type"));
+            }
+            positions.extend(field("type_parameters"));
+            if let Some(ps) = field("parameters") {
+                let mut c = ps.walk();
+                positions.extend(ps.named_children(&mut c).filter_map(|p| p.child_by_field_name("type")));
+            }
+            positions.extend(field("return_type"));
+        }
+        "interface_declaration" => positions.extend(field("body")),
+        "class_declaration" | "abstract_class_declaration" | "class" => {
+            if let Some(body) = field("body") {
+                let mut c = body.walk();
+                for m in body.named_children(&mut c) {
+                    match m.kind() {
+                        "public_field_definition" => {
+                            let is_fn = m
+                                .child_by_field_name("value")
+                                .is_some_and(|v| funcs.contains(&v.kind()));
+                            if !is_fn {
+                                positions.extend(m.child_by_field_name("type"));
+                            }
+                        }
+                        "abstract_method_signature" | "method_signature" | "index_signature" => positions.push(m),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        "type_alias_declaration" => {
+            positions.extend(field("type_parameters"));
+            positions.extend(field("value"));
+        }
+        _ => return Vec::new(),
+    }
+    let mut t = TypeNames::new(ctx.spec.hooks.keyword_table(), TS_TYPE_BUILTINS);
+    // Type parameters of the def and its enclosing items; a member's own
+    // type parameters are scoped to the member (`ts_walk_type`).
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if let Some(tp) = n.child_by_field_name("type_parameters") {
+            ts_type_params(ctx, tp, &mut t);
+        }
+        cur = n.parent();
+    }
+    for p in positions {
+        ts_walk_type(ctx, p, &mut t);
+    }
+    t.finish()
+}
+
+/// Declares the `name` of every `type_parameter` under `n`.
+fn ts_type_params(ctx: &ExtractCtx, n: Node, t: &mut TypeNames) {
+    if n.kind() == "type_parameter"
+        && let Some(name) = n.child_by_field_name("name")
+    {
+        t.param(node_text(name, ctx.src));
+    }
+    let mut c = n.walk();
+    let kids: Vec<Node> = n.named_children(&mut c).collect();
+    for k in kids {
+        ts_type_params(ctx, k, t);
+    }
+}
+
+/// D4 TypeScript name rule over one type position. A node with its own
+/// type parameters (`m<U>(): U`, `<U>(x: U) => U`) declares them for its
+/// subtree only.
+fn ts_walk_type(ctx: &ExtractCtx, n: Node, t: &mut TypeNames) {
+    match n.kind() {
+        "type_identifier" | "nested_type_identifier" => return t.push(node_text(n, ctx.src)),
+        "type_query" => return,
+        _ => {}
+    }
+    let mark = t.mark();
+    if let Some(tp) = n.child_by_field_name("type_parameters") {
+        ts_type_params(ctx, tp, t);
+    }
+    let mut c = n.walk();
+    let kids: Vec<Node> = n.named_children(&mut c).collect();
+    for k in kids {
+        ts_walk_type(ctx, k, t);
+    }
+    t.reset(mark);
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{QnCtx, extract};
+
+    const SRC: &str = "\
+import def, { a, b as c } from './m';
+import * as ns from \"./n\";
+import './side';
+export { x } from './re';
+const req = require('./r');
+interface Shape extends Base { area(): number }
+class Circle extends Base implements Shape, Other<T> {
+  r = 1;
+  handler = () => { this.go(); };
+  @dec() area(): number { return helper(this.r); }
+  static make() { return new Circle(); }
+}
+enum Color { Red = 1, Green }
+type Alias = string;
+namespace Outer.Inner { export function deep() { run(cb); } }
+export const f = (x: number) => { obj.call(x); super_(); };
+const { p, q: z } = src;
+function g() { const inner = () => 1; arr.map(f); take(a.b); }
+";
+
+    fn facts(path: &str, src: &str) -> crate::FileFacts {
+        extract(path, src.as_bytes(), &QnCtx { project: "t" }).unwrap()
+    }
+
+    #[test]
+    fn typescript_defs() {
+        let f = facts("src/m.ts", SRC);
+        assert!(!f.parse_incomplete);
+        let defs: Vec<(&str, &str)> = f.defs.iter().map(|d| (d.label.as_str(), d.qn.as_str())).collect();
+        assert_eq!(
+            defs,
+            [
+                ("Module", "t.src.m"),
+                ("Interface", "t.src.m.Shape"),
+                ("Class", "t.src.m.Circle"),
+                ("Method", "t.src.m.Circle.handler"),
+                ("Method", "t.src.m.Circle.area"),
+                ("Method", "t.src.m.Circle.make"),
+                ("Enum", "t.src.m.Color"),
+                ("Variable", "t.src.m.Color.Red"),
+                ("Type", "t.src.m.Alias"),
+                ("Module", "t.src.m.Outer.Inner"),
+                ("Function", "t.src.m.Outer.Inner.deep"),
+                ("Function", "t.src.m.f"),
+                ("Function", "t.src.m.g"),
+                ("Function", "t.src.m.inner"),
+                ("Variable", "t.src.m.p"),
+                ("Variable", "t.src.m.z"),
+            ]
+        );
+        assert_eq!(f.defs[1].bases, ["Base"]);
+        assert_eq!(f.defs[2].bases, ["Base", "Shape", "Other"]);
+        let area = &f.defs[4];
+        assert_eq!(
+            (
+                area.parent.as_deref(),
+                area.signature.as_str(),
+                area.return_type.as_deref()
+            ),
+            (Some("t.src.m.Circle"), "()", Some(": number"))
+        );
+        assert_eq!(area.decorators, ["@dec()"]);
+        // An arrow function bound to a class field is a method; its span is the arrow's.
+        assert_eq!((f.defs[3].start_line, f.defs[3].end_line), (9, 9));
+    }
+
+    #[test]
+    fn typescript_imports() {
+        let f = facts("src/m.ts", SRC);
+        let imports: Vec<(&str, &str, Option<&str>, bool)> = f
+            .imports
+            .iter()
+            .map(|i| {
+                (
+                    i.local_name.as_str(),
+                    i.module_path.as_str(),
+                    i.member.as_deref(),
+                    i.is_default,
+                )
+            })
+            .collect();
+        assert_eq!(
+            imports,
+            [
+                ("def", "./m", None, true),
+                ("a", "./m", Some("a"), false),
+                ("c", "./m", Some("b"), false),
+                ("ns", "./n", None, false),
+                ("side", "./side", None, false),
+                ("re", "./re", None, false),
+                ("req", "./r", None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn typescript_calls_and_usages() {
+        let f = facts("src/m.ts", SRC);
+        let calls: Vec<(&str, &str, bool)> = f
+            .calls
+            .iter()
+            .map(|c| (c.callee_name.as_str(), c.enclosing_func_qn.as_str(), c.is_method))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("this.go", "t.src.m.Circle.handler", false),
+                ("dec", "t.src.m", false),
+                ("helper", "t.src.m.Circle.area", false),
+                ("Circle", "t.src.m.Circle.make", false),
+                ("run", "t.src.m.Outer.Inner.deep", false),
+                ("obj.call", "t.src.m.f", true),
+                ("super_", "t.src.m.f", false),
+                ("arr.map", "t.src.m.g", true),
+                ("take", "t.src.m.g", false),
+            ]
+        );
+        let usages: Vec<(&str, &str)> = f
+            .usages
+            .iter()
+            .map(|u| (u.ref_name.as_str(), u.enclosing_func_qn.as_str()))
+            .collect();
+        assert_eq!(
+            usages,
+            [
+                ("r", "t.src.m.Circle.area"),
+                ("cb", "t.src.m.Outer.Inner.deep"),
+                ("x", "t.src.m.f"),
+                ("f", "t.src.m.g"),
+                ("b", "t.src.m.g"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tsx_component_tag_is_a_call() {
+        let f = facts(
+            "a.tsx",
+            "export function App() { return <div><Button a=\"1\" /><Foo.Bar>x</Foo.Bar></div>; }\n",
+        );
+        let calls: Vec<&str> = f.calls.iter().map(|c| c.callee_name.as_str()).collect();
+        assert_eq!(calls, ["Button", "Foo.Bar"]);
+        assert!(f.calls.iter().all(|c| c.enclosing_func_qn == "t.a.App"));
+    }
+
+    /// US-006: JavaScript links the vendored upstream fork, which accepts a
+    /// lone `&` in JSX text and strings.
+    #[cfg(feature = "lang-javascript")]
+    #[test]
+    fn javascript_links_the_vendored_fork() {
+        assert!(crate::is_indexable("a.js"));
+        let f = facts(
+            "a.jsx",
+            "function App() { return <p title=\"a?x=1&y=2\">Tom & Jerry</p>; }\n",
+        );
+        assert!(!f.parse_incomplete);
+        assert!(f.defs.iter().any(|d| d.label == "Function" && d.qn == "t.a.App"));
+    }
+}

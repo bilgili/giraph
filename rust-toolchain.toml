@@ -1,0 +1,5 @@
+# Exact compiler for CI, release builds, and developers (design D11). Raise it by hand.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

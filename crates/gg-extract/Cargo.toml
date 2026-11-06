@@ -1,0 +1,510 @@
+[package]
+name = "gg-extract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+blake3.workspace = true
+tree-sitter.workspace = true
+tree-sitter-language.workspace = true
+linkme.workspace = true
+serde_json.workspace = true
+# The C preprocessor of the C, C++, and CUDA second pass (cbm.c:3999).
+gg-simplecpp = { path = "../gg-simplecpp" }
+
+# Grammar crates (US-006). One optional dependency per crate-backed language,
+# grouped by port batch. A batch edits only its own section.
+# --- batch-done ---
+tree-sitter-python = { workspace = true, optional = true }
+tree-sitter-typescript = { workspace = true, optional = true }
+
+# --- batch-b1 ---
+tree-sitter-c = { version = "=0.24.1", optional = true }
+tree-sitter-cuda = { version = "=0.21.1", optional = true }
+tree-sitter-d = { version = "=0.8.2", optional = true }
+tree-sitter-objc = { version = "=3.0.2", optional = true }
+
+# --- batch-b2 ---
+tree-sitter-c-sharp = { version = "=0.23.5", optional = true }
+tree-sitter-fsharp = { version = "=0.2.2", optional = true }
+tree-sitter-java = { version = "=0.23.5", optional = true }
+tree-sitter-scala = { version = "=0.25.0", optional = true }
+tree-sitter-sfapex = { version = "=2.4.0", optional = true }
+tree-sitter-swift = { version = "=0.7.1", optional = true }
+
+# --- batch-b3 ---
+tree-sitter-lua = { version = "=0.5.0", optional = true }
+tree-sitter-luau = { version = "=1.2.0", optional = true }
+tree-sitter-php = { version = "=0.24.2", optional = true }
+tree-sitter-ruby = { version = "=0.23.1", optional = true }
+ts-parser-perl = { version = "=1.2.1", optional = true }
+
+# --- batch-b4 ---
+tree-sitter-elixir = { version = "=0.3.5", optional = true }
+tree-sitter-erlang = { version = "=0.15.0", optional = true }
+tree-sitter-go = { version = "=0.25.0", optional = true }
+
+# --- batch-b5 ---
+tree-sitter-agda = { version = "=1.3.3", optional = true }
+tree-sitter-clojure = { version = "=0.1.0", optional = true }
+tree-sitter-commonlisp = { version = "=0.4.1", optional = true }
+tree-sitter-elisp = { version = "=1.6.1", optional = true }
+tree-sitter-elm = { version = "=5.9.4", optional = true }
+tree-sitter-haskell = { version = "=0.24.1", optional = true }
+tree-sitter-ocaml = { version = "=0.24.2", optional = true }
+tree-sitter-racket = { version = "=0.24.7", optional = true }
+tree-sitter-scheme = { version = "=0.24.7", optional = true }
+
+# --- batch-b6 ---
+tree-sitter-matlab = { version = "=1.3.1", optional = true }
+tree-sitter-r = { version = "=1.2.0", optional = true }
+tree-sitter-solidity = { version = "=1.2.13", optional = true }
+
+# --- batch-b7 ---
+tree-sitter-bash = { version = "=0.25.1", optional = true }
+tree-sitter-bicep = { version = "=1.1.0", optional = true }
+tree-sitter-cmake = { version = "=0.7.2", optional = true }
+tree-sitter-fish = { version = "=3.6.0", optional = true }
+tree-sitter-hcl = { version = "=1.1.0", optional = true }
+tree-sitter-just = { version = "=0.2.0", optional = true }
+tree-sitter-kconfig = { version = "=1.3.0", optional = true }
+tree-sitter-nickel = { version = "=0.5.0", optional = true }
+tree-sitter-nix = { version = "=0.3.0", optional = true }
+tree-sitter-powershell = { version = "=0.26.3", optional = true }
+tree-sitter-puppet = { version = "=1.3.0", optional = true }
+tree-sitter-starlark = { version = "=1.3.0", optional = true }
+
+# --- batch-b8 ---
+codebook-tree-sitter-typst = { version = "=0.12.1", optional = true }
+tree-sitter-css = { version = "=0.25.0", optional = true }
+tree-sitter-html = { version = "=0.23.2", optional = true }
+tree-sitter-jsdoc = { version = "=0.25.0", optional = true }
+tree-sitter-regex = { version = "=0.25.0", optional = true }
+tree-sitter-rst = { version = "=0.2.0", optional = true }
+tree-sitter-svelte-ng = { version = "=1.0.2", optional = true }
+tree-sitter-xml = { version = "=0.7.0", optional = true }
+
+# --- batch-b9 ---
+tree-sitter-diff = { version = "=0.1.0", optional = true }
+tree-sitter-graphql = { version = "=0.2.0", optional = true }
+tree-sitter-ini = { version = "=1.4.0", optional = true }
+tree-sitter-json = { version = "=0.24.8", optional = true }
+tree-sitter-prisma-io = { version = "=1.6.0", optional = true }
+tree-sitter-properties = { version = "=0.3.0", optional = true }
+tree-sitter-requirements = { version = "=0.6.1", optional = true }
+tree-sitter-toml-ng = { version = "=0.7.0", optional = true }
+treease-ts-yaml = { version = "=0.7.4", optional = true }
+
+# --- batch-b10 ---
+tree-sitter-cfml = { version = "=0.26.30", optional = true }
+tree-sitter-devicetree = { version = "=0.15.0", optional = true }
+tree-sitter-glsl = { version = "=0.2.0", optional = true }
+tree-sitter-hlsl = { version = "=0.2.0", optional = true }
+tree-sitter-llvm = { version = "=1.1.0", optional = true }
+tree-sitter-qmljs = { version = "=0.3.1", optional = true }
+tree-sitter-slang = { version = "=0.3.1", optional = true }
+tree-sitter-systemverilog = { version = "=0.3.1", optional = true }
+tree-sitter-tlaplus = { version = "=1.5.0", optional = true }
+tree-sitter-vhdl = { version = "=1.4.0", optional = true }
+
+[build-dependencies]
+blake3.workspace = true
+cc = { version = "1", features = ["parallel"] }
+
+# Language features (US-006). `lang-<name>` links the language: a crate
+# dependency (`dep:`), or `[]` for a grammar that `build.rs` compiles from
+# `third_party/grammars/<name>`. Each `batch-*` group lists its languages
+# except the heavy ones. A batch edits only its own section.
+[features]
+default = [
+    "batch-done",
+    "batch-b1",
+    "batch-b2",
+    "batch-b3",
+    "batch-b4",
+    "batch-b5",
+    "batch-b6",
+    "batch-b7",
+    "batch-b8",
+    "batch-b9",
+    "batch-b10",
+]
+# The eight largest vendored grammars (parser.c 30-105 MB each): opt-in.
+heavy = [
+    "lang-cobol",
+    "lang-crystal",
+    "lang-fortran",
+    "lang-lean",
+    "lang-objectscript_routine",
+    "lang-objectscript_udl",
+    "lang-sql",
+    "lang-verilog",
+]
+all-languages = ["default", "heavy"]
+
+# --- batch-done ---
+batch-done = [
+    "lang-python",
+    "lang-tsx",
+    "lang-typescript",
+]
+lang-python = ["dep:tree-sitter-python"]
+lang-tsx = ["dep:tree-sitter-typescript"]
+lang-typescript = ["dep:tree-sitter-typescript"]
+
+# --- batch-b1 ---
+batch-b1 = [
+    "lang-c",
+    "lang-cpp",
+    "lang-cuda",
+    "lang-dlang",
+    "lang-ispc",
+    "lang-objc",
+]
+lang-c = ["dep:tree-sitter-c"]
+lang-cpp = []
+lang-cuda = ["dep:tree-sitter-cuda"]
+lang-dlang = ["dep:tree-sitter-d"]
+lang-ispc = []
+lang-objc = ["dep:tree-sitter-objc"]
+
+# --- batch-b2 ---
+batch-b2 = [
+    "lang-apex",
+    "lang-csharp",
+    "lang-dart",
+    "lang-fsharp",
+    "lang-groovy",
+    "lang-java",
+    "lang-kotlin",
+    "lang-scala",
+    "lang-smali",
+    "lang-soql",
+    "lang-sosl",
+    "lang-swift",
+]
+lang-apex = ["dep:tree-sitter-sfapex"]
+lang-csharp = ["dep:tree-sitter-c-sharp"]
+lang-dart = []
+lang-fsharp = ["dep:tree-sitter-fsharp"]
+lang-groovy = []
+lang-java = ["dep:tree-sitter-java"]
+lang-kotlin = []
+lang-scala = ["dep:tree-sitter-scala"]
+lang-smali = []
+lang-soql = ["dep:tree-sitter-sfapex"]
+lang-sosl = ["dep:tree-sitter-sfapex"]
+lang-swift = ["dep:tree-sitter-swift"]
+
+# --- batch-b3 ---
+batch-b3 = [
+    "lang-arkts",
+    "lang-gdscript",
+    "lang-javascript",
+    "lang-lua",
+    "lang-luau",
+    "lang-perl",
+    "lang-php",
+    "lang-ruby",
+    "lang-squirrel",
+    "lang-teal",
+]
+# ArkTS takes the TypeScript hooks (`lang/arkts.rs`).
+lang-arkts = ["lang-typescript"]
+lang-gdscript = []
+lang-javascript = []
+lang-lua = ["dep:tree-sitter-lua"]
+lang-luau = ["dep:tree-sitter-luau"]
+lang-perl = ["dep:ts-parser-perl"]
+lang-php = ["dep:tree-sitter-php"]
+lang-ruby = ["dep:tree-sitter-ruby"]
+lang-squirrel = []
+lang-teal = []
+
+# --- batch-b4 ---
+batch-b4 = [
+    "lang-elixir",
+    "lang-erlang",
+    "lang-gleam",
+    "lang-go",
+    "lang-gomod",
+    "lang-gotemplate",
+    "lang-hare",
+    "lang-odin",
+    "lang-pony",
+    "lang-rust",
+    "lang-rustai",
+    "lang-templ",
+    "lang-zig",
+]
+lang-crystal = []
+lang-elixir = ["dep:tree-sitter-elixir"]
+lang-erlang = ["dep:tree-sitter-erlang"]
+lang-gleam = []
+lang-go = ["dep:tree-sitter-go"]
+lang-gomod = []
+lang-gotemplate = []
+lang-hare = []
+lang-odin = []
+lang-pony = []
+lang-rust = []
+# RustAI takes the Rust hooks (`lang/rustai.rs`).
+lang-rustai = ["lang-rust"]
+lang-templ = []
+lang-zig = []
+
+# --- batch-b5 ---
+batch-b5 = [
+    "lang-agda",
+    "lang-chialisp",
+    "lang-clojure",
+    "lang-commonlisp",
+    "lang-elm",
+    "lang-emacslisp",
+    "lang-fennel",
+    "lang-haskell",
+    "lang-janet",
+    "lang-ocaml",
+    "lang-purescript",
+    "lang-racket",
+    "lang-rescript",
+    "lang-scheme",
+]
+lang-agda = ["dep:tree-sitter-agda"]
+lang-chialisp = []
+lang-clojure = ["dep:tree-sitter-clojure"]
+lang-commonlisp = ["dep:tree-sitter-commonlisp"]
+lang-elm = ["dep:tree-sitter-elm"]
+lang-emacslisp = ["dep:tree-sitter-elisp"]
+lang-fennel = []
+lang-haskell = ["dep:tree-sitter-haskell"]
+lang-janet = []
+lang-lean = []
+lang-ocaml = ["dep:tree-sitter-ocaml"]
+lang-purescript = []
+lang-racket = ["dep:tree-sitter-racket"]
+lang-rescript = []
+lang-scheme = ["dep:tree-sitter-scheme"]
+
+# --- batch-b6 ---
+batch-b6 = [
+    "lang-ada",
+    "lang-cairo",
+    "lang-form",
+    "lang-func",
+    "lang-julia",
+    "lang-magma",
+    "lang-matlab",
+    "lang-mojo",
+    "lang-move",
+    "lang-pascal",
+    "lang-plsql",
+    "lang-r",
+    "lang-solidity",
+    "lang-sway",
+    "lang-wolfram",
+]
+lang-ada = []
+lang-cairo = []
+lang-cobol = []
+lang-form = []
+lang-fortran = []
+lang-func = []
+lang-julia = []
+lang-magma = []
+lang-matlab = ["dep:tree-sitter-matlab"]
+lang-mojo = []
+lang-move = []
+lang-pascal = []
+lang-plsql = []
+lang-r = ["dep:tree-sitter-r"]
+lang-solidity = ["dep:tree-sitter-solidity"]
+lang-sql = []
+lang-sway = []
+lang-wolfram = []
+
+# --- batch-b7 ---
+batch-b7 = [
+    "lang-assembly",
+    "lang-awk",
+    "lang-bash",
+    "lang-bicep",
+    "lang-bitbake",
+    "lang-cmake",
+    "lang-dockerfile",
+    "lang-fish",
+    "lang-gn",
+    "lang-hcl",
+    "lang-jinja2",
+    "lang-just",
+    "lang-kconfig",
+    "lang-makefile",
+    "lang-meson",
+    "lang-nasm",
+    "lang-nickel",
+    "lang-nix",
+    "lang-powershell",
+    "lang-puppet",
+    "lang-starlark",
+    "lang-tcl",
+    "lang-zsh",
+]
+lang-assembly = []
+lang-awk = []
+lang-bash = ["dep:tree-sitter-bash"]
+lang-bicep = ["dep:tree-sitter-bicep"]
+lang-bitbake = []
+lang-cmake = ["dep:tree-sitter-cmake"]
+lang-dockerfile = []
+lang-fish = ["dep:tree-sitter-fish"]
+lang-gn = []
+lang-hcl = ["dep:tree-sitter-hcl"]
+lang-jinja2 = []
+lang-just = ["dep:tree-sitter-just"]
+lang-kconfig = ["dep:tree-sitter-kconfig"]
+lang-makefile = []
+lang-meson = []
+lang-nasm = []
+lang-nickel = ["dep:tree-sitter-nickel"]
+lang-nix = ["dep:tree-sitter-nix"]
+lang-powershell = ["dep:tree-sitter-powershell"]
+lang-puppet = ["dep:tree-sitter-puppet"]
+lang-starlark = ["dep:tree-sitter-starlark"]
+lang-tcl = []
+lang-zsh = []
+
+# --- batch-b8 ---
+batch-b8 = [
+    "lang-astro",
+    "lang-bibtex",
+    "lang-blade",
+    "lang-css",
+    "lang-html",
+    "lang-jsdoc",
+    "lang-liquid",
+    "lang-markdown",
+    "lang-mermaid",
+    "lang-po",
+    "lang-regex",
+    "lang-rst",
+    "lang-scss",
+    "lang-svelte",
+    "lang-typst",
+    "lang-vimscript",
+    "lang-vue",
+    "lang-xml",
+]
+lang-astro = []
+lang-bibtex = []
+lang-blade = []
+lang-css = ["dep:tree-sitter-css"]
+lang-html = ["dep:tree-sitter-html"]
+lang-jsdoc = ["dep:tree-sitter-jsdoc"]
+lang-liquid = []
+lang-markdown = []
+lang-mermaid = []
+lang-po = []
+lang-regex = ["dep:tree-sitter-regex"]
+lang-rst = ["dep:tree-sitter-rst"]
+lang-scss = []
+lang-svelte = ["dep:tree-sitter-svelte-ng"]
+lang-typst = ["dep:codebook-tree-sitter-typst"]
+lang-vimscript = []
+lang-vue = []
+lang-xml = ["dep:tree-sitter-xml"]
+
+# --- batch-b9 ---
+batch-b9 = [
+    "lang-capnp",
+    "lang-csv",
+    "lang-diff",
+    "lang-dotenv",
+    "lang-gitattributes",
+    "lang-gitignore",
+    "lang-graphql",
+    "lang-hyprlang",
+    "lang-ini",
+    "lang-json",
+    "lang-json5",
+    "lang-jsonnet",
+    "lang-kdl",
+    "lang-pkl",
+    "lang-prisma",
+    "lang-properties",
+    "lang-protobuf",
+    "lang-requirements",
+    "lang-ron",
+    "lang-smithy",
+    "lang-sshconfig",
+    "lang-thrift",
+    "lang-toml",
+    "lang-wit",
+    "lang-yaml",
+]
+lang-capnp = []
+lang-csv = []
+lang-diff = ["dep:tree-sitter-diff"]
+lang-dotenv = []
+lang-gitattributes = []
+lang-gitignore = []
+lang-graphql = ["dep:tree-sitter-graphql"]
+lang-hyprlang = []
+lang-ini = ["dep:tree-sitter-ini"]
+lang-json = ["dep:tree-sitter-json"]
+lang-json5 = []
+lang-jsonnet = []
+lang-kdl = []
+lang-pkl = []
+lang-prisma = ["dep:tree-sitter-prisma-io"]
+lang-properties = ["dep:tree-sitter-properties"]
+lang-protobuf = []
+lang-requirements = ["dep:tree-sitter-requirements"]
+lang-ron = []
+lang-smithy = []
+lang-sshconfig = []
+lang-thrift = []
+lang-toml = ["dep:tree-sitter-toml-ng"]
+lang-wit = []
+lang-yaml = ["dep:treease-ts-yaml"]
+
+# --- batch-b10 ---
+batch-b10 = [
+    "lang-beancount",
+    "lang-cfml",
+    "lang-cfscript",
+    "lang-devicetree",
+    "lang-glsl",
+    "lang-hlsl",
+    "lang-linkerscript",
+    "lang-llvm_ir",
+    "lang-pine",
+    "lang-qml",
+    "lang-slang",
+    "lang-systemverilog",
+    "lang-tablegen",
+    "lang-tlaplus",
+    "lang-vhdl",
+    "lang-wgsl",
+]
+lang-beancount = []
+lang-cfml = ["dep:tree-sitter-cfml"]
+lang-cfscript = ["dep:tree-sitter-cfml"]
+lang-devicetree = ["dep:tree-sitter-devicetree"]
+lang-glsl = ["dep:tree-sitter-glsl"]
+lang-hlsl = ["dep:tree-sitter-hlsl"]
+lang-linkerscript = []
+lang-llvm_ir = ["dep:tree-sitter-llvm"]
+lang-objectscript_routine = []
+lang-objectscript_udl = []
+lang-pine = []
+lang-qml = ["dep:tree-sitter-qmljs"]
+lang-slang = ["dep:tree-sitter-slang"]
+lang-systemverilog = ["dep:tree-sitter-systemverilog"]
+lang-tablegen = []
+lang-tlaplus = ["dep:tree-sitter-tlaplus"]
+lang-verilog = []
+lang-vhdl = ["dep:tree-sitter-vhdl"]
+lang-wgsl = []

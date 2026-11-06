@@ -1,0 +1,4 @@
+[submodule "third_party/grammars"]
+	path = third_party/grammars
+	url = ../giraph-grammars
+	branch = main

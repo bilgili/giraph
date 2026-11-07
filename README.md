@@ -2,7 +2,7 @@
 
 # GiRaph
 
-giraph builds a graph of the code in a git repository and keeps the graph current. The graph has one node for each file, folder, module, class, function, method, and variable. It has edges for definitions, containment, imports, calls, inheritance, implementation, and renames.
+giraph builds a graph of the code in a git repository and keeps the graph current. The graph has one node for each file, folder, module, class, function, method, and variable. It has edges for definitions, containment, imports, calls, unproven uses, inheritance, implementation, signature types, and renames.
 
 giraph stores the graph in a second git repository, the graph repository. Each commit of your source repository adds one commit to the graph repository. You can read the graph of any commit, and you can read the graph of your uncommitted edits.
 
@@ -14,10 +14,10 @@ An MCP (Model Context Protocol) server gives programs and agents queries over th
 - **Your uncommitted edits.** The watcher keeps a graph of the working tree. The MCP server answers from it.
 - **Seven node kinds and nine edge kinds.** The nodes are file, folder, module, class, function, method, and variable. The edges are definitions, containment, imports, calls, unproven uses, inheritance, implementation, signature types, and renames.
 - **More than 150 languages.** Tree-sitter grammars parse them. `docs/port-status.md` lists each language.
-- **Calls that an import or a definition proves.** A call with no proof is a separate edge kind, so you can tell facts from guesses.
+- **Calls that an import or a definition proves.** This works for Python and TypeScript only. A call with no proof is a separate edge kind, so you can tell facts from guesses.
 - **Deterministic output.** The same source commit and the same giraph version give the same bytes. The fold of all deltas equals a full index.
-- **An MCP server with ten tools.** Search, callers, callees, impact, the graph of one file, the changes of one commit, the history of one symbol, and search by meaning.
-- **Search by meaning.** An optional embedding store finds the nodes nearest to a text. It uses SQLite or Postgres.
+- **An MCP server with nine tools.** They give search, callers, callees, impact, the graph of one file, the changes of one commit, and the history of one symbol. A build with the feature `embed` adds the tool `semantic_search`.
+- **Search by meaning.** An optional embedding store finds the nodes nearest to a text. It uses SQLite or Postgres. The release packages have default features only, so they lack the commands `embed` and `search`. Build from source with the feature `embed` to get them.
 - **Sharing.** `giraph push` and `giraph fetch` move a graph between clones. Each fetched tag passes a check first.
 - **Hooks and linked worktrees.** Four git hooks keep the graph current. Each linked worktree has its own state.
 - **Indexing without a graph repository.** `giraph index` prints the full delta of a tree and needs no graph repository.

@@ -15,6 +15,7 @@ This is the first release under the name giraph. It has the feature set of 0.13.
 - Add `docs/cli.md`, the full command-line reference.
 - Add a new logo.
 - Add a feature overview to the README.
+- Add `SHA256SUMS` as an asset of each GitLab release. The GitHub releases of 0.x already had this file.
 
 ### Changed
 
@@ -31,6 +32,11 @@ This is the first release under the name giraph. It has the feature set of 0.13.
 - Rename the grammar repository from `gitgraph-grammars` to `giraph-grammars`. The submodule URL is now `../giraph-grammars`. The submodule path `third_party/grammars` stays.
 - Rename the engine in each delta header to `giraph <version>`. The engine fingerprint includes this name, so it differs from every fingerprint of a 0.x release.
 
+- Change the release pipeline. It publishes a GitLab release. It uses no GitHub and no Infisical.
+- Move the release scripts from `.github/scripts` to `ci/scripts`.
+- Remove the GitHub workflows `ci.yml` and `release.yml`.
+- Run the gate on each push to the default branch. A push of a protected tag publishes the release. `docs/release.md` describes the steps.
+
 Names that do not change: the tool names and the arguments of the MCP server, the tag `src/<sha>`, the notes ref `refs/notes/codegraph`, the layout of `deltas/` with `WORKING.jsonl`, the default graph repository path `<repo>-graph`, and the delta format version 1.
 
 ### Migration from 0.x
@@ -45,8 +51,8 @@ Do these steps in each source repository.
 6. In each of the four hook files, delete the line that starts with `GG=` and names `gitgraph`. Delete the file when no other line remains except `#!/bin/sh`. Then run `giraph install`. The command does not recognize the old line and adds a second line. The old line runs the old binary.
 7. Delete the old state directory `<git dir>/gitgraph` of the source repository and of each linked worktree.
 8. Delete `gitgraph/` and `gitgraph.lock` in the common git directory of the graph repository. The index store builds again when `giraph mcp` starts.
-9. Delete the old tracking refs. Run `git for-each-ref --format='%(refname)' refs/gitgraph | xargs -n1 git update-ref -d` in the graph repository.
-10. Run `giraph embed` again if you use a vector store. giraph 1.0.0 does not read the old SQLite file or the old Postgres schema.
+9. Delete the old tracking refs. Run `git for-each-ref --format='%(refname)' refs/gitgraph | xargs -r -n1 git update-ref -d` in the graph repository. The option `-r` stops GNU `xargs` from running the command once on empty input.
+10. Run `giraph embed` again if you use a vector store. The default SQLite file moved from `gitgraph/vectors.sqlite` to `giraph/vectors.sqlite` in the common git directory of the graph repository. The Postgres tables moved from the schema `gitgraph` to the schema `giraph`. By default, giraph 1.0.0 reads neither the old file nor the old tables.
 11. Rename the `GITGRAPH_*` variables in your shell profile, service files, and CI settings.
 12. Change the entry in your MCP client configuration. Use `"giraph": { "command": "giraph", "args": ["mcp"] }`.
 13. If you build from source, run `git submodule sync` and update the submodule from `giraph-grammars`.
@@ -56,6 +62,7 @@ What the source tree shows:
 - The crate sources of 0.13.0 and 1.0.0 differ only in these names and in line wrapping. A text replacement of the names on 0.13.0 gives the 1.0.0 sources.
 - giraph 1.0.0 refuses a graph repository that has no `giraph.role` key. Do step 4 first.
 - The tag, note, and delta formats and names stay the same.
+- The model fingerprint, the vector key, and the table names of the vector store do not contain the project name. A vector URL `sqlite:<absolute path>` can therefore read the old file. The model, the token limit, and the precision must stay the same. The source shows this. No test ran it.
 - The engine fingerprint differs from every 0.x fingerprint. `giraph fetch` rejects a remote tag with a different fingerprint.
 
 What a test shows:
@@ -72,11 +79,11 @@ Versions before 1.0.0 shipped under the name gitgraph; the entries use the new n
 #### Changed
 
 - Build the release packages in a self-hosted GitLab pipeline. The pipeline drafts the GitHub release. The GitHub release workflow runs only by hand, as a dry run.
-- Push a release tag to GitHub first and to GitLab second. `docs/release.md` describes the steps.
+- Push a release tag to GitHub first and to GitLab second. 0.13.0 used this order. Release 1.0.0 replaced it with a GitLab release (see the section 1.0.0).
 
 ### 0.12.0 - 2026-11-05
 
-This release has no published package. Use 0.13.0.
+This release has no published package, because the publish job of its GitHub workflow did not start. Use 0.13.0. The OpenSpec change `gitlab-release-pipeline` in `openspec/changes/archive/` records this.
 
 #### Changed
 
@@ -87,7 +94,7 @@ This release has no published package. Use 0.13.0.
 
 #### Added
 
-- Add the shape `outline` to `file_graph`. It lists the member names of a file by kind, each with its first line. For a file with 44 nodes, the answer falls from 1,675 to 214 tokens, against the `names` shape.
+- Add the shape `outline` to `file_graph`. It lists the member names of a file by kind, each with its first line. The benchmark `bench/results/giraph-2026-11-04-outline` measured this in the repository root/gitgraph. For a file with 44 nodes, the answer fell from 1,746 to 310 output tokens, against the `names` shape. The benchmark counts a token as four bytes.
 
 #### Fixed
 

@@ -190,7 +190,9 @@ c_tag_at_other_commit() {
 }
 c_tag_missing() { start; mkdist; ctl '{"tags": {}}'; run; fails_without_writes "does not exist"; }
 move_after() { ctl "$(jq -nc --argjson n "$1" --arg t "$TAG" --arg c "$OTHER" '{knobs: {move_tag: {after: $n, tag: $t, commit: $c}}}')"; }
-c_tag_moved_before_uploads() { # after the release read (request 2)
+# The tag moves after the release read (request 2). publish.sh finds it only at step 5, after the
+# five uploads; tag-at-other-commit covers "fails before any write".
+c_tag_moved_after_first_read() {
   start; mkdist; move_after 2; run; fails; no_create; says "points at '$OTHER'"
   [ "$(count '.m == "GET" and (.p | contains("/repository/tags/"))')" = 2 ] || die "the tag was not read twice"
 }
@@ -233,6 +235,21 @@ c_rerun_after_partial_upload() {
 c_upload_duplicate_400() {
   start; mkdist; ctl '{"knobs": {"upload_fail": {"at": 1, "status": 400}}}'; run
   fails; no_create; says "HTTP 400"; says "Duplicate package is not allowed"
+}
+# A re-run after a partial upload fails when the registry has "duplicates: false". The real fix is
+# a settings change in GitLab (allow duplicates for the package), not a change of publish.sh.
+c_upload_duplicates_off_rerun() {
+  start; mkdist; ctl '{"knobs": {"upload_fail": {"at": 3, "status": 500}}}'; run
+  fails; no_create; says "HTTP 500"
+  [ "$(count '.m == "PUT"')" = 3 ] || die "the first run did not stop at the failed upload"
+  ctl '{"knobs": {"duplicates": false}}'; : >"$log"; run
+  fails; no_create; says "HTTP 400"; says "Duplicate package is not allowed"
+  [ "$(count '.m == "PUT"')" = 1 ] || die "the re-run did not stop at the first upload"
+}
+c_transport_error_at_release_read() { # the server is up; only the release read gets no answer
+  start; mkdist; ctl '{"knobs": {"release_get_drop": true}}'; run
+  fails_without_writes "no answer"
+  [ "$(count '.m == "GET" and (.p | contains("/releases/"))')" = 1 ] || die "the release was not read once"
 }
 c_wrong_tag_name() { start; mkdist; TAG=v1.0.1 run; fails_without_requests "is not v$VERSION"; }
 c_unexpected_file() { start; mkdist; echo x >"$dist/extra.txt"; run; fails_without_requests "exactly these files"; }
@@ -291,7 +308,7 @@ t same-commit-other-first-line c_same_commit_other_first_line
 t release-at-other-commit c_release_other_commit
 t tag-at-other-commit c_tag_at_other_commit
 t tag-missing c_tag_missing
-t tag-moved-before-uploads c_tag_moved_before_uploads
+t tag-moved-after-first-read c_tag_moved_after_first_read
 t tag-moved-between-uploads-and-create c_tag_moved_between_uploads_and_create
 t create-answer-other-commit c_create_answer_other_commit
 t annotated-tag c_annotated_tag
@@ -303,6 +320,8 @@ t create-409-other-run c_create_409_other_run
 t create-403 c_create_403
 t rerun-after-partial-upload c_rerun_after_partial_upload
 t upload-duplicate-400 c_upload_duplicate_400
+t upload-duplicates-off-rerun c_upload_duplicates_off_rerun
+t transport-error-at-release-read-is-not-absent c_transport_error_at_release_read
 t wrong-tag-name c_wrong_tag_name
 t unexpected-file c_unexpected_file
 t checksum-mismatch c_checksum_mismatch

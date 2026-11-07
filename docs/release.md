@@ -74,14 +74,14 @@ A GitLab release is not immutable. A maintainer can change the release and the f
    - The first line of the notes reads `built from <commit>`.
    - The commit in that line equals the commit of the tag. Run `git ls-remote gitlab "refs/tags/v0.1.0^{}"`.
    - The notes below the first line match the section of `CHANGELOG.md`.
-10. Download `SHA256SUMS` and the archives. Then run `sha256sum -c --ignore-missing SHA256SUMS`.
+10. Download `SHA256SUMS` and the archives. The project is private, so sign in to the release page in a browser, or send the header `PRIVATE-TOKEN` with `curl`. Then run `sha256sum -c --ignore-missing SHA256SUMS`.
 
 ## When a job fails
 
 - Retry the failed job from the page of the GitLab pipeline. A test that fails once on a slow runner can pass on the second run. Find the cause when it fails twice.
 - A retry of the publish job is safe when the tag is unchanged. The job uploads the files again. It creates the release only when no release exists. When a release exists for the same commit, the job ends with success and writes nothing.
 - If the publish job says to delete the release and the tag, and to push the tag again, the tag points at another commit than the release. Delete the release on the GitLab release page. Delete the tag on the GitLab tag page, because GitLab refuses to delete a protected tag with `git push`. Then push the tag again.
-- If an upload fails with status 400, the project forbids duplicate package files. Allow duplicate generic packages in the package settings of the project or of its group. Then retry the job.
+- If an upload fails with status 400, the registry does not allow duplicate package files. A re-run after a partial upload then fails at the first file. Allow duplicate generic package files in the package settings, or delete the package files of that version in the package registry. Then retry the job.
 - If the publish job says that `CHANGELOG.md` has no section for the version, add the section and commit it. Then delete the tag on the GitLab tag page. Then create the tag again at the new commit.
 - If the macOS jobs stay pending, the Mac sleeps or the runner is down. Run `gitlab-runner status`. After one hour GitLab drops them. Then retry the dropped jobs in the pipeline of the tag. A new pipeline from the web page never publishes.
 - If a job says that `third_party/grammars` is empty, check the job token allowlist of `root/giraph-grammars`. Then push the grammar commit to `gitlab`.
@@ -101,4 +101,4 @@ On macOS, a browser adds a quarantine flag to the download. The package is not s
 xattr -d com.apple.quarantine giraph
 ```
 
-Downloads with `curl` have no flag.
+Downloads with `curl` have no flag. A private project needs a token: `curl -L --header "PRIVATE-TOKEN: <token>" -O <link of the file>`.

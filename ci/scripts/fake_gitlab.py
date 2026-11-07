@@ -14,6 +14,7 @@ Control (not logged, no token): GET /_state; POST /_control with a JSON object w
 "tags", "releases", or "knobs". Knobs:
   move_tag: {"after": N, "tag": T, "commit": C[, "target": S]}  after the Nth logged request, move T
   release_get_status: CODE   GET of a release answers CODE
+  release_get_drop: true     GET of a release closes the connection without an answer (a transport error)
   create_status: CODE        POST of a release answers CODE
   create_race: {release}     on POST, this release appears first (another run won), so the POST gets 409
   upload_fail: {"at": N, "status": CODE}   the Nth upload answers CODE (400 = duplicate message)
@@ -56,6 +57,9 @@ class H(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         with lock:
             code, obj = self.route(raw)
+        if code is None:  # drop the connection without an answer
+            self.close_connection = True
+            return
         self.reply(code, obj)
 
     def route(self, raw):
@@ -95,6 +99,8 @@ class H(BaseHTTPRequestHandler):
             return 200, {"name": tag_m[1], "target": t["target"], "commit": {"id": t["commit"]}}
         rel_m = re.fullmatch(rf"{re.escape(base)}/releases/([^/]+)", path)
         if m == "GET" and rel_m:
+            if knobs.get("release_get_drop"):
+                return None, None
             if knobs.get("release_get_status"):
                 return knobs["release_get_status"], {"message": "injected"}
             r = state["releases"].get(rel_m[1])

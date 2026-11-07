@@ -134,6 +134,7 @@ scripts:
     GIT_SUBMODULE_STRATEGY: none
   script:
     - shellcheck -x ci/scripts/*.sh
+    - ci/scripts/check-pins.sh
     - ci/scripts/test-publish.sh
 
 clippy:

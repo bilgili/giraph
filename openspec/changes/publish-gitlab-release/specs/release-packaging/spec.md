@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Version gate
-The release pipeline SHALL start for a push of a tag that matches `v<major>.<minor>.<patch>` with an optional suffix `-<identifier>`, for a push to the default branch, and for a pipeline that a person starts by hand. A tag push SHALL NOT start any pipeline outside GitLab. A job SHALL validate the tag against the full semantic version expression, without build metadata. For a tag push, it SHALL fail before any build when the tag without its leading `v` differs from the version of the `giraph` package. It SHALL read that version from `cargo metadata --locked`. It SHALL run for a push to the default branch and for a manual run too, and then it SHALL check and compare no tag. It SHALL mark a release as a pre-release when the tag has a suffix.
+The release pipeline SHALL start for a push of a tag that matches `v<major>.<minor>.<patch>` with an optional suffix `-<identifier>`, for a push to the default branch, and for a pipeline that a person starts by hand. A tag push SHALL NOT start any pipeline outside GitLab. A job SHALL validate the tag against the full semantic version expression, without build metadata. For a tag push, it SHALL fail before any build when the tag without its leading `v` differs from the version of the `giraph` package. It SHALL read that version from `cargo metadata --locked`. It SHALL check the tag whenever the pipeline has a tag, also for a manual run on a tag ref. For a push to the default branch and for a manual run on a branch, it SHALL check and compare no tag. It SHALL mark a release as a pre-release when the tag has a suffix.
 
 #### Scenario: Matching tag
 - **WHEN** the version is `0.1.0` and a person pushes the tag `v0.1.0`
@@ -29,7 +29,7 @@ The release pipeline SHALL start for a push of a tag that matches `v<major>.<min
 - **AND** the later jobs run, except the publish job
 
 ### Requirement: Continuous integration gate
-The GitLab pipeline in `.gitlab-ci.yml` SHALL be the continuous integration gate. It SHALL run for each push to the default branch, for each tag push, and for each pipeline that a person starts by hand. It SHALL check formatting with `cargo fmt --check`, run `cargo clippy` over all targets with warnings denied, run `cargo test --workspace --no-fail-fast` on Linux and on macOS, and lint and test the release scripts. The release jobs SHALL run this same gate, from one definition, before any build. Every job SHALL set a timeout. The pipeline SHALL NOT retry a failed test automatically. The GitHub workflows, the `ubuntu-24.04` and `macos-26` runner names, and the disk-space and toolset-deletion steps no longer exist and are outside this requirement.
+The GitLab pipeline in `.gitlab-ci.yml` SHALL be the continuous integration gate. It SHALL run for each push to the default branch, for each tag push, and for each pipeline that a person starts by hand. It SHALL check formatting with `cargo fmt --check`, run `cargo clippy` over all targets with warnings denied, run `cargo test --workspace --no-fail-fast` on Linux and on macOS, and lint and test the release scripts. The release jobs SHALL run this same gate, from one definition, before any build. Every job SHALL set a timeout. The pipeline SHALL NOT retry a failed test automatically. The gate SHALL run after the merge and not before it: a push to another branch and a merge request SHALL NOT start a pipeline, because the macOS jobs need a protected ref. The GitHub workflows, the `ubuntu-24.04` and `macos-26` runner names, and the disk-space and toolset-deletion steps no longer exist and are outside this requirement.
 
 #### Scenario: Clippy warning
 - **WHEN** a push to the default branch adds a `clippy` warning
@@ -137,7 +137,7 @@ The script SHALL NOT update a release and SHALL NOT delete a release. The releas
 - **THEN** the script uploads all five files again and creates the release
 
 #### Scenario: Duplicate upload refused
-- **WHEN** an upload answers 400 because the project forbids duplicate package files
+- **WHEN** an upload answers 400 because the registry does not allow duplicate package files
 - **THEN** the script fails and reports the status
 
 #### Scenario: Wrong tag name

@@ -1,0 +1,809 @@
+# giraph command-line reference
+
+This document describes every command, option, environment variable, and configuration key of `giraph`. The source of this document is the command parser in `crates/giraph/src/main.rs` and the modules that it calls. A binary built from that source gave the example outputs.
+
+For an overview, read `README.md`. For the MCP (Model Context Protocol) server, read `docs/mcp-server.md`. For the embedding store, read `docs/embedding-store.md`.
+
+## Contents
+
+- [Synopsis](#synopsis)
+- [Conventions](#conventions)
+- [Commands](#commands)
+  - [index](#index)
+  - [init](#init)
+  - [install](#install)
+  - [backfill](#backfill)
+  - [watch](#watch)
+  - [fetch](#fetch)
+  - [push](#push)
+  - [mcp](#mcp)
+  - [embed](#embed)
+  - [embed --queue](#embed---queue)
+  - [search](#search)
+  - [--version and -V](#--version-and--v)
+  - [Internal commands](#internal-commands)
+- [Environment variables](#environment-variables)
+- [Configuration](#configuration)
+  - [Git config keys](#git-config-keys)
+  - [The file .giraph.toml](#the-file-giraphtoml)
+- [Files, directories, and refs](#files-directories-and-refs)
+- [Build features](#build-features)
+- [The MCP server tools](#the-mcp-server-tools)
+
+## Synopsis
+
+```
+giraph --version | -V
+giraph index <path> [--rev <rev>] [-o <file>]
+giraph init [--graph-repo <path>]
+giraph install [--force]
+giraph backfill [--since <rev> | --all]
+giraph watch [-d | --stop]
+giraph fetch [<remote>]
+giraph push [<remote>]
+giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
+giraph embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>]
+             [--max-tokens <n>] [--precision fp32|fp16|int8]
+giraph embed --queue
+giraph search <text> [--rev <rev>] [--k <n>] [--model <name>] [--vectors <url>]
+             [--max-tokens <n>] [--precision fp32|fp16|int8]
+```
+
+The commands `embed` and `search` exist only in a build with the feature `embed`. See [Build features](#build-features).
+
+The usage text that giraph prints omits the options `--model` and `--vectors` of `search`. The command accepts them.
+
+## Conventions
+
+**Terms.** The source repository is the git repository that holds your code. The graph repository is the second git repository that holds the graph. A source commit is a commit of the source repository. A graph commit is a commit of the graph repository. The state directory of a source worktree is `<git dir>/giraph`. The working delta is the file `deltas/WORKING.jsonl` of a graph worktree.
+
+**Where to run.** Run each command except `index` and `--version` in a source worktree that has a graph repository. Without one, the command fails with the message ``no graph repository; run `giraph init` ``. The command `mcp` prints the same text without the backticks and with a colon: `no graph repository: run giraph init`.
+
+**Exit status.**
+
+| Status | Meaning |
+|---|---|
+| 0 | The command succeeded. |
+| 1 | The command failed. giraph prints `giraph: <message>` to standard error. |
+| 2 | The command line is wrong. giraph prints `giraph: usage: ...` to standard error. |
+
+These commands differ:
+
+- `giraph embed` and `giraph search` print `giraph embed: <message>` or `giraph search: <message>`. They exit with status 1 for every error, also for a wrong option.
+- `giraph hook` always exits with status 0.
+- `giraph watch --cycle` exits with status 3 when `HEAD` moved during the cycle.
+
+**Output streams.** A command prints its result to standard output. It prints errors and warnings to standard error. The command `mcp` prints only protocol messages to standard output. The command `index` prints the delta to standard output when you give no `-o` option.
+
+The commands that read a commit can print `giraph: debug: dropped definition labels {...}` to standard error. The line is informational.
+
+**Git environment.** giraph removes every environment variable whose name starts with `GIT_` from each git command that it starts. It sets `GIT_NO_LAZY_FETCH=1` and `GIT_NO_REPLACE_OBJECTS=1`. A `refs/replace` ref therefore never changes a graph.
+
+**Git version.** giraph needs `git` 2.31 or newer on `PATH`.
+
+## Commands
+
+### index
+
+Prints the full graph of one commit as a delta. The command needs no graph repository and no configuration. It reads the committed tree only. It ignores uncommitted edits.
+
+```
+giraph index <path> [--rev <rev>] [-o <file>]
+```
+
+| Argument or option | Type | Default | Meaning |
+|---|---|---|---|
+| `<path>` | directory | none (required) | A directory inside a git repository. giraph runs `git -C <path>`. A value that starts with `-` is not a path. |
+| `--rev <rev>` | revision | `HEAD` | The commit to index. Any revision that git resolves to a commit. |
+| `-o <file>` | file | standard output | Writes the delta to this file instead of standard output. giraph replaces an existing file. |
+
+**Reads.** No environment variable and no configuration key.
+
+**Output.** The output is JSONL (JSON Lines): one JSON object on each line. The first line is the header with `"kind":"root"`, the source commit, the engine name, and the engine fingerprint. Each other line is an operation such as `add_node`. The same commit and the same giraph version give the same bytes. With `-o`, the command prints nothing.
+
+**Exit status.** 0 on success. 1 when the revision does not resolve, `<path>` is not in a git repository, or the file cannot be written. 2 for a wrong command line.
+
+**Side effects.** None on any repository. With `-o`, it writes the file.
+
+**Example.**
+
+```sh
+giraph index . --rev HEAD~1 -o /tmp/out.jsonl
+head -c 120 /tmp/out.jsonl
+```
+
+```
+{"t":"header","v":1,"kind":"root","source_sha":"0e73a52…","base_source_sha":null,"parent_graph_rev":null,"engine":"giraph 0.13.0",…
+```
+
+### init
+
+Creates the graph repository, writes the graph of `HEAD` as the first delta, and installs the hooks.
+
+```
+giraph init [--graph-repo <path>]
+```
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `--graph-repo <path>` | directory | see below | The path of the graph repository. A relative path is relative to the current directory. |
+
+**Graph path.** giraph picks the first of these:
+
+1. The option `--graph-repo`.
+2. The git config key `giraph.graphRepo`.
+3. The key `graph_repo` of the file `.giraph.toml`.
+4. The default: the directory `<repo>-graph` next to the source repository. For `~/p/app`, the default is `~/p/app-graph`.
+
+**Reads.** The git config keys `giraph.graphRepo` and `core.hooksPath`. The file `.giraph.toml`. No environment variable.
+
+**Steps.**
+
+1. giraph resolves `HEAD`. The source repository needs at least one commit.
+2. giraph refuses a graph path inside the source worktree or the source git directory.
+3. If the graph path is not yet a graph repository, giraph creates it. A path that exists, is not empty, and is not a graph repository is refused.
+4. giraph writes the root delta of `HEAD`, a graph commit, the tag `src/<HEAD>`, and the note. It moves the graph `HEAD` to that commit.
+5. giraph runs [install](#install).
+
+A second run is safe. If the tag of `HEAD` exists, giraph writes no new graph commit.
+
+**Output.** First the lines of `install`, if any. Then one line on standard output:
+
+```
+graph repository <graph path> (from <source>) at <graph commit> for <source commit>
+```
+
+`<source>` is `--graph-repo`, `giraph.graphRepo`, `.giraph.toml`, or `default`.
+
+**Exit status.** 0 on success. 1 on a refusal or a git failure, for example a repository with no commit. 2 for a wrong command line.
+
+**Side effects.** Creates the graph repository. Writes `giraph.graphRepo` (an absolute path) to the config file of the source repository. Writes `giraph.role` and `giraph.sourceRoot` to the config of the graph repository. Writes the hooks. See [Files, directories, and refs](#files-directories-and-refs).
+
+**Example.**
+
+```sh
+giraph init
+```
+
+```
+graph repository /home/you/app-graph (from default) at e5880c2… for 044b546…
+```
+
+### install
+
+Installs the four git hooks. `init` runs this command for you.
+
+```
+giraph install [--force]
+```
+
+| Option | Meaning |
+|---|---|
+| `--force` | Allows a `core.hooksPath` that has global or system scope. |
+
+The command ignores every other argument. For example, `giraph install bogus` runs a normal install.
+
+**Reads.** The git config key `core.hooksPath`. No environment variable. The command needs a git repository but no graph repository.
+
+**Hook directory.** If `core.hooksPath` is set, giraph uses it. A relative value is relative to the worktree top. Otherwise it uses `<common git dir>/hooks`. A `core.hooksPath` with global or system scope serves other repositories, so giraph refuses it without `--force`.
+
+**Rules.**
+
+1. The hooks are `post-commit`, `post-merge`, `post-rewrite`, and `post-checkout`.
+2. giraph checks all four hooks before it writes any file. One refusal leaves every hook unchanged.
+3. A hook that does not exist is created with the shebang `#!/bin/sh` and mode 0755.
+4. A hook that has a shebang for `sh`, `bash`, `dash`, or `zsh` (also through `env`) gets the giraph line appended.
+5. Any other existing hook is refused. The error shows the line to add by hand.
+6. A hook that already has a giraph line for its name is not changed.
+7. giraph never replaces a file.
+
+The hook line has the absolute path of the running binary. If that file is not executable later, the line uses `giraph` from `PATH`. The line ends with `|| true`, so a giraph failure never fails the git command.
+
+**Output.** Standard output shows the notes below. A successful run with no note prints nothing.
+
+| Note | When |
+|---|---|
+| `installing into core.hooksPath <dir> (<scope>)` | `core.hooksPath` is set. |
+| `warning: <hook> ends with `exit`; the giraph line will not run` | An existing script ends with an `exit` line. |
+| `warning: <hook> exists; if it reads stdin first, giraph gets no rewritten shas` | `post-rewrite` exists. |
+
+**Exit status.** 0 on success. 1 on a refusal.
+
+**Example.**
+
+```sh
+giraph install
+cat .git/hooks/post-commit
+```
+
+```
+#!/bin/sh
+GG='/usr/local/bin/giraph'; [ -x "$GG" ] || GG=giraph; command -v "$GG" >/dev/null 2>&1 && "$GG" hook post-commit "$@" || true
+```
+
+### backfill
+
+Writes graph commits and tags for source commits that have no tag.
+
+```
+giraph backfill [--since <rev> | --all]
+```
+
+| Option | Meaning |
+|---|---|
+| none | Walks the first-parent chain of `HEAD` from the root commit. Stops before the first commit that has a tag. |
+| `--since <rev>` | Same walk, but starts at `<rev>`. `<rev>` must be on the first-parent chain of `HEAD`. |
+| `--all` | Tags every untagged commit that `HEAD` reaches, parents before children. This includes the commits of merged branches. |
+
+You cannot combine `--since` and `--all`. That is a usage error.
+
+**Reads.** The git config key `giraph.graphRepo`. No environment variable.
+
+**Behavior.**
+
+1. Without `--all`, giraph first repairs the tag of `HEAD`. With `--all`, it repairs it after the last commit, also after a failure.
+2. For each commit, giraph takes the graph lock, writes the graph commit, the tag, and the note, and releases the lock. A hook can run between two commits.
+3. Each delta is computed against the nearest first-parent ancestor with an accepted tag. With no such ancestor, the commit gets a root delta.
+4. A commit that changes no parsed file gets an alias tag. The tag points at the graph commit of its base. No new delta is written.
+5. The command writes no line to the embed queue. Run `giraph embed --rev <rev>` for a backfilled commit.
+
+**Output.** One line on standard output. The number counts the tags that this run created, alias tags included:
+
+```
+backfilled <n> commits
+```
+
+With `--all`, giraph prints `giraph: src/<sha>: tag rejected (<why>); <sha> gets a farther base` to standard error for each existing tag that fails the acceptance rule and is the first parent of a commit that it tags.
+
+**Exit status.** 0 on success. 1 when `<rev>` does not resolve, when `<rev>` is not on the chain (`<rev> is not on the first-parent chain of HEAD`), when the graph lock is busy for 5 seconds (`graph lock busy (timeout)`), or on a git failure. 2 for a wrong command line.
+
+**Side effects.** Writes graph commits, tags, and notes. Moves the graph `HEAD`. Deletes a stale working delta. Removes the graph worktrees of source worktrees that no longer exist. Runs `git gc --auto` in the graph repository at the end.
+
+**Example.**
+
+```sh
+giraph backfill --since HEAD~2
+giraph backfill --all
+```
+
+```
+backfilled 2 commits
+backfilled 0 commits
+```
+
+### watch
+
+Keeps the working delta equal to your uncommitted edits.
+
+```
+giraph watch [-d | --stop]
+```
+
+| Option | Meaning |
+|---|---|
+| none | Runs the watcher in the foreground. |
+| `-d` | Starts a detached watcher and prints its process ID (pid). |
+| `--stop` | Stops the watcher of this worktree. |
+
+**Reads.** The git config key `giraph.graphRepo`. The environment variable `GIRAPH_DEADLINE_SECS`. In a build with the feature `embed`, also `GIRAPH_EMBED_DEADLINE_SECS`, and the variables and keys that `embed --queue` reads.
+
+**Behavior.**
+
+1. Each source worktree has at most one watcher. The watcher holds an exclusive lock on `watch.lock` in the state directory.
+2. The watcher watches the worktree top. Events within 200 ms form one cycle. A nonstop stream still gives a cycle within 1 second.
+3. A cycle runs as a child process, `watch --cycle`, under the deadline `GIRAPH_DEADLINE_SECS` (20 seconds by default). At the deadline giraph kills the cycle and its git children.
+4. A cycle repairs the tag of `HEAD`, then writes `deltas/WORKING.jsonl`. It deletes the file when the delta is empty.
+5. After a failed cycle, the watcher retries after 5 seconds. The wait doubles up to 60 seconds.
+6. With the feature `embed`, a second thread checks the embed queue every 5 seconds. When the queue has data, it runs `giraph embed --queue` as a child with the deadline `GIRAPH_EMBED_DEADLINE_SECS` (1800 seconds by default). After a failure it waits 1 second, doubling up to 300 seconds.
+7. A commit removes the working delta.
+
+**Foreground.** The watcher logs lines of the form `<unix seconds> giraph watch: <message>` to standard error. It stops on SIGINT, SIGTERM, or SIGHUP. It deletes `WORKING.jsonl` and exits with status 0.
+
+**Detached (`-d`).** giraph starts a child in a new session. It waits up to 5 seconds for the child to bind its stop socket. The child writes its log to `watch.log` in the state directory. On success giraph prints:
+
+```
+watcher started (pid <pid>)
+```
+
+**Stop (`--stop`).** giraph asks the watcher through the stop socket `watch.sock` and waits up to 5 seconds for the lock to become free. It deletes `WORKING.jsonl`. It prints `stopped watcher (pid <pid>)`, or `no watcher running` when no watcher holds the lock.
+
+**Exit status.** 0 on success. 1 when a watcher already runs (`a watcher is already running (pid <pid>)`), when the watcher does not start or stop in time, or when the working delta cannot be deleted. 2 for a wrong command line.
+
+**Side effects.** Creates the state directory with mode 0700. Creates `watch.lock`, `watch.sock`, and `watch.log` in it. Writes and deletes `deltas/WORKING.jsonl`. A cycle can create tags, notes, and graph commits when `HEAD` has no tag. Nothing starts the watcher for you, and no hook starts it.
+
+**Example.**
+
+```sh
+giraph watch -d
+giraph watch --stop
+```
+
+```
+watcher started (pid 14690)
+stopped watcher (pid 14690)
+```
+
+### fetch
+
+Fetches graph tags and notes from a remote and adopts the tags that pass the checks.
+
+```
+giraph fetch [<remote>]
+```
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `<remote>` | remote name | `origin` | A remote name. It uses letters, digits, `.`, `_`, and `-`. It does not start with `-` or `.`. |
+
+The remote of that name must exist in the graph repository. It receives the tags. The source repository needs a remote of the same name for the notes. If the remote has no notes ref, giraph skips the notes.
+
+**Reads.** The git config key `giraph.graphRepo`. The git remotes of both repositories. No environment variable.
+
+**Behavior.**
+
+1. giraph fetches `refs/tags/src/*` of the remote into the tracking refs `refs/giraph/remotes/<remote>/src/*`. A tracking ref whose remote tag is gone is pruned.
+2. giraph fetches the notes into `refs/notes/remotes/<remote>/codegraph` of the source repository.
+3. giraph adopts a remote tag only when no local tag exists for that source commit and the tag passes all checks. The checks are the acceptance rule, a well-formed chain, the same engine fingerprint, and a fold that equals a full index of the source commit.
+4. A local tag that differs stays. giraph prints a conflict line. The remote tag stays in the tracking refs.
+5. giraph merges the remote notes with the strategy `ours`. Then it makes every note match a local tag.
+6. giraph repairs the tag of `HEAD`.
+7. One run checks at most 10,000 new remote tags. Run the command again for the rest.
+
+**Output.** Lines on standard output. Possible lines:
+
+```
+conflict src/<sha>: local <graph commit> kept, remote <graph commit> at <tracking ref>
+rejected src/<sha> -> <graph commit>: <why>
+<n> remote tags not checked (budget 10000 per fetch); run fetch again
+fetched <n> tags: <a> adopted, <c> conflicts; notes: <w> written, <r> removed
+```
+
+**Exit status.** 0 on success, also when conflicts exist. 1 on a git failure, such as an unknown remote, or a busy graph lock. 2 for a wrong command line.
+
+**Side effects.** Writes tracking refs, tags, notes, and the notes merge. Moves the graph `HEAD`. Runs `git gc --auto` in the graph repository.
+
+**Example.**
+
+```sh
+giraph fetch
+```
+
+```
+conflict src/0fc2d50…: local 4423c8e… kept, remote 934d7c3… at refs/giraph/remotes/origin/src/0fc2d50…
+fetched 3 tags: 2 adopted, 1 conflicts; notes: 0 written, 0 removed
+```
+
+### push
+
+Sends the graph tags and the notes to a remote.
+
+```
+giraph push [<remote>]
+```
+
+The argument `<remote>` is the same as for [fetch](#fetch).
+
+**Reads.** The same as `fetch`.
+
+**Behavior.**
+
+1. giraph runs `fetch` first and prints its lines.
+2. giraph pushes `refs/tags/src/*` of the graph repository without force. It skips the tags that `fetch` reported as conflicts.
+3. giraph pushes one notes commit to `refs/notes/codegraph` of the source remote, without force. The commit holds only notes whose graph commit the graph remote holds. The parent is the fetched remote notes commit. If the remote ref moved, the push is rejected.
+4. A rejected push is an error. Run the command again.
+
+giraph does not push the source commits. Push them with `git push`.
+
+**Output.** The lines of `fetch`, then `pushed tags to <remote>`. If it pushed notes, also `pushed <n> notes to <remote>`.
+
+**Exit status.** 0 on success. 1 on a rejected push, a git failure, or a busy graph lock. 2 for a wrong command line.
+
+**Side effects.** The same as `fetch`. It also updates the tags and the notes ref on the remote.
+
+**Example.**
+
+```sh
+git -C ../app-graph remote add origin <graph-remote-url>
+giraph push
+```
+
+```
+fetched 0 tags: 0 adopted, 0 conflicts; notes: 0 written, 0 removed
+pushed tags to origin
+pushed 3 notes to origin
+```
+
+### mcp
+
+Runs the MCP (Model Context Protocol) server on standard input and standard output.
+
+```
+giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
+```
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `--store <url>` | URL | `sqlite:` | The index store. Values: `memory:`, `sqlite:`, `sqlite:<absolute directory>`, `postgres://…`. |
+| `--vectors <url>` | URL | none | The vector store for the tool `semantic_search`. Build feature `embed`. |
+| `--model <name>` | model name | see [embed](#embed) | The embedding model for `semantic_search`. Build feature `embed`. |
+
+Each option needs a value. An option without a value is a usage error.
+
+**Reads.**
+
+- Environment: `GIRAPH_INDEX_URL`, `GIRAPH_INDEX_NAMESPACE`, `GIRAPH_MCP_DEADLINE_SECS`. With the feature `embed`, also `GIRAPH_VECTOR_URL`, `GIRAPH_EMBED_MODEL`, `GIRAPH_EMBED_PRECISION`, `GIRAPH_EMBED_MAX_TOKENS`, and `GIRAPH_EMBED_MAX_MEMORY`.
+- Git config: `giraph.graphRepo`, `giraph.indexUrl`. With the feature `embed`, also `giraph.vectorUrl` and the `giraph.embed*` keys.
+
+**Index store selection.** First the option `--store`, then `GIRAPH_INDEX_URL`, then `giraph.indexUrl`, then `sqlite:`. giraph refuses a `giraph.indexUrl` that holds a password. An empty `GIRAPH_INDEX_URL` is an error. In this build `postgres://…` does not open (`postgres index backend not built`), so the server uses `memory:` for the session and logs the reason.
+
+**Behavior.** The server answers `initialize`, `ping`, `tools/list`, and `tools/call`. It ends a tool call that runs longer than the deadline with the tool error `timed out`. The deadline is `GIRAPH_MCP_DEADLINE_SECS` seconds (60 by default). The server reads the graph repository and never writes it. It takes no graph lock. It stops when standard input closes.
+
+**Output.** Standard output holds only protocol messages. Standard error holds logs.
+
+**Exit status.** 0 when standard input closes. 1 for a startup error: `no graph repository: run giraph init`, an unknown store URL, or a refused URL. 2 for a wrong command line.
+
+**Side effects.** With the default store, the server creates `<graph common dir>/giraph/index/` with mode 0700. It writes the SQLite files for the slot of the worktree there (`main.sqlite` for the main worktree). The index store is a cache. You can delete it.
+
+**Example.**
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | giraph mcp --store memory:
+```
+
+The second response lists the tools `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, and `history`.
+
+### embed
+
+Embeds the nodes of one graph with a local model and stores the vectors. Build feature `embed`.
+
+```
+giraph embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>]
+             [--max-tokens <n>] [--precision fp32|fp16|int8]
+```
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `--rev <rev>` | revision | `HEAD` | The source commit. giraph uses the accepted tag of that commit. |
+| `--model <name>` | model name | `jinaai/jina-embeddings-v2-base-code` | A name from the built-in model list of `fastembed`. An unknown name fails before any download. |
+| `--vectors <url>` | URL | none | The vector store: `sqlite:`, `sqlite:<absolute file>`, or `postgres://…`. |
+| `--max-memory <size>` | size | `8g` | The memory budget of one model call. A size is `<n>` with an optional unit `k`, `m`, `g`, or `t`, then optional `i` and `b`. Any case. Powers of 1024. |
+| `--max-tokens <n>` | positive integer | `1536` | The token limit of one text. |
+| `--precision <p>` | `fp32`, `fp16`, or `int8` | `fp16` for the default model, else `fp32` | The number format of the model file. |
+
+**Setting order.** For each setting, giraph picks the first value from: the option, the environment variable, the git config key, the default.
+
+| Setting | Environment variable | Git config key |
+|---|---|---|
+| Vector store | `GIRAPH_VECTOR_URL` | `giraph.vectorUrl` |
+| Model | `GIRAPH_EMBED_MODEL` | `giraph.embedModel` |
+| Precision | `GIRAPH_EMBED_PRECISION` | `giraph.embedPrecision` |
+| Token limit | `GIRAPH_EMBED_MAX_TOKENS` | `giraph.embedMaxTokens` |
+| Memory budget | `GIRAPH_EMBED_MAX_MEMORY` | `giraph.embedMaxMemory` |
+
+An empty environment variable counts as unset. giraph reads the keys from the config file of the source repository only. It refuses a `giraph.vectorUrl` that holds a password. It never reads a vector store or a model from `.giraph.toml`.
+
+**Behavior.** giraph finds the graph commit for `<rev>`. If the store already has a coverage row for the graph commit and the model fingerprint, it does nothing. Otherwise it embeds the nodes that have no vector and then writes the coverage row. The first model load can download the model files into the Hugging Face cache. See `docs/embedding-store.md`.
+
+**Output.** One line on standard output:
+
+```
+<graph commit>: embedded <n> nodes
+<graph commit>: already covered
+```
+
+**Exit status.** 0 on success. 1 on any error. Examples:
+
+- `giraph embed: no vector store: use --vectors <url>, GIRAPH_VECTOR_URL, or git config giraph.vectorUrl`
+- `giraph embed: no graph for <rev>; run giraph backfill`
+- `giraph embed: unknown option <option>`
+- `giraph embed: <option> needs a value`
+- `giraph embed: bad precision "<x>": use fp32, fp16, or int8`
+- `giraph embed: bad memory size "<x>": use for example 8g or 512m`
+- `giraph embed: bad token limit "<x>": use a positive integer, for example 1536`
+- `giraph embed: unknown embedding model "<name>": not in the fastembed built-in list`
+
+A URL in an error message shows a password as `***`.
+
+**Side effects.** Writes vectors and the coverage row to the vector store. The default `sqlite:` store is the file `<graph common dir>/giraph/vectors.sqlite`. It does not change the graph repository or the source repository.
+
+**Example.**
+
+```sh
+giraph embed --vectors sqlite:
+giraph embed --vectors sqlite:
+```
+
+```
+934d7c3…: embedded 4 nodes
+934d7c3…: already covered
+```
+
+### embed --queue
+
+Embeds the graph commits that the hooks and the watcher queued. Build feature `embed`. The watcher runs this command for you.
+
+```
+giraph embed --queue
+```
+
+The option `--queue` must be the only argument. With other arguments, giraph reads `--queue` as an unknown option of `embed`.
+
+**Reads.** The state directory of the worktree. When the queue has data, also the settings in the table of [embed](#embed), and the git config key `giraph.graphRepo`. The command resolves them for each run. There are no command options for them.
+
+**Behavior.**
+
+1. If neither queue file has data, the command exits with status 0 before it reads any setting.
+2. The command takes an exclusive lock on `embed.lock` without waiting. If another drain holds it, the command prints `another drain runs` and exits with status 0.
+3. The command seals `embed.queue` by renaming it to `embed.queue.draining`.
+4. The command embeds each graph commit in the sealed file, in file order. It opens the store and the model on the first line only.
+5. giraph skips and logs a line with a permanent error, such as a missing graph commit.
+6. On a connection or setting error, the command exits with status 1 and keeps the sealed file.
+7. When all lines are done, the command deletes the sealed file and checks the queue again.
+
+A hook or a watcher cycle appends one line to `embed.queue` for each graph commit that it creates. It does so only in a build with the feature `embed` and only when `GIRAPH_VECTOR_URL` is set or the key `giraph.vectorUrl` exists. The queue stops at 1 MiB. `init` and `backfill` write no queue line.
+
+**Output.** One line for each embedded commit, as for `embed`. At the end, `drained <n> commits, skipped <m>` when it handled at least one line.
+
+**Exit status.** 0 when the queue is empty, drained, or busy. 1 on an error.
+
+**Side effects.** Creates `embed.lock`. Renames and deletes the queue files. Writes the vector store.
+
+**Example.**
+
+```sh
+giraph embed --queue
+```
+
+```
+a24f447…: embedded 2 nodes
+drained 1 commits, skipped 0
+```
+
+### search
+
+Prints the nodes nearest in meaning to a text. Build feature `embed`.
+
+```
+giraph search <text> [--rev <rev>] [--k <n>] [--model <name>] [--vectors <url>]
+              [--max-tokens <n>] [--precision fp32|fp16|int8]
+```
+
+| Argument or option | Type | Default | Meaning |
+|---|---|---|---|
+| `<text>` | string | none (required) | The query. The first argument that does not start with `--`. Quote it in your shell. |
+| `--rev <rev>` | revision | the view of the worktree | Search the accepted graph of this source commit. No working delta applies. |
+| `--k <n>` | integer | 10 | The number of nodes to print. |
+| `--model <name>` | model name | see [embed](#embed) | The embedding model. |
+| `--vectors <url>` | URL | none | The vector store. |
+| `--max-tokens <n>` | positive integer | 1536 | The token limit. Use the value that `embed` used. |
+| `--precision <p>` | `fp32`, `fp16`, or `int8` | see [embed](#embed) | The number format. Use the value that `embed` used. |
+
+The command has no `--max-memory` option. It uses the environment variable `GIRAPH_EMBED_MAX_MEMORY`, the key `giraph.embedMaxMemory`, or the default. The other settings follow the order in [embed](#embed).
+
+**Behavior.** Without `--rev`, the search uses the same view as the MCP server: the graph of the checked-out commit, plus the working delta when the watcher runs. With `--rev`, it uses the graph of that commit only.
+
+**Output.** On standard output:
+
+1. Without `--rev`: `view: <source head> at <graph commit>, working delta applied`, or `working delta <reason>`.
+2. One line for each hit: `<distance>  <kind> <qn>  <file>:<line>`. The distance has 4 decimals.
+3. `warning: <graph commit> has no coverage row for this model; run giraph embed`, when the graph is not embedded.
+4. `note: fewer than <k> results`, when fewer nodes match.
+5. `note: <n> nodes of the working delta have no vector`.
+
+**Exit status.** 0 on success. 1 on any error. With no text, the error is `giraph search: usage: giraph search <text> [--rev <rev>] [--k <n>]`. Other errors include `unknown argument <x>` and the errors of [embed](#embed).
+
+**Side effects.** Reads the vector store. It writes nothing to a repository.
+
+**Example.**
+
+```sh
+giraph search "function that returns one" --vectors sqlite: --k 3
+```
+
+```
+view: 0fc2d50… at 934d7c3…, working delta absent
+0.5478  Function lib.bye  lib.py:1
+0.5770  Function c.third  c.py:1
+0.6050  Function app.hello  app.py:1
+```
+
+### --version and -V
+
+Prints the version.
+
+```
+giraph --version
+giraph -V
+```
+
+The flag must be the only argument. Any other argument is a usage error with status 2. The command does not read the current directory, so it works outside a git repository.
+
+**Output.** One line on standard output: `giraph <version>`. The version is the package version in `Cargo.toml`. The line equals the engine name in the delta header.
+
+**Exit status.** 0.
+
+**Example.**
+
+```sh
+giraph --version
+```
+
+```
+giraph 0.13.0
+```
+
+The number depends on your build.
+
+### Internal commands
+
+These commands exist for giraph itself. They are not part of the supported interface. They can change without notice. The usage text does not list them.
+
+| Command | Use |
+|---|---|
+| `giraph hook <name> [args]` | The git hooks call it. The name is one of the four hook names. It always exits with status 0. |
+| `giraph hook --worker <name> [args]` | The worker that `hook` starts under a deadline. |
+| `giraph watch --child` | The detached child that `watch -d` starts. |
+| `giraph watch --cycle` | One watcher cycle. Exit status 3 means `HEAD` moved. |
+
+The hook command works as follows:
+
+1. It does nothing when the source repository has no `giraph.graphRepo` key.
+2. It runs the work in a worker process with the deadline `GIRAPH_DEADLINE_SECS` (20 seconds). A worker that is inside a git write gets three times that time.
+3. It writes failures to `hook.log` in the state directory. It prints one line to standard error: `giraph: <name> failed, see <path>`.
+4. The target commits depend on the hook. `post-commit` uses `HEAD`. `post-merge` uses `HEAD`, unless the first argument is `1` (a squash merge). `post-rewrite` reads the new commits from standard input. `post-checkout` uses the new `HEAD` after a branch checkout, and nothing after a file checkout.
+5. After the work, it appends the new graph commits to the embed queue and runs `git gc --auto`.
+
+## Environment variables
+
+### Supported variables
+
+| Variable | Read by | Meaning |
+|---|---|---|
+| `GIRAPH_DEADLINE_SECS` | hooks, `watch` | The deadline in whole seconds, at least 1, of one hook run or one watcher cycle. A write section gets three times that time. Default 20. An invalid value gives the default. |
+| `GIRAPH_MCP_DEADLINE_SECS` | `mcp` | The deadline in seconds of one tool call. Default 60. An invalid value gives the default. |
+| `GIRAPH_INDEX_URL` | `mcp` | The index store URL. An empty value is an error. |
+| `GIRAPH_INDEX_NAMESPACE` | `mcp` | The namespace of the slots in a shared index store. Only a store that is neither SQLite nor memory uses it. This build has no such store. |
+| `GIRAPH_VECTOR_URL` | `embed`, `search`, `mcp`, hooks, `watch` | The vector store URL. An empty value counts as unset. Build feature `embed`. |
+| `GIRAPH_EMBED_MODEL` | `embed`, `search`, `mcp` | The model name. |
+| `GIRAPH_EMBED_PRECISION` | `embed`, `search`, `mcp` | `fp32`, `fp16`, or `int8`. |
+| `GIRAPH_EMBED_MAX_TOKENS` | `embed`, `search`, `mcp` | The token limit. |
+| `GIRAPH_EMBED_MAX_MEMORY` | `embed`, `search` | The memory budget, for example `8g`. |
+| `GIRAPH_EMBED_DEADLINE_SECS` | `watch` | The deadline in seconds of one drain child. Default 1800. Build feature `embed`. |
+
+Each process reads the environment that it inherits. A hook reads the environment of the shell that runs `git`. A detached watcher and its children read the environment of the shell that ran `giraph watch -d`. Set a git config key when you need the same value in every process.
+
+giraph also passes these variables on without reading them: `PGPASSWORD` and `~/.pgpass` for a Postgres store, and `HF_HOME` for the model cache. `docs/embedding-store.md` describes them.
+
+### Internal variables
+
+giraph sets these variables for its own child processes. Do not set them.
+
+| Variable | Use |
+|---|---|
+| `GIRAPH_SUPERVISOR_PID` | The pid of the supervisor, for the worker. |
+| `GIRAPH_PHASE_FD` | The write end of the phase pipe from worker to supervisor. |
+| `GIRAPH_GRANT_FD` | The read end of the grant pipe from supervisor to worker. |
+| `GIRAPH_READY_FD` | The readiness pipe of `watch --child`. |
+
+### Test-only variables
+
+These variables are test seams. A build has them only with the cargo feature `test-seams`, which the test suite turns on. A release build ignores them. They are not part of the supported interface.
+
+| Variable | Use |
+|---|---|
+| `GIRAPH_CRASH_AT` | Ends the process at a named write point (`object`, `tag`, `note`, `adopt`, or `panic` in a hook worker). |
+| `GIRAPH_WATCH_PAUSE_BEFORE_LOCK_MS` | Pauses a watcher cycle before it takes the graph lock. |
+| `GIRAPH_WATCH_PAUSE_STARTUP_MS` | Pauses the watcher after it takes its instance lock. |
+| `GIRAPH_PAUSE_IN_WRITE_MS` | Pauses inside a write section. |
+| `GIRAPH_EMBED_PAUSE_MS` | Pauses `embed --queue` at the start. |
+| `GIRAPH_MCP_PAUSE_MS` | Pauses each MCP tool call. |
+
+## Configuration
+
+### Git config keys
+
+giraph reads these keys from the config file of the source repository (`<common git dir>/config`). It ignores the global, system, and worktree config files for these keys. This rule keeps a branch or a worktree from changing a setting.
+
+| Key | Written by | Read by | Meaning |
+|---|---|---|---|
+| `giraph.graphRepo` | `init` | every command except `index`, `install`, and `--version` | The absolute path of the graph repository. |
+| `giraph.indexUrl` | you | `mcp` | The index store URL. No password allowed. |
+| `giraph.vectorUrl` | you | `embed`, `search`, `mcp`, hooks, `watch` | The vector store URL. No password allowed. A hook also uses its presence as the switch for the embed queue. |
+| `giraph.embedModel` | you | `embed`, `search`, `mcp` | The model name. |
+| `giraph.embedPrecision` | you | `embed`, `search`, `mcp` | `fp32`, `fp16`, or `int8`. |
+| `giraph.embedMaxTokens` | you | `embed`, `search`, `mcp` | The token limit. |
+| `giraph.embedMaxMemory` | you | `embed`, `search` | The memory budget. |
+
+`install` also reads `core.hooksPath` through the normal git config rules.
+
+The graph repository has two keys that `init` writes: `giraph.role` (the value `graph`) and `giraph.sourceRoot` (the root commit of the first-parent chain of the source). giraph checks them each time it opens the graph repository. Do not edit them.
+
+### The file .giraph.toml
+
+`.giraph.toml` (TOML, Tom's Obvious Minimal Language) is a file at the top of the source worktree. Only `init` reads it. It has one key.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `graph_repo` | string | The path of the graph repository, relative to the worktree top. |
+
+```toml
+graph_repo = "../app-graph"
+```
+
+Rules:
+
+1. `.giraph.toml` is repository content, so giraph does not trust it. The path must be relative. It must stay inside the parent directory of the worktree top. Otherwise `init` fails with `refused: .giraph.toml graph_repo = "<value>" ...; pass --graph-repo <path> to use it`.
+2. The key `giraph.graphRepo` and the option `--graph-repo` win over this file.
+3. giraph does not parse full TOML. It reads the first line whose text before `=` is `graph_repo`. It strips spaces and double quotes around the value. A comment after the value becomes part of the value. Other keys and tables are ignored.
+4. giraph never reads a store URL or a model name from this file.
+
+## Files, directories, and refs
+
+### In the source repository
+
+| Item | Created by | Content |
+|---|---|---|
+| `giraph.graphRepo` in `.git/config` | `init` | The path of the graph repository. |
+| The four hook files | `init`, `install` | One giraph line in each file. The directory is `core.hooksPath` or `<common git dir>/hooks`. |
+| `refs/notes/codegraph` | hooks, `backfill`, `fetch` | One note for each source commit. The note holds the graph commit and the source commit. It mirrors the tag. Read it with `git notes --ref codegraph show <rev>`. |
+| `refs/notes/remotes/<remote>/codegraph` | `fetch` | The notes of a remote. |
+| `<git dir>/giraph/` | most commands | The state directory. One for each source worktree. Mode 0700. giraph refuses it when it is a symbolic link, belongs to another user, or others can open it. Files have mode 0600. |
+
+The state directory holds these files:
+
+| File | Content |
+|---|---|
+| `watch.lock` | The instance lock of the watcher. It holds the pid for messages only. giraph never deletes the file. |
+| `watch.sock` | The stop socket of the watcher (a Unix domain socket). |
+| `watch.log` | The log of a detached watcher. |
+| `hook.log` | One line for each hook failure: `<unix seconds> <hook>: <message>`. |
+| `embed.queue` | The graph commits that wait for embedding. One 40-character line each. |
+| `embed.queue.draining` | The sealed queue that `embed --queue` works on. |
+| `embed.lock` | The lock of the drain. giraph never deletes the file. |
+
+### In the graph repository
+
+| Item | Content |
+|---|---|
+| `deltas/<source commit>.jsonl` | The changes that one source commit makes to the graph. A commit with an alias tag has no file. |
+| `deltas/WORKING.jsonl` | The working delta. Only the watcher writes it. Git shows it as untracked. A temporary file `WORKING.jsonl.tmp` exists during a write. |
+| Graph commits | One for each delta. The subject is `src <source commit>`. The author is `giraph <giraph@invalid>`. |
+| `refs/tags/src/<source commit>` | Points at the graph commit of that source commit. The tag is the record of truth. |
+| `refs/giraph/remotes/<remote>/src/<source commit>` | The tracking refs of `fetch`. |
+| `HEAD` | Detached at the graph commit of the source `HEAD`. |
+| `.git/giraph.lock` | The graph lock. All graph worktrees share it. giraph takes it with `flock` for each write. The kernel drops it when a process ends. |
+| `.git/giraph-empty-hooks/` | An empty directory. `core.hooksPath` of the graph repository points to it, so no hook runs there. |
+| `.git/giraph/index/` | The index store files of `mcp`. A cache. |
+| `.git/giraph/vectors.sqlite` | The default vector store. A cache. Build feature `embed`. |
+| `<graph path>.worktrees/<id>/` | The graph worktree of a linked source worktree. giraph removes it when the source worktree is gone. |
+
+The main source worktree uses the graph repository itself as its graph worktree.
+
+giraph never removes a git lock file (`*.lock` of git). If a git write meets one, the command fails with `git lock file <path> exists; if no git process runs, remove it`.
+
+### Not created
+
+giraph creates no `.giraph/` directory. `init` writes no line to `.git/info/exclude`. The `.gitignore` of the giraph source repository lists `/.giraph/`, but no giraph code uses that path.
+
+## Build features
+
+Set cargo features with `cargo build --release --features <list>`.
+
+| Feature | Default | Effect |
+|---|---|---|
+| `store-sqlite` | yes | The SQLite index store. Without it, the default index store of `mcp` is `memory:`. |
+| `all-languages` | no | Links the eight languages with very large grammars: COBOL, Crystal, Fortran, Lean, ObjectScript routine, ObjectScript UDL, SQL, and Verilog. |
+| `embed` | no | Adds the commands `embed` and `embed --queue` and the command `search`. Adds the MCP tool `semantic_search`. Adds the embed queue lines to hooks and watcher cycles, and the drain loop to the watcher. Includes the SQLite vector store. |
+| `vector-postgres` | no | Adds the Postgres vector store. It turns on `embed`. |
+| `test-seams` | no | Internal. Turns on the test-only environment variables. The test suite uses it. |
+
+Without `embed`, the commands `embed` and `search` fail with `giraph: embedding support not built` and exit status 1. A `postgres://` vector URL fails with `postgres vector backend not built` when the build lacks `vector-postgres`. The release packages have the default features only.
+
+## The MCP server tools
+
+`giraph mcp` lists these tools: `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, and `history`. With the feature `embed` and a vector store URL, it also lists `semantic_search`.
+
+`docs/mcp-server.md` describes the parameters, the limits, the `view` block, and the index store of each tool. `docs/embedding-store.md` describes `semantic_search`.

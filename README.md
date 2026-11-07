@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" width="180" alt="GiRaph logo: a giraffe made of a tree of nodes"></p>
+
 # GiRaph
 
 giraph builds a graph of the code in a git repository and keeps the graph current. The graph has one node for each file, folder, module, class, function, method, and variable. It has edges for definitions, containment, imports, calls, inheritance, implementation, and renames.
@@ -6,8 +8,26 @@ giraph stores the graph in a second git repository, the graph repository. Each c
 
 An MCP (Model Context Protocol) server gives programs and agents queries over the graph: search, callers, callees, impact, and the graph of one file. An optional embedding store adds search by meaning.
 
+## Features
+
+- **A graph for each commit.** Each source commit adds one commit to the graph repository. You read the graph of any commit with plain git.
+- **Your uncommitted edits.** The watcher keeps a graph of the working tree. The MCP server answers from it.
+- **Seven node kinds and nine edge kinds.** The nodes are file, folder, module, class, function, method, and variable. The edges are definitions, containment, imports, calls, unproven uses, inheritance, implementation, signature types, and renames.
+- **More than 150 languages.** Tree-sitter grammars parse them. `docs/port-status.md` lists each language.
+- **Calls that an import or a definition proves.** A call with no proof is a separate edge kind, so you can tell facts from guesses.
+- **Deterministic output.** The same source commit and the same giraph version give the same bytes. The fold of all deltas equals a full index.
+- **An MCP server with ten tools.** Search, callers, callees, impact, the graph of one file, the changes of one commit, the history of one symbol, and search by meaning.
+- **Search by meaning.** An optional embedding store finds the nodes nearest to a text. It uses SQLite or Postgres.
+- **Sharing.** `giraph push` and `giraph fetch` move a graph between clones. Each fetched tag passes a check first.
+- **Hooks and linked worktrees.** Four git hooks keep the graph current. Each linked worktree has its own state.
+- **Indexing without a graph repository.** `giraph index` prints the full delta of a tree and needs no graph repository.
+- **Packages for Linux and macOS.** The release has a package for Linux x86_64 and a package for macOS on Apple silicon.
+
+The full command-line reference is `docs/cli.md`. The list of changes is `CHANGELOG.md`.
+
 ## Contents
 
+- [Features](#features)
 - [What giraph records](#what-giraph-records)
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -53,7 +73,7 @@ giraph runs on Linux (x86_64) and on macOS (Apple silicon). It needs `git` 2.31 
 
 ### From a release package
 
-1. Download the archive for your system from the releases page. The archive name is `giraph-<version>-<target>.tar.gz`.
+1. Download the archive for your system from the release page of the project `root/giraph` on `gitlab.example.com`. The archive name is `giraph-<version>-<target>.tar.gz`.
 2. Check the file: `sha256sum -c --ignore-missing SHA256SUMS`.
 3. Extract it: `tar -xzf giraph-<version>-<target>.tar.gz`.
 4. Put the `giraph` file in a directory on your `PATH`.
@@ -121,11 +141,11 @@ Run these commands in a git repository that has at least one commit.
 
 ## Commands
 
-Run `giraph` with no arguments to print the usage. A usage error exits with status 2. Any other error exits with status 1 and prints one line.
+This section is a short overview. `docs/cli.md` describes every command, option, exit code, and environment variable. Run `giraph` with no arguments to print the usage. A usage error exits with status 2. Any other error exits with status 1 and prints one line.
 
 | Command | What it does |
 |---|---|
-| `giraph --version` (or `-V`) | Prints the version, for example `giraph 0.13.0`. It works in any directory. |
+| `giraph --version` (or `-V`) | Prints the version, for example `giraph 1.0.0`. It works in any directory. |
 | `giraph init [--graph-repo <path>]` | Creates the graph repository, writes the graph of `HEAD` as the first delta, tags it `src/<HEAD>`, and installs the hooks. |
 | `giraph install [--force]` | Installs the four hooks only. `init` runs it for you. |
 | `giraph backfill [--since <rev>]` | Tags each commit on the first-parent chain from `<rev>` up to the commit before `HEAD`, with one delta each; a commit that changes no parsed file gets an alias tag and no delta. |
@@ -298,6 +318,8 @@ One graph repository serves all worktrees of a source repository. Each source wo
 
 | File | Content |
 |---|---|
+| `docs/cli.md` | The full command-line reference: commands, options, exit codes, environment variables, files, and refs. |
+| `CHANGELOG.md` | The changes of each release and the steps to move from 0.x. |
 | `docs/mcp-server.md` | The MCP tools, the view block, and the index store. |
 | `docs/embedding-store.md` | Embeddings, models, vector stores, and the queue. |
 | `docs/release.md` | The release packages and how to publish them. |

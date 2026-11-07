@@ -1,0 +1,238 @@
+# Changelog
+
+This file lists all notable changes to giraph.
+The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/).
+The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-11-07
+
+This is the first release under the name giraph. It has the feature set of 0.13.0.
+
+### Added
+
+- Add `docs/cli.md`, the full command-line reference.
+- Add a new logo.
+- Add a feature overview to the README.
+
+### Changed
+
+- **Breaking:** Rename the project from gitgraph to giraph. The items below changed their name. Each item is in the source tree of this release.
+- Rename the crate, the binary, and the command from `gitgraph` to `giraph`. The release archive is now `giraph-<version>-<target>.tar.gz`. The MCP server reports the name `giraph`.
+- Rename the repository configuration file from `.gitgraph.toml` to `.giraph.toml`. The key `graph_repo` stays.
+- Rename the git config section from `gitgraph` to `giraph`. The source repository has the keys `graphRepo`, `indexUrl`, `vectorUrl`, `embedModel`, `embedMaxTokens`, `embedMaxMemory`, and `embedPrecision`. The graph repository has the keys `role` and `sourceRoot`.
+- Rename the environment variables from the prefix `GITGRAPH_` to the prefix `GIRAPH_`. They are `DEADLINE_SECS`, `MCP_DEADLINE_SECS`, `INDEX_URL`, `INDEX_NAMESPACE`, `VECTOR_URL`, `EMBED_MODEL`, `EMBED_MAX_TOKENS`, `EMBED_MAX_MEMORY`, `EMBED_PRECISION`, and `EMBED_DEADLINE_SECS`.
+- Rename the state directory from `<git dir>/gitgraph` to `<git dir>/giraph`. It holds `hook.log`, `watch.log`, the embed queue, the watcher lock, and the stop socket. Each linked worktree has its own directory.
+- Rename three items in the graph repository: the lock file `gitgraph.lock` is now `giraph.lock`, the directory `gitgraph/` is now `giraph/`, and the Postgres schema `gitgraph` is now `giraph`. The index store is `giraph/index/`. The SQLite vector store is `giraph/vectors.sqlite`.
+- Rename the tracking refs of `giraph fetch` from `refs/gitgraph/remotes/<remote>/src/` to `refs/giraph/remotes/<remote>/src/`.
+- Change the author of new graph commits to `giraph <giraph@invalid>`. Existing graph commits keep their author.
+- Change the hook line. The four hooks `post-commit`, `post-merge`, `post-rewrite`, and `post-checkout` keep their names. Their line now runs `giraph hook <name>`.
+- Rename the grammar repository from `gitgraph-grammars` to `giraph-grammars`. The submodule URL is now `../giraph-grammars`. The submodule path `third_party/grammars` stays.
+- Rename the engine in each delta header to `giraph <version>`. The engine fingerprint includes this name, so it differs from every fingerprint of a 0.x release.
+
+Names that do not change: the tool names and the arguments of the MCP server, the tag `src/<sha>`, the notes ref `refs/notes/codegraph`, the layout of `deltas/` with `WORKING.jsonl`, the default graph repository path `<repo>-graph`, and the delta format version 1.
+
+### Migration from 0.x
+
+Do these steps in each source repository.
+
+1. Stop the watcher with the old binary: `gitgraph watch --stop`.
+2. Install giraph 1.0.0. Remove the `gitgraph` binary.
+3. Rename the config section in the source repository: `git config --rename-section gitgraph giraph`.
+4. Run the same command in the graph repository.
+5. If the source repository has `.gitgraph.toml`, rename it to `.giraph.toml`.
+6. In each of the four hook files, delete the line that starts with `GG=` and names `gitgraph`. Delete the file when no other line remains except `#!/bin/sh`. Then run `giraph install`. The command does not recognize the old line and adds a second line. The old line runs the old binary.
+7. Delete the old state directory `<git dir>/gitgraph` of the source repository and of each linked worktree.
+8. Delete `gitgraph/` and `gitgraph.lock` in the common git directory of the graph repository. The index store builds again when `giraph mcp` starts.
+9. Delete the old tracking refs. Run `git for-each-ref --format='%(refname)' refs/gitgraph | xargs -n1 git update-ref -d` in the graph repository.
+10. Run `giraph embed` again if you use a vector store. giraph 1.0.0 does not read the old SQLite file or the old Postgres schema.
+11. Rename the `GITGRAPH_*` variables in your shell profile, service files, and CI settings.
+12. Change the entry in your MCP client configuration. Use `"giraph": { "command": "giraph", "args": ["mcp"] }`.
+13. If you build from source, run `git submodule sync` and update the submodule from `giraph-grammars`.
+
+What the source tree shows:
+
+- The crate sources of 0.13.0 and 1.0.0 differ only in these names and in line wrapping. A text replacement of the names on 0.13.0 gives the 1.0.0 sources.
+- giraph 1.0.0 refuses a graph repository that has no `giraph.role` key. Do step 4 first.
+- The tag, note, and delta formats and names stay the same.
+- The engine fingerprint differs from every 0.x fingerprint. `giraph fetch` rejects a remote tag with a different fingerprint.
+
+What a test shows:
+
+- A test made a graph repository with a 0.12.0 binary and three source commits. It ran steps 3, 4, 6, 7, 8, and 9. Then it made a fourth commit. The giraph hook added the graph commit and `giraph backfill --all` found nothing left to do. All four source commits kept their tags.
+- The test did not run steps 1, 2, and 10 to 13. It did not run `giraph mcp` on the migrated repository. It did not use a 0.13.0 binary of the old name, because none was available.
+
+## 0.x releases
+
+Versions before 1.0.0 shipped under the name gitgraph; the entries use the new name.
+
+### 0.13.0 - 2026-11-05
+
+#### Changed
+
+- Build the release packages in a self-hosted GitLab pipeline. The pipeline drafts the GitHub release. The GitHub release workflow runs only by hand, as a dry run.
+- Push a release tag to GitHub first and to GitLab second. `docs/release.md` describes the steps.
+
+### 0.12.0 - 2026-11-05
+
+This release has no published package. Use 0.13.0.
+
+#### Changed
+
+- Use one rule for the name of a definition inside its file. A type named `index` in `index.ts` now shows its method as `index.m` in `commit_changes` and `history`.
+- Give the resolver the same rule for `__init__` and `index` files. For languages where a folder is a module, the resolver reads that setting.
+
+### 0.11.0 - 2026-11-04
+
+#### Added
+
+- Add the shape `outline` to `file_graph`. It lists the member names of a file by kind, each with its first line. For a file with 44 nodes, the answer falls from 1,675 to 214 tokens, against the `names` shape.
+
+#### Fixed
+
+- Fix the names of definitions in `__init__.py` and `index.*` files.
+- Fix the choice of the file module when a TypeScript namespace is in the file.
+
+### 0.10.0 - 2026-11-04
+
+#### Added
+
+- Add the `history` tool. It lists the commits that added, changed, moved, or removed a symbol, and the commits that changed or renamed a file. The arguments are `name`, `path`, `change`, `order`, `rev`, and `limit`.
+- Add the shape `edges` to `file_graph`. It gives the edges and the deps without the nodes.
+- Add the argument `shape` with the values `full` and `names` to `search_nodes`, `callers`, and `callees`.
+
+#### Changed
+
+- **Breaking:** Shorten the `view` block of every answer except `graph_status` and `commit_changes`. It has the fields `source_head`, `exact`, `working`, and `engine_match`. It adds `graph_source` when `exact` is false. `graph_status` keeps the full block.
+
+### 0.9.0 - 2026-11-04
+
+#### Added
+
+- Add the `commit_changes` tool. It lists the names that one commit added, changed, and removed, grouped by file. A node that only moved lines is a count in `moved`.
+- Add the argument `shape` to `impact`. The values are `full`, `names`, and `files`. The shape `files` gives one item for each affected file.
+
+#### Fixed
+
+- Fix `--version`. It no longer fails in a deleted directory and no longer fails on a closed standard output.
+- Fix the usage text. It lists `-V`.
+- Fix the release publication when a published release and a draft have the same name.
+
+### 0.8.0 - 2026-11-02
+
+#### Added
+
+- Add the edge kind `TYPE_REF`. It links a function, a method, a field, or a type alias to the type names in its signature. Rust, RustAI, TypeScript, TSX, and Python have it.
+- Accept `TYPE_REF` in the `kinds` argument of `impact` and in the `edge_kinds` argument of `file_graph`.
+
+#### Changed
+
+- Limit `USAGE` edges by name in `impact`. They join only when `kinds` names `USAGE` or `CALLS`, or when `kinds` is empty.
+- Index all files again at the next delta, because the extractor changed.
+
+#### Fixed
+
+- Fix the Rust callee of a method call on a call result. It is now the method name, not source text. A name chain on several lines has no line break.
+
+### 0.7.0 - 2026-11-02
+
+#### Added
+
+- Add `giraph backfill --all`. It tags every commit that `HEAD` reaches and that has no tag, parents first. It covers the commits of merged branches.
+- Add `bench/`, a benchmark harness. It compares the cost and the accuracy of git, GitNexus, and giraph on a corpus of questions.
+
+#### Fixed
+
+- Fix the memory use of `giraph embed`. It turns off the ONNX Runtime optimizer `ReshapeFusion` and the memory arena. It limits each model call to 8 texts and 2048 padded tokens.
+- Embed up to 1000 texts in one call and store them in one transaction. On a repository with 6,255 nodes, the peak memory fell from 9.7 GB to 3.4 GB, and the time fell from 2,564 s to 808 s.
+
+### 0.6.0 - 2026-11-02
+
+#### Added
+
+- Add the arguments `shape` and `edge_kinds` to `file_graph`. The shape `names` gives the members with edge counts. `edge_kinds` filters the edge lists.
+- Add `IMPLEMENTS` edges for declared implementations in Java, Apex, PHP, TypeScript, TSX, ArkTS, Kotlin, C#, Swift, Scala, and Ruby.
+- Name the last segment of the callee for C++ and CUDA path calls, for PHP namespaced calls, and for Perl package calls.
+- Record a USAGE of the last segment when a C++ or CUDA path is a call argument.
+- Record the innermost name of a qualified base in C++, CUDA, HLSL, and Slang.
+
+#### Changed
+
+- List declared implementors under `IMPLEMENTS`. `impact` with `kinds: ["INHERITS"]` no longer lists them.
+- Drop the type arguments from C# and Scala callees. `Enumerable.Empty<string>()` gives `Enumerable.Empty`.
+- Index all files of the changed languages again at the next delta.
+
+#### Fixed
+
+- Fix the base list of a Scala class with `with`, a Swift class with several protocols, and a Kotlin class with `by`. Each base is now one name.
+- Fix the Ruby base name. It is cut at the last `::`.
+
+### 0.5.0 - 2026-11-01
+
+#### Added
+
+- Name the last path segment as the callee for Rust calls such as `a::b::f()` and `Type::method::<T>()`. `callers` and `impact` now find these call sites.
+- Add `IMPLEMENTS` edges from the type to the trait for `impl Trait for Type` blocks in Rust.
+- Follow `INHERITS` and `IMPLEMENTS` edges by name in `impact` when `include_unproven` is true.
+
+#### Changed
+
+- Index all Rust files again at the next delta.
+
+### 0.4.0 - 2026-10-31
+
+Version 0.3.0 has no tag. Its changes are in this section.
+
+#### Added
+
+- Add the language RustAI with the extension `.rai`. It extends the Rust grammar with `spec` and `invariant` blocks.
+- Add the setting `--max-memory <size>` for `giraph embed`. It limits the memory of one model call. The default is 8 GiB.
+- Add the setting `--max-tokens <n>`. The default is 1536.
+- Add the setting `--precision fp32|fp16|int8`. The default is fp16 for the default model and fp32 for other models.
+- Sort texts by token count before a model call.
+
+#### Changed
+
+- **Breaking:** Change the model fingerprint with the new defaults. The next embed run embeds the whole graph again.
+- Use the vendored Rust grammar for Rust.
+- Index all Rust files again at the next delta.
+
+#### Fixed
+
+- Fix the memory peak of `giraph embed` on a large first run.
+- Keep a bad embed setting from stopping `giraph mcp`. The tool `semantic_search` is not listed, and the server logs the error.
+
+### 0.2.0 - 2026-10-30
+
+#### Added
+
+- Add `giraph --version` and `giraph -V`. They print `giraph <version>` and exit with status 0.
+
+### 0.1.0 - 2026-10-30
+
+This is the first release.
+
+#### Added
+
+- Add the graph repository. It is a second git repository with one graph commit for each source commit. The tag `src/<sha>` links the two. The note in `refs/notes/codegraph` mirrors the link.
+- Add the nodes `File`, `Folder`, `Module`, `Class`, `Function`, `Method`, and `Variable`.
+- Add the edge kinds `DEFINES`, `CONTAINS`, `IMPORTS`, `CALLS`, `USAGE`, `INHERITS`, `IMPLEMENTS`, and `RENAMED_FROM`.
+- Add the commands `init`, `install`, `index`, `backfill [--since <rev>]`, `watch [-d | --stop]`, `push`, `fetch`, and `hook`.
+- Prove `CALLS` edges for Python and TypeScript through imports and local definitions. Other languages give `USAGE` edges.
+- Read more than 150 languages with tree-sitter grammars. `docs/port-status.md` lists them. Eight very large grammars need the build feature `all-languages`.
+- Install four git hooks. They never block git, and they stop after 20 seconds.
+- Add the watcher. It keeps `deltas/WORKING.jsonl` equal to the delta of the working tree against `HEAD`.
+- Support linked worktrees. Each worktree has its own graph worktree.
+- Share graphs between machines with `giraph push` and `giraph fetch`. `fetch` adopts only tags that pass the checks.
+- Write the same bytes for the same source commit and the same giraph version.
+- Add the MCP server `giraph mcp`. It has the tools `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, and `file_graph`. It answers from the checked-out commit and the uncommitted edits.
+- Add the index store for the server. The backends are `memory` and `sqlite`. Select one with `--store`.
+- Add the embedding store, `giraph embed`, `giraph search`, and the tool `semantic_search`. They need the build feature `embed`. The vector store is SQLite, or Postgres with the feature `vector-postgres`. The default model is `jinaai/jina-embeddings-v2-base-code`.
+- Publish packages for Linux x86_64 and macOS Apple silicon. They have the default features only.
+- Add the README, `docs/mcp-server.md`, `docs/embedding-store.md`, and `docs/release.md`.
+
+[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v1.0.0...main
+[1.0.0]: https://gitlab.example.com/root/giraph/-/tags/v1.0.0
+
+The history before 1.0.0 is in the repository root/gitgraph.

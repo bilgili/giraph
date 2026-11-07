@@ -4,6 +4,8 @@
 # fake server (fake_gitlab.py) that logs every request, so a case can assert "no write happened".
 # Usage: test-publish.sh
 # Prints one line per case and exits non-zero when a case fails.
+# The helpers mkdist, run, and rel take an optional first argument and most calls pass none.
+# shellcheck disable=SC2119,SC2120
 # The jq filters hold $variables on purpose.
 # shellcheck disable=SC2016
 set -euo pipefail

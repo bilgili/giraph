@@ -10,8 +10,8 @@ mkdir -p "$1"
 out=$(cd "$1" && pwd)
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-# shellcheck source=.github/scripts/floors.sh
-. .github/scripts/floors.sh
+# shellcheck source=ci/scripts/floors.sh
+. ci/scripts/floors.sh
 
 for tool in jq cargo-about; do
   command -v "$tool" >/dev/null || {

@@ -1,21 +1,20 @@
-# Release pipeline on the self-hosted GitLab (OpenSpec change gitlab-release-pipeline).
+# Release pipeline on the self-hosted GitLab (OpenSpec changes gitlab-release-pipeline and
+# publish-gitlab-release).
 # A tag push runs the version check, the gate, both builds with their smoke tests, and
-# publish.sh, which drafts the GitHub release. A pipeline started in the web UI is the
-# dry run: it builds and tests everything and publishes nothing (design D3).
-# The scripts in .github/scripts own the logic; this file only calls them.
-
-include:
-  # Pinned: the include runs in the publish job, next to the GitHub token (design D6).
-  - project: root/ci-includes
-    ref: 7155f28463316e24937d6d26e9829c864a9494e0
-    file: /gitlab-runner/ci/infisical-oidc.gitlab-ci.yml
+# ci/scripts/publish.sh, which creates the GitLab release. A push to the default branch
+# runs the same jobs without the publish job. A pipeline started in the web UI is the dry
+# run: it builds and tests everything and publishes nothing.
+# The scripts in ci/scripts own the logic; this file only calls them.
+# The publish job uses the job token of the pipeline. No other credential exists.
 
 workflow:
   rules:
-    # Wide on purpose: the version job applies the full semver expression (design D3).
+    # Wide on purpose: the version job applies the full semver expression.
     - if: $CI_COMMIT_TAG =~ /^v[0-9]/
     # A pipeline that a person starts in the web UI or through the API is the dry run.
     - if: $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
+    # The gate for each push to the default branch (design D11).
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 stages: [check, gate, build, publish]
 
@@ -105,7 +104,7 @@ version:
       version=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "giraph") | .version')
       [ -n "$version" ] || { echo "cannot read the version of the giraph package"; exit 1; }
       prerelease=false
-      if [ "$CI_PIPELINE_SOURCE" = push ]; then
+      if [ -n "$CI_COMMIT_TAG" ]; then
         re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
         [[ $CI_COMMIT_TAG =~ $re ]] || { echo "tag '$CI_COMMIT_TAG' is not vMAJOR.MINOR.PATCH[-suffix]"; exit 1; }
         [ "${CI_COMMIT_TAG#v}" = "$version" ] || { echo "tag '$CI_COMMIT_TAG' differs from the package version '$version'"; exit 1; }
@@ -134,8 +133,8 @@ scripts:
   variables:
     GIT_SUBMODULE_STRATEGY: none
   script:
-    - shellcheck -x .github/scripts/*.sh
-    - .github/scripts/test-publish.sh
+    - shellcheck -x ci/scripts/*.sh
+    - ci/scripts/test-publish.sh
 
 clippy:
   stage: gate
@@ -172,8 +171,8 @@ build-linux:
   script:
     - !reference [.grammars, script]
     - !reference [.cargo-about, script]
-    - archive=$(.github/scripts/package.sh dist-out)
-    - .github/scripts/smoke.sh "$archive"
+    - archive=$(ci/scripts/package.sh dist-out)
+    - ci/scripts/smoke.sh "$archive"
 
 build-macos:
   stage: build
@@ -182,18 +181,18 @@ build-macos:
   script:
     - !reference [.grammars, script]
     - !reference [.cargo-about, script]
-    - archive=$(.github/scripts/package.sh dist-out)
-    - .github/scripts/smoke.sh "$archive"
+    - archive=$(ci/scripts/package.sh dist-out)
+    - ci/scripts/smoke.sh "$archive"
 
 # --------------------------------------------------------------------- publish
 
-# Drafts the GitHub release. Only for a tag push, never for a web pipeline on a tag. One
-# publish job at a time over all tags (design D2). The token comes from Infisical for the
-# run of publish.sh only (design D6). GITHUB_SHA comes from the checkout, not from a
-# variable, for guard G2 (design D7).
+# Creates the GitLab release for the tag. Only for a tag push on a protected ref, never for
+# a web pipeline on a tag (design D8). One publish job at a time over all tags. The job
+# token is the only credential, and publish.sh reads the commit from its checkout (design
+# D2, D9). Do not define a variable for the token here.
 publish:
   stage: publish
-  extends: [.macos, .with_infisical]
+  extends: .linux
   timeout: 15m
   resource_group: release
   needs:
@@ -203,13 +202,8 @@ publish:
     - job: build-macos
       artifacts: true
   rules:
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"
   variables:
     GIT_SUBMODULE_STRATEGY: none
-    INFISICAL_PATH: /gitgraph
   script:
-    - export GITHUB_SHA="$(git rev-parse HEAD)" GITHUB_REPOSITORY=bilgili/gitgraph TAG="$CI_COMMIT_TAG"
-    - >-
-      infisical run --domain="$INFISICAL_API_URL"
-      --projectId="$INFISICAL_PROJECT_ID" --path="$INFISICAL_PATH" --env=prod
-      -- sh -c 'GH_TOKEN="$GITHUB_RELEASE_TOKEN" exec .github/scripts/publish.sh dist-out'
+    - ci/scripts/publish.sh dist-out CHANGELOG.md

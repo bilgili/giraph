@@ -7,7 +7,7 @@ fail() { echo "smoke FAILED: $*" >&2; exit 1; }
 
 [ "$#" -eq 1 ] || { echo "usage: $0 <archive>" >&2; exit 2; }
 archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
-# shellcheck source=.github/scripts/floors.sh
+# shellcheck source=ci/scripts/floors.sh
 . "$(dirname "${BASH_SOURCE[0]}")/floors.sh"
 
 stem=$(basename "$archive")

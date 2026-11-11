@@ -324,7 +324,6 @@ One graph repository serves all worktrees of a source repository. Each source wo
 | `docs/embedding-store.md` | Embeddings, models, vector stores, and the queue. |
 | `docs/release.md` | The release packages and how to publish them. |
 | `docs/port-status.md` | The languages and their state. |
-| `openspec/specs/` | The specifications of each part. |
 | `THIRD_PARTY_NOTICES` | Licenses of ported code and grammars. |
 
 giraph is licensed under the MIT license, as `Cargo.toml` declares.

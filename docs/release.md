@@ -2,7 +2,32 @@
 
 This document describes how the self-hosted GitLab builds the giraph packages and creates the GitLab release. It also describes how to cut a release. The OpenSpec changes `add-release-packaging`, `gitlab-release-pipeline`, and `publish-gitlab-release` hold the design.
 
-The GitLab pipeline in `.gitlab-ci.yml` runs the version check, the gate, both builds with their smoke tests, and `ci/scripts/publish.sh`. A push of a tag runs all of them. A push to the default branch runs the same jobs without the publish job. A pipeline that a person starts by hand is the dry run. It also runs the same jobs without the publish job.
+The GitLab pipeline in `.gitlab-ci.yml` runs the version check, the gate, both builds with their smoke tests, and `ci/scripts/publish.sh`. A push of a tag runs all of them. A push to the default branch `develop` runs the same jobs without the publish job. A pipeline that a person starts by hand is the dry run. It also runs the same jobs without the publish job.
+
+## Branches
+
+- `develop` is the development branch and the default branch on GitLab. All work, the pipeline, and the release tags are on `develop`.
+- `main` is the clean branch. It has no development files and no pipeline. Nobody commits to `main` directly.
+
+These paths exist only on `develop`:
+
+- `openspec/`
+- `.omc/`
+- `ci/`
+- `.gitlab-ci.yml`
+- `docs/superpowers/`
+
+To update `main`, merge `develop` into `main` and remove the development paths in the merge commit:
+
+```bash
+git switch main
+git merge --no-ff --no-commit develop
+git rm -r -q --ignore-unmatch openspec .omc ci .gitlab-ci.yml docs/superpowers
+git commit -m "Merge develop into main"
+git push origin main
+```
+
+A merge conflict on a development path is a modify/delete conflict. The `git rm` step resolves it. Do not commit until `git ls-files openspec .omc ci .gitlab-ci.yml docs/superpowers` prints nothing.
 
 ## Packages
 
@@ -36,7 +61,7 @@ GitLab is the Community Edition at `gitlab.example.com`. It has no pull mirror, 
    git -C third_party/grammars remote add gitlab https://gitlab.example.com/root/giraph-grammars.git
    ```
 
-6. Push `main` of both repositories to `gitlab`. Push the grammar commit before a giraph commit that uses it.
+6. Push `develop` of `root/giraph` and `main` of `root/giraph-grammars` to `gitlab`. Push the grammar commit before a giraph commit that uses it. Make `develop` the default branch of `root/giraph`, and protect it (Settings, Repository). The Mac runner runs only for protected branches and tags.
 7. Install `gitlab-runner` and `rustup` on the Mac with Homebrew.
 8. Register the Mac runner. It is a project runner of `root/giraph` with the `shell` executor, the tag `macos-arm64`, "Run untagged jobs" off, and "Protected" on. Set `concurrent = 1` in `~/.gitlab-runner/config.toml`. The Mac jobs put the rustup proxies first in `PATH` themselves, because the login shell puts the Homebrew Rust first. Run `gitlab-runner install` as your user. Then run `gitlab-runner start`. The runner then starts at login.
 
@@ -56,10 +81,10 @@ A GitLab release is not immutable. A maintainer can change the release and the f
 
 1. Set the new version in `[workspace.package]` of `Cargo.toml`. Run `cargo check` to update `Cargo.lock`.
 2. Add the section `## [X.Y.Z] - <date>` to `CHANGELOG.md`. The publish job copies this section into the release notes. The job fails when the section is missing. A tag with a suffix (`v0.2.0-rc.1`) needs its own section, for example `## [0.2.0-rc.1]`.
-3. Commit `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` to `main`.
-4. Push `main` to `gitlab`.
+3. Commit `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` to `develop`.
+4. Push `develop` to `gitlab`.
 5. Wait for the pipeline of the push. It must pass.
-6. Run the dry run if you want a second check. In GitLab, open Build, Pipelines, and choose "Run pipeline" on `main`. The dry run builds, tests, and smoke-tests both packages. It creates no release.
+6. Run the dry run if you want a second check. In GitLab, open Build, Pipelines, and choose "Run pipeline" on `develop`. The dry run builds, tests, and smoke-tests both packages. It creates no release.
 7. Create an annotated tag and push it to `gitlab`:
 
    ```bash
@@ -67,7 +92,7 @@ A GitLab release is not immutable. A maintainer can change the release and the f
    git push gitlab v0.1.0
    ```
 
-   The tag must be `v` plus the version of `Cargo.toml`. A tag with a suffix makes a pre-release.
+   Create the tag on `develop`, because `main` has no pipeline. The tag must be `v` plus the version of `Cargo.toml`. A tag with a suffix makes a pre-release.
 8. Wait for the pipeline of the tag. It runs the version check, the gate, both builds, and the publish job. The publish job creates the release.
 9. Open the release page `https://gitlab.example.com/root/giraph/-/releases`. Check these points:
    - The release has five files: two archives, two `.sha256` files, and `SHA256SUMS`.

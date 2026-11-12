@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{Env, KillOnDrop, wait_until, write};
+use common::{DEADLINE_SECS, Env, KillOnDrop, NO_DEADLINE_SECS, WAIT, wait_until, write};
 
 fn source(e: &Env) -> (PathBuf, PathBuf) {
     let src = e.bare_source();
@@ -81,15 +81,11 @@ fn stop_during_startup_stops_cleanly() {
         .stderr(Stdio::null());
     let mut w = KillOnDrop(c.spawn().unwrap());
     let pidfile = src.join(".git/giraph/watch.lock");
-    assert!(wait_until(Duration::from_secs(5), || fs::read_to_string(&pidfile)
+    assert!(wait_until(WAIT, || fs::read_to_string(&pidfile)
         .is_ok_and(|s| !s.trim().is_empty())));
     let out = e.giraph(&src, &["watch", "--stop"], &[]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(wait_until(Duration::from_secs(10), || w
-        .0
-        .try_wait()
-        .unwrap()
-        .is_some()));
+    assert!(wait_until(WAIT, || w.0.try_wait().unwrap().is_some()));
     let st = w.0.wait().unwrap();
     assert!(st.success(), "watcher ended with {st:?}, not a clean stop");
     assert!(pidfile.exists(), "the instance lock file is permanent");
@@ -111,7 +107,7 @@ fn stale_lock_file_and_socket_with_reused_pid_kill_nothing() {
     }
     // A forking test thread can hold a copy of the listener for a moment: wait until it is gone.
     assert!(
-        common::wait_until(Duration::from_secs(5), || {
+        common::wait_until(WAIT, || {
             std::os::unix::net::UnixStream::connect(dir.join("watch.sock")).is_err()
         }),
         "the socket still has a listener"
@@ -162,7 +158,7 @@ fn stop_fails_when_working_cleanup_fails() {
     let d = common::Daemon::start(&e, &src, &[]);
     write(&src, "b.py", "def g():\n    pass\n");
     assert!(
-        wait_until(Duration::from_secs(3), || graph.join("deltas/WORKING.jsonl").exists()),
+        wait_until(WAIT, || graph.join("deltas/WORKING.jsonl").exists()),
         "{}",
         d.log()
     );
@@ -266,10 +262,7 @@ fn stalled_hook(e: &Env, src: &Path, mark: u32, deadline: &str) -> KillOnDrop {
         .env("GIRAPH_DEADLINE_SECS", deadline);
     let h = KillOnDrop(c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     let pat = format!("sleep {mark}");
-    assert!(
-        wait_until(Duration::from_secs(10), || running(&pat)),
-        "git child never stalled"
-    );
+    assert!(wait_until(WAIT, || running(&pat)), "git child never stalled");
     h
 }
 
@@ -279,7 +272,7 @@ fn sigterm_to_hook_supervisor_leaves_no_worker() {
     let pat = format!("sleep {MARK}");
     let e = Env::new();
     let (src, _graph) = source(&e);
-    let mut h = stalled_hook(&e, &src, MARK, "60");
+    let mut h = stalled_hook(&e, &src, MARK, &NO_DEADLINE_SECS.to_string());
     // This supervisor's worker; other tests run workers with the same argv.
     let out = Command::new("pgrep")
         .args(["-P", &h.0.id().to_string()])
@@ -288,7 +281,7 @@ fn sigterm_to_hook_supervisor_leaves_no_worker() {
     let worker = String::from_utf8_lossy(&out.stdout).trim().to_string();
     assert!(!worker.is_empty(), "no worker");
     signal(h.0.id(), "-TERM");
-    let ended = wait_until(Duration::from_secs(6), || h.0.try_wait().unwrap().is_some());
+    let ended = wait_until(WAIT, || h.0.try_wait().unwrap().is_some());
     let worker_alive = || {
         Command::new("kill")
             .args(["-0", &worker])
@@ -297,7 +290,7 @@ fn sigterm_to_hook_supervisor_leaves_no_worker() {
             .unwrap()
             .success()
     };
-    let gone = wait_until(Duration::from_secs(6), || !running(&pat) && !worker_alive());
+    let gone = wait_until(WAIT, || !running(&pat) && !worker_alive());
     kill_all(&pat);
     assert!(ended, "supervisor still running after SIGTERM");
     assert!(gone, "worker group survived the supervisor");
@@ -309,11 +302,11 @@ fn orphaned_worker_group_exits() {
     let pat = format!("sleep {MARK}");
     let e = Env::new();
     let (src, _graph) = source(&e);
-    let mut h = stalled_hook(&e, &src, MARK, "60");
+    let mut h = stalled_hook(&e, &src, MARK, &NO_DEADLINE_SECS.to_string());
     // SIGKILL cannot be handled: the supervisor dies with no cleanup.
     signal(h.0.id(), "-KILL");
     let _ = h.0.wait();
-    let gone = wait_until(Duration::from_secs(8), || !running(&pat));
+    let gone = wait_until(WAIT, || !running(&pat));
     kill_all(&pat);
     assert!(gone, "orphaned worker group still running");
 }
@@ -334,15 +327,15 @@ fn deadline_sends_sigterm_before_sigkill() {
     e.commit_nohook(&src, "two");
     let path = fake_git(&e, "ls-tree", &script, "term");
     // The deadline must pass after `ls-tree` starts: the hook runs about
-    // twenty git calls first, which take most of a second under a parallel
-    // test load.
+    // twenty git calls first. `DEADLINE_SECS` leaves room for them under a
+    // heavy test load.
     let out = e.giraph(
         &src,
         &["hook", "post-commit"],
-        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", "3")],
+        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", &DEADLINE_SECS.to_string())],
     );
     assert!(out.status.success());
-    let gone = wait_until(Duration::from_secs(5), || !running(&pat));
+    let gone = wait_until(WAIT, || !running(&pat));
     kill_all(&pat);
     assert!(flag.exists(), "the git child got no SIGTERM before SIGKILL");
     assert!(gone);
@@ -366,15 +359,15 @@ fn grace_waits_for_the_git_children_not_only_the_worker() {
     e.commit_nohook(&src, "two");
     let path = fake_git(&e, "ls-tree", &script, "slowterm");
     // The deadline must pass after `ls-tree` starts: the hook runs about
-    // twenty git calls first, which take most of a second under a parallel
-    // test load.
+    // twenty git calls first. `DEADLINE_SECS` leaves room for them under a
+    // heavy test load.
     let out = e.giraph(
         &src,
         &["hook", "post-commit"],
-        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", "3")],
+        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", &DEADLINE_SECS.to_string())],
     );
     assert!(out.status.success());
-    let gone = wait_until(Duration::from_secs(5), || !running(&pat));
+    let gone = wait_until(WAIT, || !running(&pat));
     kill_all(&pat);
     assert!(
         flag.exists(),
@@ -394,11 +387,11 @@ fn deadline_waits_for_a_git_write_in_progress() {
     let (src, graph) = source(&e);
     write(&src, "b.py", "def g():\n    pass\n");
     let sha = e.commit_nohook(&src, "two");
-    let path = fake_git(&e, "update-ref", "sleep 4", "slow");
+    let path = fake_git(&e, "update-ref", &format!("sleep {}", DEADLINE_SECS + 1), "slow");
     let out = e.giraph(
         &src,
         &["hook", "post-commit"],
-        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", "3")],
+        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", &DEADLINE_SECS.to_string())],
     );
     assert!(out.status.success());
     assert!(
@@ -407,7 +400,7 @@ fn deadline_waits_for_a_git_write_in_progress() {
     );
     assert!(!graph.join(format!(".git/refs/tags/src/{sha}.lock")).exists());
     let log = fs::read_to_string(src.join(".git/giraph/hook.log")).unwrap();
-    assert!(log.contains("deadline of 3 s passed"), "{log}");
+    assert!(log.contains(&format!("deadline of {DEADLINE_SECS} s passed")), "{log}");
 }
 
 /// A git write that hangs while it holds its lock file is killed at the
@@ -420,6 +413,7 @@ fn git_lock_left_by_a_kill_is_reported_and_never_removed() {
     use giraph::graph::build::build;
     use giraph::graph::cache::FoldCache;
     use giraph::repo::{marker, tree::GitTree, write::note_body};
+    use giraph::supervise::WRITE_FACTOR;
     const MARK: u32 = 987_664;
     let e = Env::new();
     let (src, graph) = source(&e);
@@ -435,15 +429,21 @@ fn git_lock_left_by_a_kill_is_reported_and_never_removed() {
     let out = e.giraph(
         &src,
         &["hook", "post-commit"],
-        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", "2")],
+        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", &DEADLINE_SECS.to_string())],
     );
     assert!(out.status.success());
-    let gone = wait_until(Duration::from_secs(5), || !running(&format!("sleep {MARK}")));
+    let gone = wait_until(WAIT, || !running(&format!("sleep {MARK}")));
     kill_all(&format!("sleep {MARK}"));
     assert!(gone, "hung git write survived the write deadline");
     let hook_log = src.join(".git/giraph/hook.log");
     let log = fs::read_to_string(&hook_log).unwrap();
-    assert!(log.contains("write deadline of 6 s"), "{log}");
+    assert!(
+        log.contains(&format!(
+            "write deadline of {} s",
+            DEADLINE_SECS * u64::from(WRITE_FACTOR)
+        )),
+        "{log}"
+    );
     assert!(lock.exists(), "the kill left no lock file");
 
     // An old lock file stays too: no age rule removes it.

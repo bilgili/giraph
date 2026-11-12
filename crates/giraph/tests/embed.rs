@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{Daemon, Env, alive, state_dir, wait_until, write};
+use common::{Daemon, Env, WAIT, alive, state_dir, wait_until, write};
 
 /// A vector store whose file cannot be created: the parent of its parent
 /// directory does not exist.
@@ -142,7 +142,7 @@ fn watcher_repair_is_queued_and_a_failing_drain_backs_off() {
     let tag = e.tag(&graph, &s).expect("repair tag");
     assert_eq!(queued(&src), std::slice::from_ref(&tag));
     assert!(
-        wait_until(Duration::from_secs(20), || d.log().contains("retry in 2 s")),
+        wait_until(WAIT, || d.log().contains("retry in 2 s")),
         "no backoff:\n{}",
         d.log()
     );
@@ -173,10 +173,7 @@ fn stop_during_a_drain_is_quick() {
             .unwrap();
         String::from_utf8_lossy(&ps.stdout).trim().parse::<u32>().ok()
     };
-    assert!(
-        wait_until(Duration::from_secs(10), || child().is_some()),
-        "no drain child"
-    );
+    assert!(wait_until(WAIT, || child().is_some()), "no drain child");
     let pid = child().unwrap();
     let start = Instant::now();
     let out = d.stop();
@@ -205,17 +202,14 @@ fn daemon_kill_ends_the_drain_child() {
             .unwrap();
         String::from_utf8_lossy(&ps.stdout).trim().parse::<u32>().ok()
     };
-    assert!(
-        wait_until(Duration::from_secs(10), || child().is_some()),
-        "no drain child"
-    );
+    assert!(wait_until(WAIT, || child().is_some()), "no drain child");
     let pid = child().unwrap();
     std::process::Command::new("kill")
         .args(["-9", &d.pid.to_string()])
         .status()
         .unwrap();
     assert!(
-        wait_until(Duration::from_secs(5), || !alive(pid)),
+        wait_until(WAIT, || !alive(pid)),
         "drain child outlived a SIGKILL of the daemon"
     );
 }
@@ -237,10 +231,10 @@ fn long_drain_does_not_delay_the_working_delta() {
             .unwrap();
         !ps.stdout.is_empty()
     };
-    assert!(wait_until(Duration::from_secs(10), draining), "no drain child");
+    assert!(wait_until(WAIT, draining), "no drain child");
     write(&src, "a.py", "def f():\n    return 3\n\ndef g():\n    return 4\n");
     assert!(
-        wait_until(Duration::from_secs(5), || graph.join("deltas/WORKING.jsonl").exists()),
+        wait_until(WAIT, || graph.join("deltas/WORKING.jsonl").exists()),
         "no WORKING.jsonl while a drain runs:\n{}",
         d.log()
     );
@@ -301,6 +295,7 @@ fn watcher_covers_two_commits_within_ten_seconds() {
     let two = e.commit(&src, "three");
     let covered = |s: &str| embed(&e, &src, &["--rev", s]).1.contains("already covered");
     assert!(
+        // The bound this test is named for (task 6.2), not a wait cap: keep it.
         wait_until(Duration::from_secs(10), || queued(&src).is_empty()
             && covered(&one)
             && covered(&two)),
@@ -320,9 +315,7 @@ fn url_set_after_the_start_is_used() {
     write(&src, "a.py", "def f():\n    return 2\n");
     let s = e.commit(&src, "two");
     assert!(
-        wait_until(Duration::from_secs(10), || embed(&e, &src, &["--rev", &s])
-            .1
-            .contains("already covered")),
+        wait_until(WAIT, || embed(&e, &src, &["--rev", &s]).1.contains("already covered")),
         "not covered"
     );
 }
@@ -393,9 +386,7 @@ fn search_counts_unembedded_working_nodes() {
         "a.py",
         "def f():\n    return 1\n\ndef new_one():\n    return 2\n\ndef new_two():\n    return 3\n",
     );
-    assert!(wait_until(Duration::from_secs(5), || graph
-        .join("deltas/WORKING.jsonl")
-        .exists()));
+    assert!(wait_until(WAIT, || graph.join("deltas/WORKING.jsonl").exists()));
     let (ok, text) = search(&e, &src, &["new", "--k", "5"]);
     assert!(ok, "{text}");
     assert!(text.contains("working delta applied"), "{text}");

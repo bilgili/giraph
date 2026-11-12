@@ -21,6 +21,9 @@ pub const WAIT: Duration = Duration::from_secs(60);
 /// deadline hits the stalled step and not an earlier one. Derive every
 /// dependent number (pauses, sleeps, log text) from this constant.
 pub const DEADLINE_SECS: u64 = 10;
+/// `GIRAPH_DEADLINE_SECS` for tests where the deadline must never fire: far past `WAIT`,
+/// so a passing wait proves the code under test ended the work, not the deadline.
+pub const NO_DEADLINE_SECS: u64 = WAIT.as_secs() * 10;
 
 pub struct Env {
     tmp: TempDir,

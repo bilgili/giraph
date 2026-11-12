@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{DEADLINE_SECS, Env, KillOnDrop, WAIT, wait_until, write};
+use common::{DEADLINE_SECS, Env, KillOnDrop, NO_DEADLINE_SECS, WAIT, wait_until, write};
 
 fn source(e: &Env) -> (PathBuf, PathBuf) {
     let src = e.bare_source();
@@ -272,7 +272,7 @@ fn sigterm_to_hook_supervisor_leaves_no_worker() {
     let pat = format!("sleep {MARK}");
     let e = Env::new();
     let (src, _graph) = source(&e);
-    let mut h = stalled_hook(&e, &src, MARK, "60");
+    let mut h = stalled_hook(&e, &src, MARK, &NO_DEADLINE_SECS.to_string());
     // This supervisor's worker; other tests run workers with the same argv.
     let out = Command::new("pgrep")
         .args(["-P", &h.0.id().to_string()])
@@ -302,7 +302,7 @@ fn orphaned_worker_group_exits() {
     let pat = format!("sleep {MARK}");
     let e = Env::new();
     let (src, _graph) = source(&e);
-    let mut h = stalled_hook(&e, &src, MARK, "60");
+    let mut h = stalled_hook(&e, &src, MARK, &NO_DEADLINE_SECS.to_string());
     // SIGKILL cannot be handled: the supervisor dies with no cleanup.
     signal(h.0.id(), "-KILL");
     let _ = h.0.wait();

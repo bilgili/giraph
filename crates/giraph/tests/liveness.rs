@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Daemon, Env, KillOnDrop, wait_until, write};
+use common::{DEADLINE_SECS, Daemon, Env, KillOnDrop, WAIT, wait_until, write};
 
 /// A directory with a fake `git` that runs `sleep <marker>` when its argv
 /// holds `word` (and `flag` exists, if given), else the real git.
@@ -72,27 +72,28 @@ fn hook_with_a_stalled_git_child_exits_zero_at_the_deadline_and_frees_the_lock()
     let mut c = e.cmd(env!("CARGO_BIN_EXE_giraph"), &src);
     c.args(["hook", "post-commit"])
         .env("PATH", &path)
-        .env("GIRAPH_DEADLINE_SECS", "2");
+        .env("GIRAPH_DEADLINE_SECS", DEADLINE_SECS.to_string());
     let mut child = KillOnDrop(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
-    let done = wait_until(Duration::from_secs(15), || child.0.try_wait().unwrap().is_some());
+    let done = wait_until(WAIT, || child.0.try_wait().unwrap().is_some());
     let elapsed = start.elapsed();
     if !done {
         kill_sleepers(MARK);
     }
-    assert!(done, "hook still running after 15 s");
+    assert!(done, "hook still running after {WAIT:?}");
     let out = std::mem::replace(&mut child.0, Command::new("true").spawn().unwrap())
         .wait_with_output()
         .unwrap();
     assert!(out.status.success(), "hook must exit 0");
-    assert!(elapsed < Duration::from_secs(6), "hook took {elapsed:?}");
+    // The hook exits at the deadline; it does not wait for the stalled child.
+    assert!(
+        elapsed < Duration::from_secs(DEADLINE_SECS + 10),
+        "hook took {elapsed:?}"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     let log = fs::read_to_string(src.join(".git/giraph/hook.log")).unwrap();
     assert!(log.contains("deadline"), "{log}");
-    assert!(
-        wait_until(Duration::from_secs(2), || !sleepers(MARK)),
-        "stalled git child survived"
-    );
+    assert!(wait_until(WAIT, || !sleepers(MARK)), "stalled git child survived");
 
     // The lock is free: the next invocation with the real git repairs HEAD.
     let out = e.giraph(&src, &["hook", "post-checkout", &sha, &sha, "0"], &[]);
@@ -115,19 +116,20 @@ fn watcher_cycle_with_a_stalled_git_child_is_killed_and_frees_the_lock() {
     let flag = e.root().join("hang");
     // `--git-path BISECT_LOG` runs inside `sync::run`, under the graph lock.
     let path = fake_git(&e, "BISECT_LOG", Some(&flag), MARK);
-    let d = Daemon::start(&e, &src, &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", "2")]);
+    let d = Daemon::start(
+        &e,
+        &src,
+        &[("PATH", &path), ("GIRAPH_DEADLINE_SECS", &DEADLINE_SECS.to_string())],
+    );
 
     fs::write(&flag, "").unwrap();
     write(&src, "a.py", "def f():\n    return 2\n");
-    let killed = wait_until(Duration::from_secs(8), || d.log().contains("deadline"));
+    let killed = wait_until(WAIT, || d.log().contains("deadline"));
     if !killed {
         kill_sleepers(MARK);
     }
     assert!(killed, "cycle not killed at the deadline:\n{}", d.log());
-    assert!(
-        wait_until(Duration::from_secs(2), || !sleepers(MARK)),
-        "stalled git child survived"
-    );
+    assert!(wait_until(WAIT, || !sleepers(MARK)), "stalled git child survived");
     fs::remove_file(&flag).unwrap();
 
     // The lock is free for a hook, and the retry timer brings WORKING back.
@@ -139,7 +141,7 @@ fn watcher_cycle_with_a_stalled_git_child_is_killed_and_frees_the_lock() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        wait_until(Duration::from_secs(10), || graph.join("deltas/WORKING.jsonl").exists()),
+        wait_until(WAIT, || graph.join("deltas/WORKING.jsonl").exists()),
         "no WORKING after the retry:\n{}",
         d.log()
     );
@@ -175,13 +177,15 @@ fn write_requested_before_the_deadline_completes_across_it() {
     let (src, graph) = source(&e);
     write(&src, "b.py", "def g():\n    pass\n");
     let sha = e.commit_nohook(&src, "two");
-    // The worker must send its request before the deadline. A debug build on a busy machine
-    // needs more than 1 s to get there (the old 1 s deadline failed about 1 run in 3), so the
-    // deadline is 3 s and the pause 4.5 s.
+    // The worker must send its request before the deadline: `DEADLINE_SECS` leaves a debug
+    // build on a busy machine room to get there. The pause runs 1.5 s past the deadline.
     let out = e.giraph(
         &src,
         &["hook", "post-commit"],
-        &[("GIRAPH_DEADLINE_SECS", "3"), ("GIRAPH_PAUSE_IN_WRITE_MS", "4500")],
+        &[
+            ("GIRAPH_DEADLINE_SECS", &DEADLINE_SECS.to_string()),
+            ("GIRAPH_PAUSE_IN_WRITE_MS", &(DEADLINE_SECS * 1000 + 1500).to_string()),
+        ],
     );
     assert!(out.status.success(), "hook must exit 0");
     let log = fs::read_to_string(src.join(".git/giraph/hook.log")).unwrap();

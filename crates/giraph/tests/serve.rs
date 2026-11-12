@@ -7,9 +7,8 @@ mod common;
 use std::collections::BTreeSet;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use common::{Daemon, Env, alive, wait_until, write};
+use common::{Daemon, Env, WAIT, alive, wait_until, write};
 use giraph::serve::{self, Server};
 use serde_json::{Map, Value, json};
 
@@ -350,7 +349,7 @@ fn live_edit_then_killed_watcher() {
         "def f():\n    return 1\n\ndef added():\n    f()\n\nclass C:\n    def m(self):\n        f()\n",
     );
     assert!(
-        wait_until(Duration::from_secs(5), || graph.join("deltas/WORKING.jsonl").exists()),
+        wait_until(WAIT, || graph.join("deltas/WORKING.jsonl").exists()),
         "no WORKING.jsonl:\n{}",
         d.log()
     );
@@ -366,7 +365,7 @@ fn live_edit_then_killed_watcher() {
         let _ = std::process::Command::new("kill")
             .args(["-9", &d.pid.to_string()])
             .status();
-        assert!(wait_until(Duration::from_secs(5), || !alive(d.pid)));
+        assert!(wait_until(WAIT, || !alive(d.pid)));
         assert!(graph.join("deltas/WORKING.jsonl").exists(), "kill -9 leaves the file");
         let st = call(&s, "graph_status", json!({})).await;
         assert_eq!(st["view"]["working"], json!("no_watcher"), "{st}");
@@ -508,7 +507,7 @@ fn probing_does_not_block_a_watcher_start() {
     // for it: the property is that the watcher is live once the probes stop, not at that instant.
     use giraph::watch::probe::{Probe, probe};
     assert!(
-        wait_until(Duration::from_secs(10), || probe(&state) == Probe::Live),
+        wait_until(WAIT, || probe(&state) == Probe::Live),
         "the watcher is not live after the probes stopped: {:?}",
         probe(&state)
     );

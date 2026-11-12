@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use common::{Daemon, Env, KillOnDrop, alive, wait_until, write};
+use common::{Daemon, Env, KillOnDrop, WAIT, alive, wait_until, write};
 use giraph::graph::build::build;
 use giraph::graph::cache::FoldCache;
 use giraph::graph::codec;
@@ -89,6 +89,7 @@ fn ac9_edit_rewrites_working_within_2s_and_commit_removes_it() {
     std::os::unix::fs::symlink("a.py", src.join("link.py")).unwrap();
     let expected = working_tree_index(&e, &src);
     let mut latency = None;
+    // Spec bound (working-tree-watcher: "within 2 seconds"), not a wait cap: keep it.
     let ok = wait_until(Duration::from_secs(2), || match working(&graph) {
         Some(w) if head_plus_working(&e, &src, &graph, &w) == expected => {
             latency.get_or_insert(t0.elapsed());
@@ -122,9 +123,7 @@ fn ac9_edit_rewrites_working_within_2s_and_commit_removes_it() {
             .all(|f| f.starts_with("deltas/") && f != "deltas/WORKING.jsonl"),
         "{files}"
     );
-    assert!(wait_until(Duration::from_secs(2), || !graph
-        .join("deltas/WORKING.jsonl")
-        .exists()));
+    assert!(wait_until(WAIT, || !graph.join("deltas/WORKING.jsonl").exists()));
     std::thread::sleep(Duration::from_millis(800));
     assert!(
         !graph.join("deltas/WORKING.jsonl").exists(),
@@ -134,9 +133,11 @@ fn ac9_edit_rewrites_working_within_2s_and_commit_removes_it() {
     // The watcher keeps running against the new HEAD.
     write(&src, "c.py", "def h():\n    pass\n");
     let head2 = e.git(&src, &["rev-parse", "HEAD"]);
-    assert!(wait_until(Duration::from_secs(2), || working(&graph).is_some_and(
-        |w| w.header.base_source_sha.as_deref() == Some(head2.as_str())
-    )));
+    assert!(wait_until(WAIT, || working(&graph).is_some_and(|w| w
+        .header
+        .base_source_sha
+        .as_deref()
+        == Some(head2.as_str()))));
 }
 
 #[test]
@@ -155,16 +156,14 @@ fn ac14_detach_lock_second_start_fails_stop_removes_working() {
     assert!(alive(d.pid), "second start must not disturb the first");
 
     write(&src, "b.py", "def g():\n    pass\n");
-    assert!(wait_until(Duration::from_secs(2), || graph
-        .join("deltas/WORKING.jsonl")
-        .exists()));
+    assert!(wait_until(WAIT, || graph.join("deltas/WORKING.jsonl").exists()));
 
     let out = d.stop();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("stopped watcher (pid {})", d.pid)));
     assert!(pidfile.exists(), "the instance lock file is permanent");
     assert!(!graph.join("deltas/WORKING.jsonl").exists(), "WORKING deleted on stop");
-    assert!(wait_until(Duration::from_secs(2), || !alive(d.pid)));
+    assert!(wait_until(WAIT, || !alive(d.pid)));
     let out = d.stop();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "no watcher running");
 }
@@ -180,7 +179,7 @@ fn f2_result_computed_before_a_commit_is_discarded() {
 
     write(&src, "a.py", "def f():\n    return 9\n");
     assert!(
-        wait_until(Duration::from_secs(3), || d.log().matches(&paused).count() > before),
+        wait_until(WAIT, || d.log().matches(&paused).count() > before),
         "{}",
         d.log()
     );
@@ -188,13 +187,13 @@ fn f2_result_computed_before_a_commit_is_discarded() {
     // trace: the hook crashed, so nothing else deletes a stale WORKING).
     let h1 = e.commit_nohook(&src, "two");
     let mut saw_stale = false;
-    let discarded = wait_until(Duration::from_secs(5), || {
+    let discarded = wait_until(WAIT, || {
         saw_stale |= working(&graph).is_some_and(|w| w.header.base_source_sha.as_deref() == Some(h0.as_str()));
         d.log().contains(&format!("discarded result computed against {h0}"))
     });
     assert!(discarded, "{}", d.log());
     // The next cycle repairs HEAD (F4/F5) and finds a clean tree.
-    assert!(wait_until(Duration::from_secs(5), || {
+    assert!(wait_until(WAIT, || {
         saw_stale |= working(&graph).is_some_and(|w| w.header.base_source_sha.as_deref() == Some(h0.as_str()));
         e.tag(&graph, &h1).is_some() && d.log().ends_with("idle\n")
     }));
@@ -233,18 +232,10 @@ fn w1_failed_cycle_retries_on_a_timer_without_events() {
         .unwrap();
     lock.lock().unwrap();
     write(&src, "b.py", "def g():\n    pass\n");
-    assert!(
-        wait_until(Duration::from_secs(10), || d.log().contains("cycle failed")),
-        "{}",
-        d.log()
-    );
+    assert!(wait_until(WAIT, || d.log().contains("cycle failed")), "{}", d.log());
     lock.unlock().unwrap();
     // No further file event: only the retry timer can produce WORKING.
-    assert!(
-        wait_until(Duration::from_secs(8), || working(&graph).is_some()),
-        "no retry:\n{}",
-        d.log()
-    );
+    assert!(wait_until(WAIT, || working(&graph).is_some()), "no retry:\n{}", d.log());
 }
 
 #[test]
@@ -264,6 +255,7 @@ fn w2_constant_churn_still_gets_a_cycle_within_2s() {
             }
         })
     };
+    // Spec bound (working-tree-watcher: "within 2 seconds"), not a wait cap: keep it.
     let ok = wait_until(Duration::from_secs(2), || working(&graph).is_some());
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     churn.join().unwrap();

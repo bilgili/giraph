@@ -11,7 +11,7 @@ use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use common::{Env, write};
+use common::{Env, WAIT, write};
 use serde_json::{Value, json};
 
 struct Mcp {
@@ -64,9 +64,7 @@ impl Mcp {
     /// The response with `id`, skipping notifications.
     fn response(&self, id: i64) -> Value {
         loop {
-            let v = self
-                .next(Duration::from_secs(20))
-                .unwrap_or_else(|| panic!("no response {id}"));
+            let v = self.next(WAIT).unwrap_or_else(|| panic!("no response {id}"));
             if v["id"] == json!(id) {
                 return v;
             }
@@ -144,12 +142,12 @@ fn handshake_tools_and_line_rules() {
     );
 
     m.send_raw(b"this is not json\n");
-    let parse = m.next(Duration::from_secs(10)).unwrap();
+    let parse = m.next(WAIT).unwrap();
     assert_eq!(parse["error"]["code"], json!(-32700), "{parse}");
     let mut long = vec![b' '; (1 << 20) + 16];
     long.push(b'\n');
     m.send_raw(&long);
-    let too_long = m.next(Duration::from_secs(10)).unwrap();
+    let too_long = m.next(WAIT).unwrap();
     assert_eq!(too_long["error"]["code"], json!(-32600), "{too_long}");
 
     m.send(json!({"jsonrpc": "2.0", "id": 2, "method": "no/such/method"}));
@@ -205,7 +203,7 @@ fn ping_during_a_call_cancel_and_deadline() {
 
     m.send(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "graph_status", "arguments": {}}}));
     m.send(json!({"jsonrpc": "2.0", "id": 11, "method": "ping"}));
-    let first = m.next(Duration::from_secs(10)).unwrap();
+    let first = m.next(WAIT).unwrap();
     assert_eq!(first["id"], json!(11), "ping answers before the call ends: {first}");
     let timed_out = m.response(10);
     assert_eq!(timed_out["result"]["isError"], json!(true));
@@ -229,15 +227,16 @@ fn hook_is_not_blocked_by_a_call() {
     let e = Env::new();
     let src = source(&e);
     let graph = e.root().join("src-graph");
-    let mut m = Mcp::start(&e, &src, &[("GIRAPH_MCP_PAUSE_MS", "3000")]);
+    let mut m = Mcp::start(&e, &src, &[("GIRAPH_MCP_PAUSE_MS", "15000")]);
     m.handshake();
     m.send(json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "graph_status", "arguments": {}}}));
     std::thread::sleep(Duration::from_millis(300));
     write(&src, "b.py", "def g():\n    pass\n");
     let t0 = std::time::Instant::now();
     let sha = e.commit(&src, "during a call");
+    // A blocked hook waits at least 14.7 s, so the 10 s cap still catches it.
     assert!(
-        t0.elapsed() < Duration::from_secs(3),
+        t0.elapsed() < Duration::from_secs(10),
         "the commit waited: {:?}",
         t0.elapsed()
     );

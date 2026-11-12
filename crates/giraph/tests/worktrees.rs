@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{Daemon, Env, wait_until, write};
+use common::{Daemon, Env, WAIT, wait_until, write};
 
 fn source(e: &Env) -> (PathBuf, PathBuf) {
     let src = e.bare_source();
@@ -44,8 +44,7 @@ fn ac19_linked_worktree_has_own_graph_worktree_head_and_working() {
     write(&src, "m.py", "def main_only():\n    pass\n");
     write(&wt2, "w.py", "def wt_only():\n    pass\n");
     assert!(
-        wait_until(Duration::from_secs(3), || base_of(&graph).is_some()
-            && base_of(&gwt2).is_some()),
+        wait_until(WAIT, || base_of(&graph).is_some() && base_of(&gwt2).is_some()),
         "{}\n{}",
         d1.log(),
         d2.log()
@@ -65,7 +64,7 @@ fn ac19_linked_worktree_has_own_graph_worktree_head_and_working() {
     let t2 = e.tag(&graph, &c2).expect("W2 commit tagged");
     assert_eq!(e.git(&gwt2, &["rev-parse", "HEAD"]), t2);
     assert!(
-        wait_until(Duration::from_secs(3), || !gwt2.join("deltas/WORKING.jsonl").exists()),
+        wait_until(WAIT, || !gwt2.join("deltas/WORKING.jsonl").exists()),
         "{}",
         d2.log()
     );
@@ -84,8 +83,7 @@ fn ac19_linked_worktree_has_own_graph_worktree_head_and_working() {
     // And vice versa.
     write(&wt2, "w.py", "def wt_again():\n    pass\n");
     assert!(
-        wait_until(Duration::from_secs(3), || base_of(&gwt2).as_deref()
-            == Some(c2.as_str())),
+        wait_until(WAIT, || base_of(&gwt2).as_deref() == Some(c2.as_str())),
         "{}",
         d2.log()
     );
@@ -93,7 +91,7 @@ fn ac19_linked_worktree_has_own_graph_worktree_head_and_working() {
     let c1 = e.commit(&src, "main commit");
     assert_eq!(e.git(&graph, &["rev-parse", "HEAD"]), e.tag(&graph, &c1).unwrap());
     assert!(
-        wait_until(Duration::from_secs(3), || !graph.join("deltas/WORKING.jsonl").exists()),
+        wait_until(WAIT, || !graph.join("deltas/WORKING.jsonl").exists()),
         "{}",
         d1.log()
     );

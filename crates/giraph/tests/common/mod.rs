@@ -11,6 +11,17 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
+/// Cap for every positive `wait_until` ("X happens eventually"). A passing wait
+/// returns early, so a large cap costs nothing; a loaded CI Mac needs the room
+/// because each hook or watcher cycle spawns about twenty git processes.
+pub const WAIT: Duration = Duration::from_secs(60);
+
+/// `GIRAPH_DEADLINE_SECS` for tests that let the deadline fire. It must stay
+/// well above the time the real work needs on a loaded machine, so the
+/// deadline hits the stalled step and not an earlier one. Derive every
+/// dependent number (pauses, sleeps, log text) from this constant.
+pub const DEADLINE_SECS: u64 = 10;
+
 pub struct Env {
     tmp: TempDir,
 }
@@ -166,7 +177,7 @@ impl<'a> Daemon<'a> {
             pid,
         };
         assert!(
-            wait_until(Duration::from_secs(10), || d.log().contains("idle")),
+            wait_until(WAIT, || d.log().contains("idle")),
             "watcher never idle:\n{}",
             d.log()
         );
@@ -192,7 +203,7 @@ impl Drop for Daemon<'_> {
         if alive(self.pid) {
             let _ = self.stop();
         }
-        if !wait_until(Duration::from_secs(5), || !alive(self.pid)) {
+        if !wait_until(WAIT, || !alive(self.pid)) {
             let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status();
         }
     }

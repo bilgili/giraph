@@ -1,6 +1,10 @@
 /target
 /.giraph/
-/.omc/state/
+**/.omc/state/
+/.omc/sessions/
+/.omc/project-memory.json
+/.serena/
+.DS_Store
 /openspec/changes/*/states/
 /dist-out/
 __pycache__/

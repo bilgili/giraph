@@ -89,8 +89,10 @@ esac
 # 3a. Windows: run the binary under Wine. Wine has no Git for Windows, so no git step runs (D13).
 if [ "$triple" = x86_64-pc-windows-msvc ]; then
   command -v wine >/dev/null || fail "wine is missing"
-  export WINEDEBUG=-all WINEPREFIX="$tmp/wineprefix"
-  flag=$(wine "$bin" --version | tr -d '\r') || fail "'giraph.exe --version' exited with an error"
+  export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" WINEPREFIX="$tmp/wineprefix"
+  # Wine prints its own first-start notices on stderr; only stdout is the version line.
+  out=$(wine "$bin" --version 2>"$tmp/wine.err") || fail "'giraph.exe --version' exited with an error under Wine: $(cat "$tmp/wine.err")"
+  flag=$(tr -d '\r' <<<"$out")
   [ "$flag" = "giraph $version" ] || fail "'giraph.exe --version' prints '$flag', expected 'giraph $version'"
   echo "smoke ok (Wine, no git): $archive"
   exit 0

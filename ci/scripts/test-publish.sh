@@ -21,7 +21,7 @@ TOKEN=job-token-s3cret-4711
 PROJECT=7
 VERSION=1.0.0
 TAG=v1.0.0
-FIVE='[]'
+FILES='[]'
 
 # A git repository, so `git rev-parse HEAD` works. SHA is the run commit, OTHER another commit.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -139,7 +139,7 @@ release_ok() {
   local req
   req=$(jq -c 'select(.m == "POST")' "$log")
   [ "$(printf '%s\n' "$req" | grep -c .)" = 1 ] || die "not exactly one create request"
-  jq -e --arg n "$1" --arg t "$TAG" --rawfile notes "$2" --argjson want "$FIVE" \
+  jq -e --arg n "$1" --arg t "$TAG" --rawfile notes "$2" --argjson want "$FILES" \
     --arg base "http://127.0.0.1:$port/api/v4/projects/$PROJECT/packages/generic/giraph/$VERSION/" '
     .b | (has("ref") | not) and .name == $n and .tag_name == $t and .description == ($notes | rtrimstr("\n"))
     and (.assets.links | length == 7 and all(.link_type == "package" and .url == $base + .name)
@@ -281,7 +281,7 @@ c_token_only_in_header() { # over the logs and curl calls of every case above
     || die "a request did not carry the token in the JOB-TOKEN header"
 }
 
-FIVE=$(jq -nc --arg a "giraph-$VERSION-aarch64-apple-darwin.tar.gz" --arg b "giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz" --arg w "giraph-$VERSION-x86_64-pc-windows-msvc.tar.gz" \
+FILES=$(jq -nc --arg a "giraph-$VERSION-aarch64-apple-darwin.tar.gz" --arg b "giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz" --arg w "giraph-$VERSION-x86_64-pc-windows-msvc.tar.gz" \
   '[$a, $a + ".sha256", $b, $b + ".sha256", $w, $w + ".sha256", "SHA256SUMS"] | sort')
 mkdir "$work/logs"
 total=0
@@ -298,8 +298,8 @@ t() { # t <case-name> <function>
     printf '%s\n' "$out"
   fi
 }
-prerelease_five() {
-  FIVE=$(jq -nc --arg a "giraph-1.0.0-rc.1-aarch64-apple-darwin.tar.gz" --arg b "giraph-1.0.0-rc.1-x86_64-unknown-linux-gnu.tar.gz" --arg w "giraph-1.0.0-rc.1-x86_64-pc-windows-msvc.tar.gz" \
+prerelease_files() {
+  FILES=$(jq -nc --arg a "giraph-1.0.0-rc.1-aarch64-apple-darwin.tar.gz" --arg b "giraph-1.0.0-rc.1-x86_64-unknown-linux-gnu.tar.gz" --arg w "giraph-1.0.0-rc.1-x86_64-pc-windows-msvc.tar.gz" \
     '[$a, $a + ".sha256", $b, $b + ".sha256", $w, $w + ".sha256", "SHA256SUMS"] | sort')
   c_prerelease_name
 }
@@ -330,7 +330,7 @@ t unexpected-file c_unexpected_file
 t checksum-mismatch c_checksum_mismatch
 t checksum-names-other-archive c_checksum_names_other_archive
 t missing-changelog-section c_missing_changelog_section
-t prerelease-name prerelease_five
+t prerelease-name prerelease_files
 t prerelease-flag-mismatch c_prerelease_flag_mismatch
 t token-only-in-header-never-in-argv c_token_only_in_header
 

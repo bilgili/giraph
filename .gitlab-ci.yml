@@ -82,6 +82,8 @@ variables:
     XWIN_CRT_VERSION: 14.44.17.14
     XWIN_SDK_VERSION: 10.0.26100
     WINEDEBUG: -all
+    # No Mono or Gecko download on the first Wine start in a headless job.
+    WINEDLLOVERRIDES: mscoree,mshtml=
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends git curl jq file ca-certificates >/dev/null
@@ -110,7 +112,9 @@ variables:
 .cargo-about:
   script:
     # The `cli` feature builds the binary. Plain `cargo install` builds none.
-    - cargo about --version 2>/dev/null | grep -qx 'cargo-about 0.9.3' || cargo install --locked cargo-about --version 0.9.3 --features cli
+    # cargo-about runs on the host: the Windows jobs set CARGO_BUILD_TARGET and a crt-static
+    # RUSTFLAGS, which `cargo install` would apply to the tool too.
+    - env -u CARGO_BUILD_TARGET -u RUSTFLAGS cargo about --version 2>/dev/null | grep -qx 'cargo-about 0.9.3' || env -u CARGO_BUILD_TARGET -u RUSTFLAGS cargo install --locked cargo-about --version 0.9.3 --features cli
 
 .package:
   artifacts:

@@ -57,7 +57,7 @@
 
 - [x] 7.1 `README.md`, `docs/release.md`, `docs/cli.md`: Windows install and limits.
 - [x] 7.2 `CHANGELOG.md`: the Windows target, `watch.pid`, and the fail-closed link.
-- [ ] 7.3 Full Unix test suite passes on macOS. A dry-run pipeline passes on GitLab.
+- [x] 7.3 Full Unix test suite passes on macOS. A dry-run pipeline passes on GitLab.
 - [ ] 7.4 The owner checks on a Windows machine, before the first release with this target:
   - Ctrl+C, Ctrl+Break, and a close in conhost, Windows Terminal, and Git Bash (mintty) during a hook in a write section.
   - Elevated and non-elevated runs on one worktree.
@@ -73,4 +73,4 @@
   - The cycle workers of a released daemon run in their own nested jobs.
   - A hook with `git gc --auto` due returns at once, and the gc runs on outside the job of the hook (D15).
   - A second watcher starts within 2 s after `watch --stop` (D5, bind retry).
-- [ ] 7.5 `openspec validate add-windows-target`.
+- [x] 7.5 `openspec validate add-windows-target`.

@@ -8,14 +8,16 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. It needs Windows 10 and Git for Windows 2.31. The feature `embed` is not available on Windows. CI builds the package with `cargo-xwin` and runs the unit tests under Wine.
-- Add `watch.pid` in the state directory. The watcher writes its pid there after it takes `watch.lock`.
+- Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
+- Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
+- Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.
+- The release now has seven files: three archives, three checksum files, and `SHA256SUMS`.
 
 ### Changed
 
-- **Breaking:** The watcher no longer writes its pid to `watch.lock`. It writes the pid to `watch.pid`. A `giraph watch --stop` of this version prints `pid unknown` for a watcher of an older version. The stop itself still works.
+- **Breaking:** The watcher no longer writes its pid to `watch.lock`. It writes the pid to `watch.pid`. For a watcher of an older version, `giraph watch --stop` of this version prints `pid unknown`. The stop itself still works.
 - The stop channel is a local named pipe on Windows. On Unix it stays the socket `watch.sock`.
-- The supervisor link fails closed on all platforms. A hook worker or watcher child that cannot open its link to the supervisor now refuses every write section and starts no git write.
+- The supervisor link now fails closed on all platforms. A hook worker or watcher child that cannot open its link to the supervisor refuses every write section. It starts no git write.
 
 ## [1.0.0] - 2026-11-08
 

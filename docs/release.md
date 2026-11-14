@@ -35,13 +35,13 @@ A merge conflict on a development path is a modify/delete conflict. The `git rm`
 |---|---|---|
 | `giraph-<version>-x86_64-unknown-linux-gnu.tar.gz` | Ubuntu 24.04 | glibc 2.39 (Ubuntu 24.04 or newer, Debian 13 or newer) |
 | `giraph-<version>-aarch64-apple-darwin.tar.gz` | macOS 26 | macOS 14.0 on Apple silicon |
-| `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` | Linux, with cargo-xwin | Windows 10 on x86_64, with Git for Windows 2.31 |
+| `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` | Linux, with cargo-xwin | Windows 10 version 1803 or newer on x86_64, with Git for Windows 2.31 |
 
-The Windows package holds `giraph.exe`. The Linux runner builds it in the image `messense/cargo-xwin`, which `.gitlab-ci.yml` pins by digest. The variables `XWIN_CRT_VERSION` and `XWIN_SDK_VERSION` pin the Microsoft C runtime and the Windows SDK that cargo-xwin downloads. The build links the C runtime statically, so the binary needs no Visual C++ redistributable. `smoke.sh` fails when `giraph.exe` imports `vcruntime140.dll`, `msvcp140.dll`, or `api-ms-win-crt-*`. The feature `embed` is not available on Windows.
+The Windows package holds `giraph.exe`. The Linux runner builds it in the image `messense/cargo-xwin`. `.gitlab-ci.yml` pins the image by digest. The variables `XWIN_CRT_VERSION` and `XWIN_SDK_VERSION` pin two downloads of cargo-xwin. These are the Microsoft Visual C++ (MSVC) C runtime and the Windows software development kit (SDK). The build links the C runtime statically, so the binary needs no Visual C++ redistributable. `smoke.sh` fails when `giraph.exe` imports `vcruntime140.dll`, `msvcp140.dll`, or `api-ms-win-crt-*`. The feature `embed` is not available on Windows.
 
 Size: the binary has 173 MB on Linux and macOS, and each archive has 19 MB. The parse tables of the grammars take most of the space. Measured on the Linux binary: the highest glibc symbol is `GLIBC_2.39`, which equals the floor.
 
-The package needs `git` 2.31 or newer on `PATH`. The package holds the binary `giraph`, the file `THIRD_PARTY_NOTICES`, and the file `THIRD_PARTY_LICENSES.md`. The second file lists the license of every Rust crate in the binary.
+The package needs `git` 2.31 or newer on `PATH`. The package holds the executable, the file `THIRD_PARTY_NOTICES`, and the file `THIRD_PARTY_LICENSES.md`. The executable is `giraph` for Linux and macOS, and `giraph.exe` for Windows. The file `THIRD_PARTY_LICENSES.md` lists the license of every Rust crate in the executable.
 
 The package has the default features only. The features `embed`, `vector-postgres`, and `all-languages` need a build from source.
 
@@ -49,25 +49,27 @@ The file `ci/scripts/floors.sh` holds the minimum versions and the list of forbi
 
 ## Windows jobs and their limits
 
-Three jobs run in the Windows image: `clippy-windows` and `test-windows` in the gate, and `build-windows` in the build stage. `clippy-windows` catches a Unix-only call in a new commit. `test-windows` runs the unit tests of the `giraph` library under Wine. `build-windows` runs `package.sh` and `smoke.sh`. The job `publish` needs `build-windows`, and it fails when the Windows archive is missing.
+Three jobs run in the Windows image: `clippy-windows` and `test-windows` in the gate, and `build-windows` in the build stage. The job `clippy-windows` catches a Unix-only call in a new commit. The job `test-windows` runs the unit tests of the `giraph` library under Wine. The job `build-windows` runs `package.sh` and `smoke.sh`. The job `publish` needs `build-windows`. The job `publish` fails when the Windows archive is missing.
 
-Wine is not Windows. These limits apply:
+Wine is a compatibility layer for Windows programs, and it is not Windows. These limits apply:
 
-- Wine has no Git for Windows. CI runs no integration test on Windows. The smoke test runs `giraph.exe --version` under Wine, and `giraph.exe index` on a directory that is not a repository.
-- Wine cannot test DACL enforcement, console events, elevation, ReFS file ids, cloud placeholders, or the rename and delete of an open file.
+- Wine has no Git for Windows. The continuous integration (CI) pipeline runs no integration test on Windows.
+- The smoke test checks the header of `giraph.exe` for the PE32+ x86-64 format. PE means Portable Executable. The test also checks the import table, and it runs `giraph.exe --version` under Wine. It runs no `giraph index`.
+- Wine cannot test the enforcement of a discretionary access control list (DACL). It also cannot test console events, elevation, file ids on ReFS (Resilient File System), cloud placeholders, or the rename and delete of an open file.
 - A test that fails only because of a Wine defect has `#[cfg_attr(wine, ignore)]` and a reason. The job `test-windows` sets `--cfg wine`.
 
-A native Windows runner is the follow-up that closes this gap. Until then, do the manual check below before the first release with the Windows target.
+A native Windows runner can close this gap in a later change. Until then, do the manual check below before the first release with the Windows target.
 
 ### Manual check on Windows
 
-1. Press Ctrl+C, press Ctrl+Break, and close the window in conhost, Windows Terminal, and Git Bash (mintty), during a hook in a write section.
-2. Run giraph elevated and not elevated on one worktree.
-3. Use a worktree on a Dev Drive (ReFS) and a worktree in a OneDrive folder.
+1. Start a hook that is in a write section. Press Ctrl+C. Repeat with Ctrl+Break. Repeat with a close of the window. Do this in conhost, in Windows Terminal, and in Git Bash (mintty).
+2. Run giraph elevated on one worktree. Run giraph not elevated on the same worktree.
+3. Use a worktree on a Dev Drive (ReFS). Use a second worktree in a OneDrive folder.
 4. Check that the stderr lines of the worker reach the terminal.
-5. Run `git worktree remove` while a watcher runs.
-6. Replace `WORKING.jsonl` while the MCP server reads it. Rebuild a corrupt SQLite slot.
-7. Check that no console window shows for each watcher cycle.
+5. Start a watcher. Run `git worktree remove` while the watcher runs.
+6. Start the Model Context Protocol (MCP) server. Replace `WORKING.jsonl` while the server reads it.
+7. Corrupt one slot of the index store. A slot is one SQLite database file. Check that giraph rebuilds the slot.
+8. Check that no console window shows for each watcher cycle.
 
 ## One-time setup on GitLab
 

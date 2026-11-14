@@ -78,16 +78,16 @@ giraph runs on Linux (x86_64), on macOS (Apple silicon), and on Windows 10 or ne
 3. Extract it: `tar -xzf giraph-<version>-<target>.tar.gz`.
 4. Put the `giraph` file in a directory on your `PATH`.
 
-The Linux package needs glibc (the GNU C library) 2.39 or newer (Ubuntu 24.04 or newer, Debian 13 or newer). The macOS package needs macOS 14 or newer. On macOS, a browser download has a quarantine flag. Remove it with `xattr -d com.apple.quarantine giraph`. `docs/release.md` has the details.
+The Linux package needs glibc (the GNU C library) 2.39 or newer (Ubuntu 24.04 or newer, Debian 13 or newer). The macOS package needs macOS 14 or newer. On macOS, a browser download has a quarantine flag. Remove the flag with `xattr -d com.apple.quarantine giraph`. `docs/release.md` has the details.
 
-**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. It needs Windows 10 (version 1803 or newer), which has `tar.exe`. It needs no Visual C++ redistributable. Run these steps in PowerShell:
+**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. The package needs Windows 10 version 1803 or newer, because `tar.exe` comes with version 1803. It needs no Visual C++ redistributable. Run these steps in PowerShell:
 
 1. Download the archive and `SHA256SUMS` from the release page.
-2. Compute the checksum: `Get-FileHash -Algorithm SHA256 giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. In `cmd.exe`, run `certutil -hashfile <archive> SHA256`. Compare the result with the line for the archive in `SHA256SUMS`.
+2. Compute the checksum: `Get-FileHash -Algorithm SHA256 giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. In `cmd.exe`, run `certutil -hashfile <archive> SHA256` instead. Compare the result with the line for the archive in `SHA256SUMS`.
 3. Extract the archive: `tar -xzf giraph-<version>-x86_64-pc-windows-msvc.tar.gz`.
 4. Put `giraph.exe` in a directory on your `PATH`.
 
-The package is not signed, so Windows SmartScreen can warn about a browser download. The package has the default features only, and the feature `embed` is not available on Windows.
+The package is not signed, so Windows SmartScreen can warn about a browser download. The package has the default features only. The feature `embed` is not available on Windows.
 
 ### From source
 

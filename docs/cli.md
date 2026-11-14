@@ -304,9 +304,9 @@ giraph watch [-d | --stop]
 6. With the feature `embed`, a second thread checks the embed queue every 5 seconds. When the queue has data, it runs `giraph embed --queue` as a child process with the deadline `GIRAPH_EMBED_DEADLINE_SECS` (1800 seconds by default). After a failure it waits 1 second, doubling up to 300 seconds.
 7. A commit removes the working delta.
 
-**Foreground.** The watcher logs output lines of the form `<unix seconds>.<milliseconds> giraph watch: <message>` to standard error, for example `1794047889.929 giraph watch: idle`. It stops on SIGINT, SIGTERM, or SIGHUP. On Windows, it stops on Ctrl+C, Ctrl+Break, or a console close. It deletes `WORKING.jsonl` and exits with status 0.
+**Foreground.** The watcher logs output lines of the form `<unix seconds>.<milliseconds> giraph watch: <message>` to standard error, for example `1794047889.929 giraph watch: idle`. The watcher stops on the signals SIGINT, SIGTERM, or SIGHUP. On Windows, the watcher stops on Ctrl+C, Ctrl+Break, or a console close. It deletes `WORKING.jsonl` and exits with status 0.
 
-**Detached (`-d`).** giraph starts a child process in a new session. On Windows, the child process has a hidden console and a new process group. It waits up to 5 seconds for the child process to create its stop channel. The child process writes its log to `watch.log` in the state directory. The log lines have the same form as the foreground lines, with milliseconds in the stamp. On success giraph prints:
+**Detached (`-d`).** giraph starts a child process in a new session. On Windows, giraph gives the child process a hidden console and a new process group. giraph waits up to 5 seconds for the child process to create its stop channel. The child process writes its log to `watch.log` in the state directory. The log lines have the same form as the foreground lines, with milliseconds in the stamp. On success giraph prints:
 
 ```
 watcher started (pid <pid>)
@@ -323,7 +323,7 @@ watcher started (pid <pid>)
 - The watcher does not stop in time.
 - giraph cannot delete the working delta.
 
-**Side effects.** Creates the state directory with mode 0700. On Windows, it creates the directory with an access list for the current user, `SYSTEM`, and `Administrators` only. Creates `watch.lock`, `watch.pid`, `watch.log`, and on Unix `watch.sock` in it. Writes and deletes `deltas/WORKING.jsonl`. A cycle can create tags, git notes, and graph commits when `HEAD` has no tag. Nothing starts the watcher for you, and no hook starts it.
+**Side effects.** giraph creates the state directory with mode 0700. On Windows, giraph creates the directory with an access list for the current user, `SYSTEM`, and `Administrators` only. giraph creates `watch.lock`, `watch.pid`, and `watch.log` in the state directory. On Unix, giraph also creates `watch.sock` there. The watcher writes and deletes `deltas/WORKING.jsonl`. When `HEAD` has no tag, a cycle can create tags, git notes, and graph commits. Nothing starts the watcher for you, and no hook starts it.
 
 **Example.**
 

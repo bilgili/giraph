@@ -66,7 +66,7 @@ The macOS package SHALL set the deployment target `MACOSX_DEPLOYMENT_TARGET` to 
 - **THEN** the smoke test fails
 
 ### Requirement: Self-hosted release pipeline
-The file `.gitlab-ci.yml` SHALL define the release pipeline on the self-hosted GitLab. It SHALL run the version check, a gate, one build for each target with its smoke test, and the publish job, in this order. The pipeline SHALL run for a tag push, for a push to the default branch, and for a pipeline that a person starts by hand. The publish job SHALL NOT run for a push to the default branch or for a pipeline that a person starts. The gate SHALL check formatting with `cargo fmt --check`, run `cargo clippy` over all targets with warnings denied for the host target and for `x86_64-pc-windows-msvc`, run `cargo test --workspace --no-fail-fast` on Linux and on macOS, run the unit tests of the `giraph` library for `x86_64-pc-windows-msvc` under Wine, and lint and test the release scripts. No build SHALL start before the gate succeeds. The jobs SHALL call `ci/scripts/package.sh`, `ci/scripts/smoke.sh`, and `ci/scripts/publish.sh` and SHALL NOT copy their logic. The Linux jobs SHALL run in an `ubuntu:24.04` image that the file pins by digest. The Windows jobs SHALL run in a `messense/cargo-xwin` image that the file pins by digest. The macOS jobs SHALL run only on a runner that takes jobs with its tag on protected refs of this project. Each build SHALL start from a fresh clone and an empty target directory. Every job that compiles the workspace SHALL check out `third_party/grammars`, and SHALL fail with a message that names the submodule and the job token allowlist when `third_party/grammars/MANIFEST.md` is absent. Every job SHALL set a timeout, and no job SHALL retry a failed script automatically.
+The file `.gitlab-ci.yml` SHALL define the release pipeline on the self-hosted GitLab. It SHALL run the version check, a gate, one build for each target with its smoke test, and the publish job, in this order. The pipeline SHALL run for a tag push, for a push to the default branch, and for a pipeline that a person starts by hand. The publish job SHALL NOT run for a push to the default branch or for a pipeline that a person starts. The gate is the gate of the requirement "Continuous integration gate". No build SHALL start before the gate succeeds. The jobs SHALL call `ci/scripts/package.sh`, `ci/scripts/smoke.sh`, and `ci/scripts/publish.sh` and SHALL NOT copy their logic. The Linux jobs SHALL run in an `ubuntu:24.04` image that the file pins by digest. The Windows jobs SHALL run in a `messense/cargo-xwin` image that the file pins by digest. The macOS jobs SHALL run only on a runner that takes jobs with its tag on protected refs of this project. Each build SHALL start from a fresh clone and an empty target directory. Every job that compiles the workspace SHALL check out `third_party/grammars`, and SHALL fail with a message that names the submodule and the job token allowlist when `third_party/grammars/MANIFEST.md` is absent. Every job SHALL set a timeout, and no job SHALL retry a failed script automatically.
 
 The pipeline SHALL use no external secret store and no GitHub token. The file SHALL NOT include any file from another project. The job token is the only credential of the publish job. The job token of every job in a pipeline acts as the person who pushed the tag, and it can call the releases API and the package API of this project. The project accepts this risk, because a person who can push a protected tag already owns the build scripts and the tests. The project setting "Minimum role to use pipeline variables" SHALL be "No one allowed", so that a pipeline variable cannot replace `CI_API_V4_URL` and send the job token to another host. The publish job SHALL derive the run commit from its checkout.
 
@@ -77,10 +77,6 @@ The pipeline SHALL use no external secret store and no GitHub token. The file SH
 #### Scenario: Linux floor
 - **WHEN** the Linux build finishes
 - **THEN** the smoke test passes the glibc floor of `floors.sh`
-
-#### Scenario: Unix-only call
-- **WHEN** a commit adds a call to `libc` outside the module `platform`
-- **THEN** the Windows clippy job fails and no build starts
 
 #### Scenario: Unprotected ref
 - **WHEN** a person starts a pipeline by hand on an unprotected branch
@@ -98,3 +94,162 @@ The pipeline SHALL use no external secret store and no GitHub token. The file SH
 #### Scenario: No external credential
 - **WHEN** a person reads `.gitlab-ci.yml`
 - **THEN** the file holds no `include`, no GitHub token, and no variable for a token of the publish job
+
+### Requirement: Package smoke test
+Before a package can enter a release, a job SHALL extract the archive into a new directory and SHALL test the extracted executable. For the Linux and macOS packages, the test SHALL run the executable on a throw-away git repository. The git configuration of that run SHALL NOT read the user or system configuration. The repository SHALL hold one Python, one C++, and one Ruby file, each with one free function. `giraph index` SHALL print exactly one node of the label `Function` for each file, and a header line that names the engine `giraph <version>` with the version of the package. The extracted executable SHALL print `giraph <version>` for `--version`, with the version in the name of the archive. The test SHALL also check that the license files are not empty, that the Linux binary needs only the system libraries `libc`, `libm`, `libgcc_s`, `libstdc++`, `libdl`, `libpthread`, `librt`, and the dynamic loader, and that the macOS binary needs only libraries under `/usr/lib/` and `/System/`. For the Windows package, the test SHALL check that `giraph.exe` is a PE32+ x86-64 file, and SHALL read its import table and fail when the table names a DLL of `WINDOWS_FORBIDDEN_IMPORTS` in `floors.sh`. It SHALL run `giraph.exe --version` under Wine. It SHALL NOT run `giraph index`, because Wine has no Git for Windows. The job SHALL upload the archive only after this test passes.
+
+#### Scenario: Plugin missing from the binary
+- **WHEN** a build leaves the C++ plugin out of the registry and `giraph index` prints no `Function` node for the C++ file
+- **THEN** the smoke test fails and the publish job does not run
+
+#### Scenario: Wrong version in the archive name
+- **WHEN** the engine in the header differs from the version in the archive name
+- **THEN** the smoke test fails
+
+#### Scenario: Wrong version from the flag
+- **WHEN** `giraph --version` of the extracted binary prints another version than the one in the archive name
+- **THEN** the smoke test fails
+
+#### Scenario: Windows package checked under Wine
+- **WHEN** the smoke test runs on the Windows archive
+- **THEN** it checks the PE32+ x86-64 header and the import table of `giraph.exe`
+- **AND** it runs `giraph.exe --version` under Wine and compares the output with the version in the archive name
+- **AND** it runs no `giraph index`
+
+#### Scenario: Forbidden import
+- **WHEN** the import table of `giraph.exe` names `vcruntime140.dll`
+- **THEN** the smoke test fails and the publish job does not run
+
+### Requirement: Release publication
+The publish job SHALL run only when the pipeline source is `push`, the variable `CI_COMMIT_TAG` is set, and the variable `CI_COMMIT_REF_PROTECTED` is `true`, and only after the version check and all three builds succeeded. It SHALL run on the Linux image of the other Linux jobs, in the resource group `release`, so that the publish jobs of all tags run one at a time and none cancels another. The job SHALL only call `ci/scripts/publish.sh`, and that script SHALL be the only code that writes to GitLab. The script SHALL take the distribution directory and the path of `CHANGELOG.md` as arguments. It SHALL read `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_JOB_TOKEN`, `CI_COMMIT_TAG`, `VERSION`, and `PRERELEASE`. It SHALL take the run commit from `git rev-parse HEAD` and SHALL NOT take it from `CI_COMMIT_SHA`. It SHALL read no secret other than the job token, SHALL have no variable that replaces the token header, and SHALL pass the token to `curl` on standard input and never in the arguments.
+
+The script SHALL run these steps in this order and SHALL stop at the first failure.
+1. Check the inputs without a network call. The tag name SHALL equal `v` plus `VERSION`. The directory SHALL hold exactly the three archives and their checksum files. Every checksum SHALL verify and SHALL name its own archive. `CHANGELOG.md` SHALL hold a section whose heading starts with `## [VERSION]` and that holds at least one line before the next line that starts with `## `. A tag with a suffix SHALL need its own section. The script SHALL build `SHA256SUMS` in a temporary directory and SHALL NOT change the input directory.
+2. Read the tag. The commit of the tag SHALL equal the run commit.
+3. Read the release of the tag. The status 404 SHALL mean that no release exists. The status 200 SHALL mean that a release exists: when the commit of the release equals the run commit and the first line of its notes names the run commit, the script SHALL end with success and SHALL write nothing; otherwise it SHALL fail and SHALL write nothing. Any other status SHALL fail without a write.
+4. Upload the seven files to the generic package registry of the project.
+5. Read the tag again. The commit of the tag SHALL equal the run commit.
+6. Create the release, with the notes `built from <commit>`, an empty line, and the section of `CHANGELOG.md`. The request SHALL NOT hold a `ref`. It SHALL hold seven links of the type `package`, one for each file. The script SHALL build the request body with `jq --arg`. A tag with a suffix SHALL get the release name `<tag> (pre-release)`.
+7. Compare the commit in the answer with the run commit. When they differ, the script SHALL fail and SHALL tell the person to delete the release, to delete the tag, and to push the tag again. On the status 409 the script SHALL run the read of step 3 once more and SHALL apply the same rule.
+
+The script SHALL NOT update a release and SHALL NOT delete a release. The release is the last write, so a failed upload leaves files and no release, and a re-run uploads the files again. A manual run of the pipeline, also on a tag, SHALL build and test every package and SHALL NOT create or change a release. The documentation SHALL tell the person that a release of GitLab is not immutable.
+
+#### Scenario: First publication
+- **WHEN** a protected tag pipeline reaches the publish job and no release exists for the tag
+- **THEN** the script uploads seven files and creates one release
+- **AND** the request holds seven links of the type `package` and no `ref`
+- **AND** the notes hold the text of the changelog section for the version, also when it holds quotes
+
+#### Scenario: One build fails
+- **WHEN** the build for `aarch64-apple-darwin` or for `x86_64-pc-windows-msvc` fails
+- **THEN** the publish job does not run
+
+#### Scenario: Dry run
+- **WHEN** a person starts the release pipeline by hand
+- **THEN** the packages upload as job artifacts and no release exists afterwards
+
+#### Scenario: Dry run on a tag ref
+- **WHEN** a person starts the release pipeline by hand and selects a tag as the ref
+- **THEN** the publish job does not run
+
+#### Scenario: Unprotected tag
+- **WHEN** a person pushes a tag that no protected-tag rule covers
+- **THEN** the publish job does not run
+
+#### Scenario: Re-run on the same commit
+- **WHEN** a release for the tag exists, its commit equals the run commit, and the first line of its notes names the run commit
+- **THEN** the script ends with success and makes no write request
+
+#### Scenario: Same commit and other first line
+- **WHEN** a release for the tag exists, its commit equals the run commit, and the first line of its notes names another commit
+- **THEN** the script fails and makes no write request
+
+#### Scenario: Release with another commit
+- **WHEN** a release for the tag exists and its commit differs from the run commit
+- **THEN** the script fails and makes no write request
+
+#### Scenario: Moved tag before the uploads
+- **WHEN** a person moves the tag to another commit before the script reads it
+- **THEN** the script fails before any write
+
+#### Scenario: Moved tag after the uploads
+- **WHEN** a person moves the tag to another commit between the uploads and the create request
+- **THEN** the script fails and does not create a release
+
+#### Scenario: Create answer with another commit
+- **WHEN** the answer of the create request holds another commit than the run commit
+- **THEN** the script fails with a message that tells the person to delete the release and the tag, and to push the tag again
+
+#### Scenario: Annotated tag
+- **WHEN** the tag is an annotated tag, so the tag object differs from the commit
+- **THEN** the script compares the commit of the tag with the run commit and succeeds
+
+#### Scenario: Read of the release fails
+- **WHEN** the read of the release answers 403 or 500
+- **THEN** the script fails and makes no write request
+- **AND** the script does not treat the error as "no release"
+
+#### Scenario: Create answers 409
+- **WHEN** the create request answers 409
+- **THEN** the script reads the release once more and applies the rule of step 3
+
+#### Scenario: Re-run after a partial upload
+- **WHEN** an earlier run uploaded some files and failed before the create request, and the job runs again
+- **THEN** the script uploads all seven files again and creates the release
+
+#### Scenario: Duplicate upload refused
+- **WHEN** an upload answers 400 because the registry does not allow duplicate package files
+- **THEN** the script fails and reports the status
+
+#### Scenario: Wrong tag name
+- **WHEN** the tag name differs from `v` plus `VERSION`
+- **THEN** the script fails before any request to the API
+
+#### Scenario: Unexpected file
+- **WHEN** the distribution directory holds a file other than the three archives and their checksum files
+- **THEN** the script fails before any request to the API
+
+#### Scenario: Checksum mismatch
+- **WHEN** an archive does not match its checksum file, or a checksum file names another archive
+- **THEN** the script fails before any request to the API
+
+#### Scenario: Missing changelog section
+- **WHEN** `CHANGELOG.md` holds no section for the version
+- **THEN** the script fails before any request to the API
+
+#### Scenario: Input directory unchanged
+- **WHEN** the script ends, with success or with failure
+- **THEN** the distribution directory holds the same files as before
+- **AND** the token does not appear in the arguments of `curl`
+
+#### Scenario: Pre-release name
+- **WHEN** the tag is `v0.2.0-rc.1` and its changelog section exists
+- **THEN** the release gets the name `v0.2.0-rc.1 (pre-release)`
+
+### Requirement: Continuous integration gate
+The GitLab pipeline in `.gitlab-ci.yml` SHALL be the continuous integration gate. It SHALL run for each push to the default branch, for each tag push, and for each pipeline that a person starts by hand. It SHALL check formatting with `cargo fmt --check`, run `cargo clippy` over all targets with warnings denied for the host target and for `x86_64-pc-windows-msvc`, run `cargo test --workspace --no-fail-fast` on Linux and on macOS, run the unit tests of the `giraph` library for `x86_64-pc-windows-msvc` under Wine, and lint and test the release scripts. The release jobs SHALL run this same gate, from one definition, before any build. Every job SHALL set a timeout. The pipeline SHALL NOT retry a failed test automatically. The gate SHALL run after the merge and not before it: a push to another branch and a merge request SHALL NOT start a pipeline, because the macOS jobs need a protected ref. The GitHub workflows, the `ubuntu-24.04` and `macos-26` runner names, and the disk-space and toolset-deletion steps no longer exist and are outside this requirement.
+
+#### Scenario: Clippy warning
+- **WHEN** a push to the default branch adds a `clippy` warning
+- **THEN** the clippy job fails
+
+#### Scenario: Formatting
+- **WHEN** a push to the default branch adds an unformatted file
+- **THEN** the format job fails
+
+#### Scenario: Release needs the gate
+- **WHEN** the test job fails on one runner during a tag pipeline
+- **THEN** no package is built and no release is created
+
+#### Scenario: Gate without publication
+- **WHEN** a person pushes a commit to the default branch
+- **THEN** the gate and the three builds run
+- **AND** no release is created
+
+#### Scenario: Unix-only call
+- **WHEN** a commit adds a call to `libc` outside the module `platform`
+- **THEN** the Windows clippy job fails and no build starts
+
+#### Scenario: Windows library test fails
+- **WHEN** a unit test of the `giraph` library fails under Wine
+- **THEN** the Wine test job fails and no build starts

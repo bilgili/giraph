@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Python wheels of the release packages (openspec publish-uv-wheels, D2 to D5).
+"""Python wheels of the release packages (openspec publish-uv-wheels, D2 to D5; add-windows-wheel, D1).
 
 Usage:
+  wheel.py triples                   print the wheel targets, one for each line
   wheel.py pep440 <version>          print the PEP 440 form of a giraph version
   wheel.py name <version> <triple>   print the wheel file name for a version and a release triple
   wheel.py parse <archive>           print the version and the triple of a release archive name
@@ -21,8 +22,8 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# The Windows package (x86_64-pc-windows-msvc) is an archive only: no wheel, so no triple here.
-TRIPLES = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
+# The wheel targets. publish.sh takes its target list from `wheel.py triples` (add-windows-wheel, D1).
+TRIPLES = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc")
 SUMMARY = "Incremental, git-versioned code graph with git hooks and an MCP query server"
 # Fixed zip entry time (the zip format cannot go below 1980), so a rebuild gives the same bytes.
 EPOCH = (1980, 1, 1, 0, 0, 0)
@@ -58,6 +59,8 @@ def platform_tag(triple):
         return "macosx_{}_arm64".format(f["MACOS_MIN"].replace(".", "_"))
     if triple == "x86_64-unknown-linux-gnu":
         return "manylinux_{}_x86_64".format(f["GLIBC_MAX"].replace(".", "_"))
+    if triple == "x86_64-pc-windows-msvc":
+        return "win_amd64"
     fail(f"unsupported triple '{triple}'; wheels exist for {', '.join(TRIPLES)}")
 
 
@@ -76,7 +79,12 @@ def parse_archive(path):
     fail(f"archive name '{stem}' is not giraph-<version>-<triple> for a release triple")
 
 
-def read_archive(path, stem):
+def binary(triple):
+    """The executable of the package, at .data/scripts/<binary> in the wheel."""
+    return "giraph.exe" if triple == "x86_64-pc-windows-msvc" else "giraph"
+
+
+def read_archive(path, stem, exe):
     """The files of the package directory, by name. Refuses any other entry."""
     files = {}
     with tarfile.open(path, "r:gz") as tar:
@@ -84,10 +92,10 @@ def read_archive(path, stem):
             if m.name in (stem, stem + "/") and m.isdir():
                 continue
             name = m.name[len(stem) + 1 :] if m.name.startswith(stem + "/") else None
-            if not m.isfile() or name not in ("giraph",) + LICENSES:
+            if not m.isfile() or name not in (exe,) + LICENSES:
                 fail(f"unexpected archive entry '{m.name}'")
             files[name] = tar.extractfile(m).read()
-    for need in ("giraph", "THIRD_PARTY_NOTICES", "THIRD_PARTY_LICENSES.md"):
+    for need in (exe, "THIRD_PARTY_NOTICES", "THIRD_PARTY_LICENSES.md"):
         if not files.get(need):
             fail(f"{stem}/{need} is missing or empty")
     return files
@@ -99,7 +107,8 @@ def record_hash(data):
 
 def build(archive, out_dir):
     stem, version, triple = parse_archive(archive)
-    files = read_archive(archive, stem)
+    exe = binary(triple)
+    files = read_archive(archive, stem, exe)
     pv, tag = pep440(version), platform_tag(triple)
     info = f"giraph-{pv}.dist-info"
     licenses = [n for n in LICENSES if n in files]
@@ -115,7 +124,7 @@ def build(archive, out_dir):
     )
     wheel = f"Wheel-Version: 1.0\nGenerator: giraph ci/scripts/wheel.py\nRoot-Is-Purelib: false\nTag: py3-none-{tag}\n"
     # (path in the wheel, bytes, unix mode). Installers copy .data/scripts to the bin directory.
-    entries = [(f"giraph-{pv}.data/scripts/giraph", files["giraph"], 0o755)]
+    entries = [(f"giraph-{pv}.data/scripts/{exe}", files[exe], 0o755)]
     entries += [(f"{info}/licenses/{n}", files[n], 0o644) for n in licenses]
     entries += [(f"{info}/METADATA", metadata.encode(), 0o644), (f"{info}/WHEEL", wheel.encode(), 0o644)]
     record = "".join(f"{p},{record_hash(d)},{len(d)}\n" for p, d, _ in entries) + f"{info}/RECORD,,\n"
@@ -136,7 +145,9 @@ def build(archive, out_dir):
 
 
 def main(argv):
-    if len(argv) == 2 and argv[0] == "pep440":
+    if argv == ["triples"]:
+        print("\n".join(TRIPLES))
+    elif len(argv) == 2 and argv[0] == "pep440":
         print(pep440(argv[1]))
     elif len(argv) == 2 and argv[0] == "parse":
         _, version, triple = parse_archive(argv[1])

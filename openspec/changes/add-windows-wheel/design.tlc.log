@@ -1,0 +1,6401 @@
+# add-windows-wheel design review: TLC runs of design.tla (2026-11-14T16:25Z, -workers 1)
+# Run: cd openspec/changes/add-windows-wheel && sany design.tla && tlc design.tla -config <cfg> -workers 1
+## sany design.tla
+
+****** SANY2 Version 2.1 created 24 February 2014
+
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+
+## tlc design.tla -config design-n2.cfg
+\* add-windows-wheel: regression. NTargets = 2 must give the archived 25,949 distinct states.
+\* Proposed: step 3 and the 409 re-read also need the wheels. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 10 and seed 6167624776514853416 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64920] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:05)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:05.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.0E-11
+54517 states generated, 25949 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 29.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 3).
+Finished in 00s at (2026-11-15 00:25:05)
+
+## tlc design.tla -config design.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed: step 3 and the 409 re-read also need the wheels. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 83 and seed 3600720884880061223 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64928] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:05)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:06.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 9.6E-11
+84453 states generated, 38329 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 34.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 3).
+Finished in 00s at (2026-11-15 00:25:06)
+
+## tlc design.tla -config design-delany.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed, with deletes of the PyPI version also when a release exists. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 22 and seed 1181373271156724053 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64935] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:07)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:07.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.1E-10
+  based on the actual fingerprints:  val = 9.1E-11
+89609 states generated, 38843 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 34.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 3).
+Finished in 00s at (2026-11-15 00:25:07)
+
+## tlc design.tla -config design-nomanual.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* The design as written, without the manual create. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 3 and seed -7161026947708702144 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64942] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:08)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:08.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 6.8E-11
+71067 states generated, 33225 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 34.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 3).
+Finished in 00s at (2026-11-15 00:25:08)
+
+## tlc design.tla -config design-rogue-pypi.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed, with a rogue wheel writer. Expected: no error for the wheels of the run.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 67 and seed 3429202649326870437 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64949] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:09)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:09.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.5E-10
+  based on the actual fingerprints:  val = 3.1E-10
+164524 states generated, 63148 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 34.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 10 and the 95th percentile is 6).
+Finished in 00s at (2026-11-15 00:25:10)
+
+## tlc design.tla -config design-wide-nomanual.cfg
+\* add-windows-wheel: wider bounds (three attempts, six actions of a person) without the manual
+\* create, so a run can fail twice with one and then two of three wheels stored. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 61 and seed 3865016270910654694 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64956] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:10)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:10.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.0E-9
+  based on the actual fingerprints:  val = 1.6E-8
+388851 states generated, 169247 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 39.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 3).
+Finished in 01s at (2026-11-15 00:25:12)
+
+## tlc design.tla -config design-asis.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* The design as written (D7). Expected: OkMeansWheels violated (manual release, then the step-3 green path).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 23 and seed -8360950637976970453 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64963] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:12)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:12.
+Error: Invariant OkMeansWheels is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 10: <Retry line 216, col 5 to line 218, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 11: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 12: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 13: <ManualCreate line 210, col 5 to line 212, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 14: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> TRUE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "ok",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+9287 states generated, 4533 distinct states found, 1675 states left on queue.
+The depth of the complete state graph search is 14.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 7 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:13)
+
+## tlc design.tla -config design-asis-delany.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* The design as written; a person deletes the PyPI version while a release exists. Expected: OkMeansWheels violated (retry of the passed job).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 46 and seed 2636343211050757443 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64970] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:13)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:13.
+Error: Invariant OkMeansWheels is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wh2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 10: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 0>>
+/\ run = << [ pc |-> "wh3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 11: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "chk2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 12: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "create",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 13: <Create line 163, col 5 to line 171, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 1]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "ok",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 14: <Retry line 216, col 5 to line 218, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 1]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 15: <DeleteVersion line 228, col 5 to line 230, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 1]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 16: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 1]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 17: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 1]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 18: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> TRUE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 1]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "ok",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+29429 states generated, 13217 distinct states found, 2888 states left on queue.
+The depth of the complete state graph search is 18.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:13)
+
+## tlc design.tla -config design-nodigest.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed, without the digest comparison. Expected: WheelsOfRelease violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 3 and seed -5134387758381141519 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64977] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:14)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:14.
+Error: Invariant WheelsOfRelease is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 10: <Retry line 216, col 5 to line 218, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 11: <RebuildJob line 222, col 5 to line 224, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 12: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 13: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 14: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 15: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 16: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 17: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 18: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wh2",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 19: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 4, 0>>
+/\ run = << [ pc |-> "wh3",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 20: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 4, 4>>
+/\ run = << [ pc |-> "chk2",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 21: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 4, 4>>
+/\ run = << [ pc |-> "create",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 22: <Create line 163, col 5 to line 171, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 4]
+/\ pypi = <<1, 4, 4>>
+/\ run = << [ pc |-> "ok",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 4,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+68859 states generated, 31959 distinct states found, 3879 states left on queue.
+The depth of the complete state graph search is 22.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:15)
+
+## tlc design.tla -config design-noskip.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed, without the skip. Expected: NoSelfBlock violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 39 and seed -6881004542736994632 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64984] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:15)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:15.
+Error: Invariant NoSelfBlock is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 10: <Retry line 216, col 5 to line 218, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 11: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 12: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 13: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 14: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 15: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 16: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 17: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> TRUE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+27452 states generated, 13066 distinct states found, 3214 states left on queue.
+The depth of the complete state graph search is 17.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:15)
+
+## tlc design.tla -config design-norecheck.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed, without step 5. Expected: RetagOnlyInLastGap violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 93 and seed 1548248251721350046 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64991] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:16)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:16.
+Error: Invariant RetagOnlyInLastGap is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wh2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 10: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 0>>
+/\ run = << [ pc |-> "wh3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 11: <DeleteTag line 194, col 5 to line 196, col 48 of module design>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 0>>
+/\ run = << [ pc |-> "wh3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 12: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 0>>
+/\ run = << [ pc |-> "wh3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 13: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "create",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 14: <Create line 163, col 5 to line 171, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> TRUE,
+  early |-> TRUE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s2, note |-> s1, wb |-> 1]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+9606 states generated, 4703 distinct states found, 1749 states left on queue.
+The depth of the complete state graph search is 14.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 7 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:16)
+
+## tlc design.tla -config design-naive.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed, without step 7. Expected: ReleaseConsistent violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 51 and seed 5300433975101813543 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 64999] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:17)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:17.
+Error: Invariant ReleaseConsistent is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wh2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 10: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 0>>
+/\ run = << [ pc |-> "wh3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 11: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "chk2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 12: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "create",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 13: <DeleteTag line 194, col 5 to line 196, col 48 of module design>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "create",
+     sha |-> s1,
+     att |-> 1,
+     late |-> TRUE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 14: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "create",
+     sha |-> s1,
+     att |-> 1,
+     late |-> TRUE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 15: <Create line 163, col 5 to line 171, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> TRUE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s2, note |-> s1, wb |-> 1]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "ok",
+     sha |-> s1,
+     att |-> 1,
+     late |-> TRUE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+14226 states generated, 6825 distinct states found, 2209 states left on queue.
+The depth of the complete state graph search is 15.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:17)
+
+## tlc design.tla -config design-rogue.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed, with the generic rogue writer (prior D9). Expected: BadIsFlagged violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 46 and seed 7219547841432725503 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 65006] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:17)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:17.
+Error: Invariant BadIsFlagged is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <ManualCreate line 210, col 5 to line 212, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 10: <RogueUp line 233, col 5 to line 235, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s2, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+25227 states generated, 5270 distinct states found, 1609 states left on queue.
+The depth of the complete state graph search is 10.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 11 and the 95th percentile is 8).
+Finished in 00s at (2026-11-15 00:25:18)
+
+## tlc design.tla -config design-rogue-foreign.cfg
+\* add-windows-wheel: three targets (three archives, three wheels). Archived expectation:
+\* Proposed, with a rogue wheel writer. Expected: NoForeignWheel violated (a file of another name).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 7 and seed 6337345673639177170 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 65013] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:18)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:18.
+Error: Invariant NoForeignWheel is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <ManualCreate line 210, col 5 to line 212, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 10: <RogueForeign line 246, col 5 to line 248, col 54 of module design>
+/\ foreign = TRUE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+7827 states generated, 3012 distinct states found, 1040 states left on queue.
+The depth of the complete state graph search is 10.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 9 and the 95th percentile is 6).
+Finished in 00s at (2026-11-15 00:25:18)
+
+## tlc design.tla -config witness-partial.cfg
+\* add-windows-wheel witness: a failed job leaves one wheel of three. Expected: NoPartialFail violated.
+SPECIFICATION Spec
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 1 and seed -920703123441558674 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 65021] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:19)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:19.
+Error: Invariant NoPartialFail is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+740 states generated, 450 distinct states found, 198 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 3).
+Finished in 00s at (2026-11-15 00:25:19)
+
+## tlc design.tla -config witness-skip.cfg
+\* add-windows-wheel witness: a retry skips its stored wheel and ends green. Expected: NoSkipOk violated.
+SPECIFICATION Spec
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 105 and seed -3655767510436775452 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 65028] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:20)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:20.
+Error: Invariant NoSkipOk is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 10: <Retry line 216, col 5 to line 218, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 11: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 12: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 13: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 14: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 15: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 16: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 17: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 0, 0>>
+/\ run = << [ pc |-> "wh2",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> TRUE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 18: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 0>>
+/\ run = << [ pc |-> "wh3",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> TRUE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 19: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "chk2",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> TRUE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 20: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "create",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> TRUE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 21: <Create line 163, col 5 to line 171, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 1]
+/\ pypi = <<1, 1, 1>>
+/\ run = << [ pc |-> "ok",
+     sha |-> s1,
+     att |-> 2,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> TRUE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+59920 states generated, 27798 distinct states found, 3493 states left on queue.
+The depth of the complete state graph search is 21.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:20)
+
+## tlc design.tla -config design-wide.cfg
+\* add-windows-wheel: wider bounds (three attempts, six actions of a person). Expected: BadIsFlagged
+\* violated. Not caused by the third wheel: design-wide-n2.cfg (two targets) gives the same violation.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 16 and seed -6184370478136806932 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 65036] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:20)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:21.
+Error: Invariant BadIsFlagged is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 6
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "up3",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 8: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 9: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 10: <DeleteTag line 194, col 5 to line 196, col 48 of module design>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 11: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 12: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "chk",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 13: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "read",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 14: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up1",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 15: <DeleteTag line 194, col 5 to line 196, col 48 of module design>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up1",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 16: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up1",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 3,
+     skip |-> FALSE ] >>
+/\ budget = 1
+
+State 17: <ManualCreate line 210, col 5 to line 212, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up1",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 3,
+     skip |-> FALSE ] >>
+/\ budget = 0
+
+State 18: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s2, s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up2",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 3,
+     skip |-> FALSE ] >>
+/\ budget = 0
+
+93917 states generated, 41736 distinct states found, 11612 states left on queue.
+The depth of the complete state graph search is 18.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:21)
+
+## tlc design.tla -config design-wide-n2.cfg
+\* add-windows-wheel: design-wide.cfg with two targets (the archived model). Expected: BadIsFlagged
+\* violated, so the violation of design-wide.cfg exists before this change.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 117 and seed -8699462426564442721 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 65043] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-wheel/openspec/changes/add-windows-wheel/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/TLC.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module design
+Starting... (2026-11-15 00:25:22)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-15 00:25:22.
+Error: Invariant BadIsFlagged is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 6
+
+State 2: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<"none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 3: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "chk",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 4: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "read",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 5: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<"none", "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "up1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 6: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, "none">>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "up2",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 7: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 1
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "wh1",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 8: <Wh line 141, col 5 to line 160, col 51 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 5
+
+State 9: <DeleteTag line 194, col 5 to line 196, col 48 of module design>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 4
+
+State 10: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 0
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 11: <Acquire line 107, col 5 to line 109, col 60 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "chk",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 12: <Chk line 112, col 5 to line 114, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "read",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 13: <Read line 121, col 5 to line 125, col 57 of module design>
+/\ foreign = FALSE
+/\ tag = s2
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up1",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 3
+
+State 14: <DeleteTag line 194, col 5 to line 196, col 48 of module design>
+/\ foreign = FALSE
+/\ tag = "none"
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up1",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "unused",
+     sha |-> "none",
+     att |-> 0,
+     late |-> FALSE,
+     bytes |-> 0,
+     skip |-> FALSE ] >>
+/\ budget = 2
+
+State 15: <PushTag line 186, col 5 to line 191, col 53 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> FALSE, commit |-> "none", note |-> "none", wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up1",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 3,
+     skip |-> FALSE ] >>
+/\ budget = 1
+
+State 16: <ManualCreate line 210, col 5 to line 212, col 58 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s1, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up1",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 3,
+     skip |-> FALSE ] >>
+/\ budget = 0
+
+State 17: <Up line 128, col 5 to line 137, col 52 of module design>
+/\ foreign = FALSE
+/\ tag = s1
+/\ h = [ okBad |-> FALSE,
+  alarm |-> FALSE,
+  early |-> FALSE,
+  okNoWheel |-> FALSE,
+  selfBlock |-> FALSE ]
+/\ lock = 2
+/\ reg = <<s2, s1>>
+/\ rel = [ex |-> TRUE, commit |-> s1, note |-> s1, wb |-> 0]
+/\ pypi = <<0, 0>>
+/\ run = << [ pc |-> "fail",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 1,
+     skip |-> FALSE ],
+   [ pc |-> "up2",
+     sha |-> s2,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 2,
+     skip |-> FALSE ],
+   [ pc |-> "wait",
+     sha |-> s1,
+     att |-> 1,
+     late |-> FALSE,
+     bytes |-> 3,
+     skip |-> FALSE ] >>
+/\ budget = 0
+
+75161 states generated, 34718 distinct states found, 10498 states left on queue.
+The depth of the complete state graph search is 17.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 4).
+Finished in 00s at (2026-11-15 00:25:22)

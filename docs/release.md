@@ -2,7 +2,7 @@
 
 This document describes how the self-hosted GitLab builds the giraph packages and creates the GitLab release. It also describes how to cut a release. The OpenSpec changes `add-release-packaging`, `gitlab-release-pipeline`, `publish-gitlab-release`, `add-windows-target`, and `publish-uv-wheels` hold the design.
 
-The GitLab pipeline in `.gitlab-ci.yml` runs the version check, the gate, the three builds with their smoke tests, and `ci/scripts/publish.sh`. The Linux build and the macOS build also make a wheel each. The Windows build makes no wheel. A push of a tag runs all of them. A push to the default branch `develop` runs the same jobs without the publish job. A pipeline that a person starts by hand is the dry run. It also runs the same jobs without the publish job.
+The GitLab pipeline in `.gitlab-ci.yml` runs the version check, the gate, the three builds with their smoke tests, and `ci/scripts/publish.sh`. Each build also makes a wheel. A push of a tag runs all of them. A push to the default branch `develop` runs the same jobs without the publish job. A pipeline that a person starts by hand is the dry run. It also runs the same jobs without the publish job.
 
 ## Branches
 
@@ -49,7 +49,7 @@ The file `ci/scripts/floors.sh` holds the minimum versions and the list of forbi
 
 ## Windows jobs and their limits
 
-Three jobs run in the Windows image: `clippy-windows` and `test-windows` in the gate, and `build-windows` in the build stage. The job `clippy-windows` catches a Unix-only call in a new commit. The job `test-windows` runs the unit tests of the `giraph` library under Wine. The job `build-windows` runs `package.sh` and `smoke.sh`. It makes no wheel and installs no uv. The job `publish` needs `build-windows`. The job `publish` fails when the Windows archive is missing.
+Three jobs run in the Windows image: `clippy-windows` and `test-windows` in the gate, and `build-windows` in the build stage. The job `clippy-windows` catches a Unix-only call in a new commit. The job `test-windows` runs the unit tests of the `giraph` library under Wine. The job `build-windows` runs `package.sh`, `smoke.sh`, `wheel.py build`, and `smoke-wheel.sh`. It uses the pinned uv of the Linux jobs. The job `publish` needs `build-windows`. The job `publish` fails when the Windows archive is missing.
 
 Wine is a compatibility layer for Windows programs, and it is not Windows. These limits apply:
 
@@ -73,24 +73,25 @@ A native Windows runner can close this gap in a later change. Until then, do the
 
 ## Wheels
 
-The release also has two wheels, one for Linux and one for macOS. The Windows package has no wheel. Install it from the archive, as described in "Use a package". A wheel is the Python package format that uv (the Python package manager) installs. The wheel holds the binary of the archive, byte for byte. No Python code runs when a person runs `giraph`.
+The release also has three wheels, one for each package. A wheel is the Python package format that uv (the Python package manager) installs. The wheel holds the binary of the archive, byte for byte. No Python code runs when a person runs `giraph`.
 
 | Wheel | Platform tag |
 |---|---|
 | `giraph-<pep440>-py3-none-manylinux_<GLIBC_MAX>_x86_64.whl` | glibc floor of `ci/scripts/floors.sh` |
 | `giraph-<pep440>-py3-none-macosx_<MACOS_MIN>_arm64.whl` | macOS floor of `ci/scripts/floors.sh` |
+| `giraph-<pep440>-py3-none-win_amd64.whl` | fixed tag of `x86_64-pc-windows-msvc` |
 
-`<pep440>` is the version in the PEP 440 form (Python Enhancement Proposal 440). For the floors of today the platform tags are `manylinux_2_39_x86_64` and `macosx_14_0_arm64`. The file `floors.sh` is the only owner of the floors, so a change there changes the tags.
+`<pep440>` is the version in the PEP 440 form (Python Enhancement Proposal 440). For the floors of today the platform tags are `manylinux_2_39_x86_64` and `macosx_14_0_arm64`. The file `floors.sh` is the only owner of the floors, so a change there changes the tags. The Windows tag `win_amd64` does not depend on a floor. `ci/scripts/wheel.py triples` prints the wheel targets, and `publish.sh` takes its target list from it.
 
 The pipeline makes and checks the wheels in this order:
 
-1. The jobs `build-linux` and `build-macos` run `smoke.sh` on the archive. The job `build-windows` makes no wheel, so it does none of these steps.
+1. The jobs `build-linux`, `build-macos`, and `build-windows` run `smoke.sh` on the archive.
 2. The job runs `ci/scripts/wheel.py build` on the archive. The wheel holds the tested binary.
-3. The job runs `smoke-wheel.sh`. It installs the wheel with a uv that the pipeline pins by SHA-256 digest. It checks the version and the bytes of the installed binary.
+3. The job runs `smoke-wheel.sh`. It installs the wheel with `uv tool install` and a uv that the pipeline pins by SHA-256 digest. It checks the bytes of the installed binary. For Linux and macOS, it also checks the version. For Windows, the Linux uv installs the wheel for the platform `x86_64-pc-windows-msvc` with `--python-platform`, and the script checks the receipt of the tool. The script does not run `giraph.exe` again, because `smoke.sh` ran the same bytes under Wine.
 4. The publish job uploads the wheels to the PyPI registry of `root/giraph`. This happens before the release is created.
-5. Before and after the upload, the script reads the simple index of the package `giraph`. The index lists each file with its digest. The wheel check passes when the index holds no file of the version other than the two wheels, and each wheel has the digest of the run. A file of the version is a file whose name starts with `giraph-<pep440>-` or `giraph-<pep440>.`. The check does not see another spelling of the version, such as `giraph-1.2-` for `1.2.0`.
+5. Before and after the upload, the script reads the simple index of the package `giraph`. The index lists each file with its digest. The wheel check passes when the index holds no file of the version other than the wheels of the run, and each wheel has the digest of the run. A file of the version is a file whose name starts with `giraph-<pep440>-` or `giraph-<pep440>.`. The check does not see another spelling of the version, such as `giraph-1.2-` for `1.2.0`.
 
-A green publish job means that the registry held both wheels of its run, with their digests, at the end of the job. Users install the wheels as described in the README, section "With uv".
+A green publish job means that the registry held all wheels of its run, with their digests, at the end of the job. Users install the wheels as described in the README, section "With uv".
 
 ## One-time setup on GitLab
 
@@ -153,7 +154,7 @@ A GitLab release is not immutable. A maintainer can change the release and the f
 3. Commit `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` to `develop`.
 4. Push `develop` to `gitlab`.
 5. Wait for the pipeline of the push. It must pass.
-6. Run the dry run if you want a second check. In GitLab, open Build, Pipelines, and choose "Run pipeline" on `develop`. The dry run builds, tests, and smoke-tests all three packages and the two wheels. It creates no release.
+6. Run the dry run if you want a second check. In GitLab, open Build, Pipelines, and choose "Run pipeline" on `develop`. The dry run builds, tests, and smoke-tests all three packages and the three wheels. It creates no release.
 7. Create an annotated tag and push it to `gitlab`:
 
    ```bash
@@ -165,7 +166,7 @@ A GitLab release is not immutable. A maintainer can change the release and the f
 8. Wait for the pipeline of the tag. It runs the version check, the gate, the three builds, and the publish job. The publish job creates the release.
 9. Open the release page `https://gitlab.example.com/root/giraph/-/releases`. Check these points:
    - The release has seven files: three archives, three `.sha256` files, and `SHA256SUMS`.
-   - The PyPI registry of `root/giraph` (Deploy, Package registry) holds the package `giraph` with two wheels for this version, one for Linux and one for macOS. It holds no Windows wheel.
+   - The PyPI registry of `root/giraph` (Deploy, Package registry) holds the package `giraph` with three wheels for this version, one for each package.
    - The first line of the notes reads `built from <commit>`.
    - The commit in that line equals the commit of the tag. Run `git ls-remote gitlab "refs/tags/v0.1.0^{}"`.
    - The notes below the first line match the section of `CHANGELOG.md`.
@@ -197,7 +198,7 @@ tar -xzf giraph-<version>-<target>.tar.gz
 
 Put the `giraph` binary on `PATH`.
 
-On Windows, `tar.exe` of Windows 10 extracts the archive. Check the checksum with `certutil -hashfile <archive> SHA256` or `Get-FileHash -Algorithm SHA256 <archive>`. Put `giraph.exe` on `PATH`. Windows has no uv wheel, so `uv tool install giraph` does not work on Windows. Always install from the archive.
+On Windows, `tar.exe` of Windows 10 extracts the archive. Check the checksum with `certutil -hashfile <archive> SHA256` or `Get-FileHash -Algorithm SHA256 <archive>`. Put `giraph.exe` on `PATH`. The uv install of the README, section "With uv", is the first way on Windows. The archive is the second way.
 
 On macOS, a browser adds a quarantine flag to the download. The package is not signed, so macOS blocks the binary. Remove the flag:
 

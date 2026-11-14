@@ -1,8 +1,7 @@
 # Release pipeline on the self-hosted GitLab (OpenSpec changes gitlab-release-pipeline,
-# publish-gitlab-release, add-windows-target, and publish-uv-wheels).
-# A tag push runs the version check, the gate, the three builds with their smoke tests (the
-# Linux and macOS builds also write a Python wheel and install it with uv; the Windows build
-# writes no wheel), and
+# publish-gitlab-release, add-windows-target, publish-uv-wheels, and add-windows-wheel).
+# A tag push runs the version check, the gate, the three builds with their smoke tests (each
+# build also writes a Python wheel and installs it with uv), and
 # ci/scripts/publish.sh, which creates the GitLab release. A push to the default branch
 # runs the same jobs without the publish job. A pipeline started in the web UI is the dry
 # run: it builds and tests everything and publishes nothing.
@@ -89,6 +88,8 @@ variables:
     WINEDLLOVERRIDES: mscoree,mshtml=
   before_script:
     - apt-get update -qq
+    # No python3 here: the image has it through libglib2.0-dev. wheel.py and the uv of
+    # smoke-wheel.sh need it, so a later image without it fails build-windows at wheel.py.
     - apt-get install -y -qq --no-install-recommends git curl jq file ca-certificates >/dev/null
     # Reads rust-toolchain.toml.
     - rustup toolchain install --no-self-update
@@ -191,6 +192,10 @@ scripts:
   timeout: 10m
   variables:
     GIT_SUBMODULE_STRATEGY: none
+  # The pinned uv runs the uv case of test_wheel.py (add-windows-wheel D2).
+  before_script:
+    - !reference [.linux, before_script]
+    - !reference [.uv-linux, before_script]
   script:
     - shellcheck -x ci/scripts/*.sh
     - ci/scripts/check-pins.sh
@@ -284,13 +289,19 @@ build-windows:
     GIT_STRATEGY: clone
     # package.sh builds with this command. It has its own name, because cargo and cargo-xwin read CARGO.
     PACKAGE_CARGO: cargo xwin
+  # !reference, not extends: extends replaces before_script, and the rustup steps of .windows
+  # would not run (add-windows-wheel D3).
+  before_script:
+    - !reference [.windows, before_script]
+    - !reference [.uv-linux, before_script]
   script:
     - !reference [.grammars, script]
     - !reference [.cargo-about, script]
     - archive=$(ci/scripts/package.sh dist-out)
     - ci/scripts/smoke.sh "$archive"
-    # No wheel and no uv: the Windows package is an archive only. The dist-out/*.whl path of
-    # .package matches nothing here, and GitLab only warns about it.
+    # The Linux uv installs the wheel as a tool for the Windows platform (add-windows-wheel D2).
+    - wheel=$(python3 -I ci/scripts/wheel.py build "$archive" dist-out)
+    - ci/scripts/smoke-wheel.sh "$wheel" "$archive"
 
 # --------------------------------------------------------------------- publish
 

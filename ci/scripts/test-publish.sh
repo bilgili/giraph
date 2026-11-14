@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Test publish.sh against a fake GitLab API (openspec publish-gitlab-release, D12, and publish-uv-wheels,
-# D10). It needs python3,
+# Test publish.sh against a fake GitLab API (openspec publish-gitlab-release, D12, publish-uv-wheels,
+# D10, and add-windows-wheel, D4). It needs python3,
 # git, jq, curl, and shasum or sha256sum, and no network beyond localhost. Each case starts a fresh
 # fake server (fake_gitlab.py) that logs every request, so a case can assert "no write happened".
 # Usage: test-publish.sh
@@ -23,6 +23,13 @@ PROJECT=7
 VERSION=1.0.0
 TAG=v1.0.0
 FILES='[]'
+# The wheel count of wheel.py. Every fault position below derives from it (add-windows-wheel D4):
+# request 10 + nw is the last wheel upload, 11 + nw the index re-read, 12 + nw the tag re-read.
+nw=$(python3 -I "$here/wheel.py" triples | wc -l | tr -d ' ')
+[ "$nw" -gt 0 ] || { echo "wheel.py triples gave no target" >&2; exit 1; }
+WHL=$(for _ in $(seq "$nw"); do printf 'whl '; done)
+WHL=${WHL% }
+PUTS="put put put put put put put"
 
 # A git repository, so `git rev-parse HEAD` works. SHA is the run commit, OTHER another commit.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -105,7 +112,7 @@ start() { # a fresh server with the tag at SHA and no release
 ctl() { "$CURL" -fsS -X POST --data "$1" "http://127.0.0.1:$port/_control" >/dev/null || die "control call failed"; }
 state() { "$CURL" -fsS "http://127.0.0.1:$port/_state"; }
 
-mkdist() { # mkdist [version]: also sets pep, wmac, and wlin (the wheel names of wheel.py)
+mkdist() { # mkdist [version]: also sets pep, wall, and wmac, wlin, wwin (the wheel names of wheel.py)
   local v=${1:-$VERSION}
   dist=$work/dist
   rm -rf "$dist"
@@ -117,9 +124,16 @@ mkdist() { # mkdist [version]: also sets pep, wmac, and wlin (the wheel names of
   pep=$(python3 -I "$here/wheel.py" pep440 "$v")
   wmac=$(python3 -I "$here/wheel.py" name "$v" aarch64-apple-darwin)
   wlin=$(python3 -I "$here/wheel.py" name "$v" x86_64-unknown-linux-gnu)
-  # Tiny fake wheels with a NUL and a CRLF, so a multipart parser that changes bytes shows.
-  printf 'PK\003\004 mac %s\r\n\000\n' "$v" >"$dist/$wmac"
-  printf 'PK\003\004 linux %s\r\n\000\n' "$v" >"$dist/$wlin"
+  wwin=$(python3 -I "$here/wheel.py" name "$v" x86_64-pc-windows-msvc)
+  # One tiny fake wheel for each target of wheel.py, with a NUL and a CRLF, so a multipart parser
+  # that changes bytes shows.
+  wall=()
+  local t w
+  for t in $(python3 -I "$here/wheel.py" triples); do
+    w=$(python3 -I "$here/wheel.py" name "$v" "$t")
+    printf 'PK\003\004 %s %s\r\n\000\n' "$t" "$v" >"$dist/$w"
+    wall+=("$w")
+  done
 }
 dsha() { hash256 <"$dist/$1" | cut -d' ' -f1; }
 dmd5() { hashmd5 <"$dist/$1" | cut -d' ' -f1; }
@@ -128,7 +142,11 @@ seed() { # seed NAME SHA [NAME SHA...]: the files of the PyPI registry
   while [ "$#" -ge 2 ]; do j=$(jq -c --arg n "$1" --arg s "$2" '. + {($n): $s}' <<<"$j"); shift 2; done
   ctl "{\"pypi\": $j}"
 }
-seed_both() { seed "$wmac" "$(dsha "$wmac")" "$wlin" "$(dsha "$wlin")" "$@"; }
+seed_all() { # seed_all [NAME SHA...]: every wheel of the run with its digest, and the extra files
+  local w a=()
+  for w in "${wall[@]}"; do a+=("$w" "$(dsha "$w")"); done
+  seed "${a[@]}" "$@"
+}
 OTHERSHA=$(printf other | hash256 | cut -d' ' -f1)
 snapshot() { (cd "$dist" && find . -type f | LC_ALL=C sort | while read -r f; do hash256 "$f"; done); }
 
@@ -162,7 +180,7 @@ calls() {
     else "other:\(.m):\(.p)" end' "$log" | tr '\n' ' ' | sed 's/ $//'
 }
 calls_are() { [ "$(calls)" = "$1" ] || die "the requests are '$(calls)', not '$1'"; }
-FIRST="tag rel idx put put put put put put put whl whl idx tag create"
+FIRST="tag rel idx $PUTS $WHL idx tag create"
 rel() { state | jq -e --arg t "${1:-$TAG}" '.releases[$t]' 2>/dev/null; }
 
 # release_ok <name> <notes-file>: the create request and the stored state are right.
@@ -189,11 +207,11 @@ uploads_ok() {
     | "\(.key | ltrimstr($p)) \(.value | last)"' | LC_ALL=C sort)
   [ "$have" = "$want" ] || die "the registry differs from the expected files: $have"
 }
-# wheels_ok: the PyPI registry holds both wheels with the digests of the run, and every wheel upload
+# wheels_ok: the PyPI registry holds all wheels with the digests of the run, and every wheel upload
 # sent the fields of D7.7 with the right digests.
 wheels_ok() {
   local w
-  for w in "$wmac" "$wlin"; do
+  for w in "${wall[@]}"; do
     state | jq -e --arg w "$w" --arg s "$(dsha "$w")" '.pypi[$w] == $s' >/dev/null \
       || die "the PyPI registry does not hold $w with its digest: $(state | jq -c .pypi)"
     jq -se --arg w "$w" --arg s "$(dsha "$w")" --arg m "$(dmd5 "$w")" --arg p "$pep" "map(select($IS_WHEEL))"'
@@ -219,7 +237,7 @@ c_first_publication() { # real 1.0.0 section of CHANGELOG.md
 c_notes_quotes_backslashes() { start; mkdist; run; succeeds; release_ok "$TAG" "$work/notes-1.0.0"; uploads_ok; wheels_ok; }
 my_release() { ctl "$(jq -nc --arg t "$TAG" --arg c "$SHA" '{releases: {($t): {tag_name: $t, commit: {id: $c}, description: "built from \($c)\n\nnotes"}}}')"; }
 c_rerun_same_commit() {
-  start; mkdist; my_release; seed_both
+  start; mkdist; my_release; seed_all
   run; succeeds; [ "$(nwrites)" = 0 ] || die "write calls happened"; says "nothing to do"; calls_are "tag rel idx"
 }
 c_same_commit_other_first_line() {
@@ -239,17 +257,17 @@ c_tag_at_other_commit() {
 c_tag_missing() { start; mkdist; ctl '{"tags": {}}'; run; fails_without_writes "does not exist"; }
 move_after() { ctl "$(jq -nc --argjson n "$1" --arg t "$TAG" --arg c "$OTHER" '{knobs: {move_tag: {after: $n, tag: $t, commit: $c}}}')"; }
 # The tag moves after the release read (request 2). publish.sh finds it only at step 5, after the
-# seven uploads and the two wheel uploads; tag-at-other-commit covers "fails before any write".
+# seven uploads and the wheel uploads; tag-at-other-commit covers "fails before any write".
 c_tag_moved_after_first_read() {
   start; mkdist; move_after 2; run; fails; no_create; says "points at '$OTHER'"
   [ "$(count '.m == "GET" and (.p | contains("/repository/tags/"))')" = 2 ] || die "the tag was not read twice"
 }
-c_tag_moved_between_uploads_and_create() { # after the second wheel upload (request 12)
-  start; mkdist; move_after 12; run; fails; no_create; says "points at '$OTHER'"
-  calls_are "tag rel idx put put put put put put put whl whl idx tag"
+c_tag_moved_between_uploads_and_create() { # after the last wheel upload (request 10 + nw)
+  start; mkdist; move_after $((10 + nw)); run; fails; no_create; says "points at '$OTHER'"
+  calls_are "tag rel idx $PUTS $WHL idx tag"
 }
-c_create_answer_other_commit() { # after the second tag read (request 14): only step 7 can see it
-  start; mkdist; move_after 14; run; fails
+c_create_answer_other_commit() { # after the second tag read (request 12 + nw): only step 7 can see it
+  start; mkdist; move_after $((12 + nw)); run; fails
   says "created at commit '$OTHER'"; says "Delete the release $TAG and the tag $TAG in GitLab"; says "push the tag $TAG again"
   [ "$(count "$IS_CREATE")" = 1 ] || die "no create request"
 }
@@ -321,16 +339,17 @@ c_prerelease_flag_mismatch() { start; mkdist; PRERELEASE=true run; fails_without
 # ---- the wheel cases (publish-uv-wheels, D10) ----
 c_wheels_present_same_digest() { # files of other versions do not count, also 1.0.0rc1 for 1.0.0
   start; mkdist
-  seed_both giraph-0.9.0-py3-none-any.whl "$OTHERSHA" giraph-1.0.0rc1-py3-none-any.whl "$OTHERSHA"
+  seed_all giraph-0.9.0-py3-none-any.whl "$OTHERSHA" giraph-1.0.0rc1-py3-none-any.whl "$OTHERSHA"
   run; succeeds; release_ok "$TAG" "$work/notes-1.0.0"; uploads_ok; wheels_ok
-  calls_are "tag rel idx put put put put put put put idx tag create"; says "holds $wmac of this run; no upload"
+  calls_are "tag rel idx $PUTS idx tag create"; says "holds $wmac of this run; no upload"
 }
 c_one_wheel_stored_answer_lost() { # the retry skips its own stored file, never a 400 (NoSelfBlock)
-  start; mkdist; ctl '{"knobs": {"pypi_upload_fail": {"at": 2, "status": 502, "store": true}}}'; run
+  # The last wheel upload (number nw) stores the file and loses the answer.
+  start; mkdist; ctl "$(jq -nc --argjson n "$nw" '{knobs: {pypi_upload_fail: {at: $n, status: 502, store: true}}}')"; run
   fails; no_create; says "HTTP 502"
   ctl '{"knobs": {}}'; : >"$log"; run
   succeeds; release_ok "$TAG" "$work/notes-1.0.0"; wheels_ok
-  calls_are "tag rel idx put put put put put put put idx tag create"
+  calls_are "tag rel idx $PUTS idx tag create"
 }
 c_wheel_other_digest() {
   start; mkdist; seed "$wmac" "$(dsha "$wmac")" "$wlin" "$OTHERSHA"; run
@@ -354,24 +373,24 @@ c_sdist_of_version() {
   start; mkdist; seed giraph-1.0.0.tar.gz "$OTHERSHA"; run
   fails_without_writes "holds giraph-1.0.0.tar.gz, a file of the version 1.0.0"; calls_are "tag rel idx"
 }
-c_wheel_deleted_during_run() { # step 4c: a person deletes the version after the uploads (request 12)
-  start; mkdist; ctl '{"knobs": {"pypi_clear_after": 12}}'; run
-  fails; no_create; says "does not hold $wmac of this run after step 4b"
-  calls_are "tag rel idx put put put put put put put whl whl idx"
+c_wheel_deleted_during_run() { # step 4c: a person deletes the version after the uploads (request 10 + nw)
+  start; mkdist; ctl "$(jq -nc --argjson n $((10 + nw)) '{knobs: {pypi_clear_after: $n}}')"; run
+  fails; no_create; says "does not hold ${wall[0]} of this run after step 4b"
+  calls_are "tag rel idx $PUTS $WHL idx"
 }
 c_release_without_wheels() { # step 3: a missing wheel, a foreign file, another digest
   start; mkdist; my_release; seed "$wmac" "$(dsha "$wmac")"; run
-  fails_without_writes "does not hold both wheels of this pipeline"; says "delete the release $TAG and the version $pep"; calls_are "tag rel idx"
-  seed_both giraph-1.0.0-py3-none-any.whl "$OTHERSHA"; : >"$log"; run
+  fails_without_writes "does not hold all wheels of this pipeline"; says "delete the release $TAG and the version $pep"; calls_are "tag rel idx"
+  seed_all giraph-1.0.0-py3-none-any.whl "$OTHERSHA"; : >"$log"; run
   fails_without_writes "a file of the version 1.0.0"
   seed "$wmac" "$(dsha "$wmac")" "$wlin" "$OTHERSHA"; : >"$log"; run
   fails_without_writes "holds $wlin with the SHA-256 $OTHERSHA"
 }
-c_create_409_wheels_missing() { # the re-read after 409 needs the wheels too: they go after step 5 (request 14)
+c_create_409_wheels_missing() { # the re-read after 409 needs the wheels too: they go after step 5 (request 12 + nw)
   start; mkdist
-  ctl "$(jq -nc --arg t "$TAG" --arg c "$SHA" '{knobs: {pypi_clear_after: 14, create_race: {tag_name: $t, commit: {id: $c}, description: "built from \($c)\n\nnotes"}}}')"
-  run; fails; says "does not hold both wheels of this pipeline"
-  calls_are "tag rel idx put put put put put put put whl whl idx tag create rel idx"
+  ctl "$(jq -nc --arg t "$TAG" --arg c "$SHA" --argjson n $((12 + nw)) '{knobs: {pypi_clear_after: $n, create_race: {tag_name: $t, commit: {id: $c}, description: "built from \($c)\n\nnotes"}}}')"
+  run; fails; says "does not hold all wheels of this pipeline"
+  calls_are "tag rel idx $PUTS $WHL idx tag create rel idx"
 }
 c_index_302_not_followed() {
   start; mkdist
@@ -384,13 +403,19 @@ c_index_401() { start; mkdist; ctl '{"knobs": {"pypi_simple_status": 401}}'; run
 c_wheel_upload_400() {
   start; mkdist; ctl '{"knobs": {"pypi_upload_fail": {"at": 1, "status": 400}}}'; run
   fails; no_create; says "HTTP 400"; says "File name has already been taken"
-  calls_are "tag rel idx put put put put put put put whl"
+  calls_are "tag rel idx $PUTS whl"
 }
 c_missing_wheel() { start; mkdist; mv "$dist/$wlin" "$work/"; run; fails_without_requests "exactly these files"; }
 c_extra_wheel() { start; mkdist; echo x >"$dist/giraph-$VERSION-py3-none-any.whl"; run; fails_without_requests "exactly these files"; }
-# Three archives and two wheels: the Windows build makes no wheel, so a Windows wheel is a stray
-# file, and the Windows archive is still one of the seven files.
-c_windows_wheel() { start; mkdist; echo x >"$dist/giraph-$VERSION-py3-none-win_amd64.whl"; run; fails_without_requests "exactly these files"; }
+# Three archives and three wheels (add-windows-wheel): the Windows wheel is required.
+c_missing_windows_wheel() { start; mkdist; rm "$dist/$wwin"; run; fails_without_requests "exactly these files"; }
+c_windows_wheel_missing_from_registry() { # the registry holds the other wheels of the run
+  start; mkdist; seed "$wmac" "$(dsha "$wmac")" "$wlin" "$(dsha "$wlin")"; run
+  succeeds; release_ok "$TAG" "$work/notes-1.0.0"; wheels_ok
+  calls_are "tag rel idx $PUTS whl idx tag create"
+  jq -se --arg w "$wwin" "map(select($IS_WHEEL)) | length == 1 and .[0].b.content.filename == \$w" "$log" >/dev/null \
+    || die "the one wheel upload is not $wwin"
+}
 c_missing_windows_archive() {
   start; mkdist; rm "$dist/giraph-$VERSION-x86_64-pc-windows-msvc.tar.gz"*; run; fails_without_requests "exactly these files"
 }
@@ -478,7 +503,8 @@ t index-401 c_index_401
 t wheel-upload-400 c_wheel_upload_400
 t missing-wheel c_missing_wheel
 t extra-wheel c_extra_wheel
-t windows-wheel-is-a-stray-file c_windows_wheel
+t missing-windows-wheel c_missing_windows_wheel
+t windows-wheel-missing-from-registry c_windows_wheel_missing_from_registry
 t missing-windows-archive c_missing_windows_archive
 t token-only-in-header-never-in-argv c_token_only_in_header
 

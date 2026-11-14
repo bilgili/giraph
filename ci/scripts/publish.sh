@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publish the packages of a tag pipeline as a GitLab release (openspec publish-gitlab-release, D2 to D7),
-# and the two wheels to the PyPI registry of the project (openspec publish-uv-wheels, D7).
+# and the wheels to the PyPI registry of the project (openspec publish-uv-wheels, D7). The targets
+# come from `wheel.py triples` (openspec add-windows-wheel, D1).
 # Usage: publish.sh <dist-dir> <changelog-path>
 # Environment: CI_API_V4_URL CI_PROJECT_ID CI_JOB_TOKEN CI_COMMIT_TAG VERSION PRERELEASE (true|false)
 # The run commit is `git rev-parse HEAD` of the current directory, never CI_COMMIT_SHA.
@@ -44,17 +45,21 @@ dist=$(cd "$1" && pwd) || fail "'$1' is not a directory"
 changelog=$2
 [ -f "$changelog" ] || fail "'$changelog' is not a file"
 
-# Three archives (add-windows-target), but two wheels: the Windows build makes no wheel.
-archives=("giraph-$VERSION-aarch64-apple-darwin.tar.gz" "giraph-$VERSION-x86_64-pc-windows-msvc.tar.gz" "giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz")
-# The wheel names come from wheel.py, the only owner of the PEP 440 map and the platform tags (D3, D4).
+# wheel.py owns the targets, the PEP 440 map, and the platform tags (publish-uv-wheels D3, D4). Every
+# target has an archive and a wheel, so one list gives both (add-windows-wheel D1). No loop below
+# holds the count: each one runs over the indexes of `wheels`.
 pep=$(python3 -I "$here/wheel.py" pep440 "$VERSION") || fail "wheel.py pep440 $VERSION failed"
 [[ "$pep" =~ $re_pep ]] || fail "wheel.py pep440 $VERSION gave '$pep'"
-wheels=()
-for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+triples=$(python3 -I "$here/wheel.py" triples) || fail "wheel.py triples failed"
+archives=() wheels=()
+for t in $triples; do
+  [[ "$t" =~ ^[0-9a-z_]+(-[0-9a-z_]+)+$ ]] || fail "wheel.py triples gave '$t'"
+  archives+=("giraph-$VERSION-$t.tar.gz")
   w=$(python3 -I "$here/wheel.py" name "$VERSION" "$t") || fail "wheel.py name $VERSION $t failed"
   [[ "$w" =~ $re_file && "$w" == "giraph-$pep-py3-none-"*.whl ]] || fail "wheel.py name $VERSION $t gave '$w'"
   wheels+=("$w")
 done
+[ "${#wheels[@]}" -gt 0 ] || fail "wheel.py triples gave no target"
 want=$({
   for a in "${archives[@]}"; do echo "$a"; echo "$a.sha256"; done
   printf '%s\n' "${wheels[@]}"
@@ -75,7 +80,7 @@ for a in "${archives[@]}"; do
 done
 md5tool() { if command -v md5sum >/dev/null 2>&1; then md5sum "$@"; else md5 -r "$@"; fi; }
 wsha=() wmd5=()
-for i in 0 1; do
+for i in "${!wheels[@]}"; do
   w=${wheels[i]}
   [ -f "$dist/$w" ] || fail "$w is not a regular file"
   wsha[i]=$(sumtool "$dist/$w" | cut -d' ' -f1)
@@ -165,14 +170,14 @@ read_index() {
     printf '%s %s\n' "$n" "$d" >>"$tmp/index"
   done <"$tmp/links"
 }
-# D7.3: every link of the version names one of the two wheels, with the digest of this run. The digest
+# D7.3: every link of the version names one of the wheels, with the digest of this run. The digest
 # is the claim of the uploader; uv checks it against the bytes it downloads, so a file whose claim
 # copies our digest cannot install, and a file with its own true digest fails this check.
 wheel_check() {
   local n d i known
   while read -r n d; do
     known=
-    for i in 0 1; do
+    for i in "${!wheels[@]}"; do
       [ "$n" = "${wheels[i]}" ] || continue
       known=1
       [ "$d" = "${wsha[i]}" ] || fail "the PyPI registry holds $n with the SHA-256 $d, but this run built $n with ${wsha[i]}.
@@ -183,6 +188,7 @@ Delete the version $pep of the PyPI package giraph in the package registry of th
   done <"$tmp/index"
 }
 has_wheel() { grep -qxF "${wheels[$1]} ${wsha[$1]}" "$tmp/index"; } # has_wheel INDEX, after read_index
+has_all_wheels() { local i; for i in "${!wheels[@]}"; do has_wheel "$i" || return 1; done; }
 
 existing_release() { # D5: returns when there is no release; ends the script otherwise
   local code commit first i
@@ -195,18 +201,18 @@ existing_release() { # D5: returns when there is no release; ends the script oth
   commit=$(jq -r '.commit.id // empty' "$tmp/body") || fail "GET release $TAG: the answer is not JSON"
   first=$(jq -r '((.description // "") | split("\n")[0]) // ""' "$tmp/body")
   if [ "$commit" = "$run" ] && [ "$first" = "built from $run" ]; then
-    # D7.4: green only when the PyPI registry also holds both wheels of this run. The release is
+    # D7.4: green only when the PyPI registry also holds all wheels of this run. The release is
     # consistent here, so the advice must not be "delete the wheels": that breaks a good release.
     read_index
     : >"$tmp/why"
-    if ! (wheel_check) 2>"$tmp/why" || ! has_wheel 0 || ! has_wheel 1; then
+    if ! (wheel_check) 2>"$tmp/why" || ! has_all_wheels; then
       why=$(sed 's/^publish FAILED: //' "$tmp/why")
-      fail "the release $TAG exists for $run, but the PyPI registry does not hold both wheels of this pipeline.
-${why:-It does not hold ${wheels[0]} and ${wheels[1]} with the digests of this pipeline.}
+      fail "the release $TAG exists for $run, but the PyPI registry does not hold all wheels of this pipeline.
+${why:-It does not hold all of ${wheels[*]} with the digests of this pipeline.}
 Another pipeline of $run may have published the release and its wheels, or a person deleted the wheels. Nothing changed.
 If the published release and wheels are right, nothing is to do. To publish this pipeline instead, delete the release $TAG and the version $pep of the PyPI package giraph, then run the publish job again."
     fi
-    log "the release $TAG and both wheels exist for $run; nothing to do"
+    log "the release $TAG and all wheels exist for $run; nothing to do"
     exit 0
   fi
   fail "the release $TAG exists (commit '${commit:-nothing}', first line '$first'), not for this run ($run); nothing changed"
@@ -220,8 +226,8 @@ existing_release
 log "3b. read the simple index of giraph and check the wheels of $pep"
 read_index
 wheel_check
-present=("" "")
-for i in 0 1; do
+present=()
+for i in "${!wheels[@]}"; do
   if has_wheel "$i"; then present[i]=1; log "the PyPI registry holds ${wheels[i]} of this run; no upload"; fi
 done
 
@@ -234,8 +240,8 @@ for f in $files; do
 done
 
 log "4b. upload the wheels that the PyPI registry does not hold"
-for i in 0 1; do
-  [ -z "${present[i]}" ] || continue
+for i in "${!wheels[@]}"; do
+  [ -z "${present[i]:-}" ] || continue
   # The wheel name matches re_file, so it is safe in -F; the text fields go in literally.
   code=$(cd "$dist" && pypi_http POST "$api/packages/pypi" \
     --form-string ':action=file_upload' --form-string protocol_version=1 --form-string name=giraph \
@@ -247,10 +253,10 @@ done
 
 # 4c. A person can delete a wheel during the run, after step 3b saw it. Read the index again, as
 # step 5 reads the tag again (publish-uv-wheels D7). A delete between here and step 6 stays unseen.
-log "4c. read the simple index again: both wheels of this run must be there"
+log "4c. read the simple index again: all wheels of this run must be there"
 read_index
 wheel_check
-for i in 0 1; do
+for i in "${!wheels[@]}"; do
   has_wheel "$i" || fail "the PyPI registry does not hold ${wheels[i]} of this run after step 4b. A person deleted it during the run. Nothing is released. Run the publish job again."
 done
 

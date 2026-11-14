@@ -12,7 +12,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.
 - The GitLab release now has seven files: three archives, three checksum files, and `SHA256SUMS`.
-- The Windows package has no wheel. Install `giraph.exe` from the Windows archive. `uv tool install giraph` installs giraph on Linux and macOS only. The PyPI registry of the project holds two wheels for each version, one for Linux and one for macOS.
+- Add a wheel for the Windows target, `giraph-<version>-py3-none-win_amd64.whl`. `uv tool install giraph --default-index giraph=<URL>` now installs `giraph.exe` on Windows too. The PyPI registry of the project holds three wheels for each version, one for each package. The README, section "With uv", shows the PowerShell form of the credentials and `uv tool update-shell`.
+- On Windows, stop `giraph watch` and the query server before `uv tool upgrade giraph`. Windows locks a running exe, so the upgrade fails while one of them runs. Windows on ARM64 with an ARM64 Python gets no wheel. Use an x86_64 Python or the archive.
 
 ### Changed
 

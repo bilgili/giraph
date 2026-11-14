@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check a wheel by installing it with uv (OpenSpec publish-uv-wheels, design D6).
+# Check a wheel by installing it with uv (OpenSpec publish-uv-wheels, design D6; add-windows-wheel, D2).
 # Usage: smoke-wheel.sh <wheel> <archive>   (archive name: giraph-<version>-<triple>.tar.gz)
 # The install runs offline in empty directories, so no user or host uv state can change the result.
 set -euo pipefail
@@ -32,16 +32,37 @@ export UV_PYTHON_INSTALL_DIR="$tmp/python" XDG_DATA_HOME="$tmp/home/.local/share
 export XDG_CONFIG_HOME="$tmp/home/.config" XDG_CACHE_HOME="$tmp/home/.cache" XDG_BIN_HOME="$tmp/home/.local/bin"
 export UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never
 
-uv tool install --offline --no-index --find-links "$tmp/links" "giraph==$pv" || fail "uv could not install '$(basename "$wheel")'"
+# One branch on the triple: the binary name, the platform flag, and the check of the binary (D2).
+# The Windows wheel installs as a tool for the Windows platform on this host. smoke.sh already ran
+# the same bytes under Wine, so the byte comparison is the check of the installed file, and the
+# receipt shows that the uv tool code found giraph.exe as an executable.
+case "$triple" in
+  *-windows-*)
+    exe=giraph.exe platform=(--python-platform "$triple")
+    check_binary() {
+      grep -qF 'name = "giraph.exe"' "$tmp/tools/giraph/uv-receipt.toml" \
+        || fail "the uv receipt of giraph names no entry point giraph.exe"
+    }
+    ;;
+  *)
+    exe=giraph platform=()
+    check_binary() {
+      [ -x "$real" ] || fail "installed giraph is not executable"
+      flag=$("$installed" --version) || fail "installed 'giraph --version' exited with an error"
+      [ "$flag" = "giraph $version" ] || fail "installed 'giraph --version' prints '$flag', expected 'giraph $version'"
+    }
+    ;;
+esac
 
-installed="$tmp/bin/giraph"
-[ -e "$installed" ] || fail "uv installed no giraph in the bin directory"
+# ${a[@]+...}: an empty array under set -u in bash before 4.4.
+uv tool install ${platform[@]+"${platform[@]}"} --offline --no-index --find-links "$tmp/links" "giraph==$pv" \
+  || fail "uv could not install '$(basename "$wheel")'"
+
+installed="$tmp/bin/$exe"
+[ -e "$installed" ] || fail "uv installed no $exe in the bin directory"
 # uv may link the bin entry to the tool directory: compare the real file.
 real=$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$installed")
-[ -x "$real" ] || fail "installed giraph is not executable"
-
-flag=$("$installed" --version) || fail "installed 'giraph --version' exited with an error"
-[ "$flag" = "giraph $version" ] || fail "installed 'giraph --version' prints '$flag', expected 'giraph $version'"
-cmp -s "$real" "$tmp/x/$stem/giraph" || fail "installed binary differs from the binary of the archive"
+cmp -s "$real" "$tmp/x/$stem/$exe" || fail "installed $exe differs from the $exe of the archive"
+check_binary
 
 echo "smoke-wheel ok: $wheel"

@@ -21,7 +21,7 @@ An MCP (Model Context Protocol) server gives programs and agents queries over th
 - **Sharing.** `giraph push` and `giraph fetch` move a graph between clones. Each fetched tag passes a check first.
 - **Hooks and linked worktrees.** Four git hooks keep the graph current. Each linked worktree has its own state.
 - **Indexing without a graph repository.** `giraph index` prints the full delta of a tree and needs no graph repository.
-- **Packages for Linux, macOS, and Windows.** The release has a package for Linux x86_64, a package for macOS on Apple silicon, and a package for Windows 10 or newer on x86_64. uv installs the Linux and macOS packages as wheels. Windows has no wheel.
+- **Packages for Linux, macOS, and Windows.** The release has a package for Linux x86_64, a package for macOS on Apple silicon, and a package for Windows 10 or newer on x86_64. uv installs each package as a wheel.
 
 The full command-line reference is `docs/cli.md`. The list of changes is `CHANGELOG.md`.
 
@@ -73,16 +73,31 @@ giraph runs on Linux (x86_64), on macOS (Apple silicon), and on Windows 10 or ne
 
 ### With uv
 
-uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for Linux x86_64 and one wheel for macOS on Apple silicon. Windows has no wheel, so install giraph on Windows from the release package. The wheels hold the same binary as the archives, and they have the same system minimums. The first release with wheels is 1.0.1.
+uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for Linux x86_64, one wheel for macOS on Apple silicon, and one wheel for Windows x86_64. The wheels hold the same binary as the archives, and they have the same system minimums. The first release with wheels is 1.0.1. The first release with a Windows wheel is the first release after 1.0.1.
 
 ```bash
 UV_INDEX_GIRAPH_USERNAME=<user> UV_INDEX_GIRAPH_PASSWORD=<token> \
   uv tool install giraph --default-index giraph=https://gitlab.example.com/api/v4/projects/27/packages/pypi/simple
 ```
 
+On Windows, set the two variables in the PowerShell form, then run the same command:
+
+```powershell
+$env:UV_INDEX_GIRAPH_USERNAME = "<user>"
+$env:UV_INDEX_GIRAPH_PASSWORD = "<token>"
+uv tool install giraph --default-index giraph=https://gitlab.example.com/api/v4/projects/27/packages/pypi/simple
+uv tool update-shell
+```
+
+`uv tool update-shell` puts the bin directory of uv on `PATH`. Open a new terminal after it. On Windows these limits apply:
+
+- uv finds no Windows wheel for 1.0.1 or an older version. For those versions, install from the release package.
+- Windows on ARM64 with an ARM64 Python gets no wheel. Use an x86_64 Python, or install from the release package.
+- Windows locks a running `giraph.exe`. Stop `giraph watch` and the query server (`giraph mcp`) before `uv tool upgrade giraph`, because the upgrade fails while one of them runs.
+
 The project is private, so the registry needs a credential. Use a deploy token with the scope `read_package_registry`. A personal access token with the scope `read_api` also works, but it can read more.
 
-- Upgrade: `uv tool upgrade giraph`. uv remembers the index. uv stores no credential, so set the two variables again.
+- Upgrade: `uv tool upgrade giraph`. uv remembers the index. uv stores no credential, so set the two variables again. On Windows, stop `giraph watch` and the query server first.
 - Remove: `uv tool uninstall giraph`.
 - Run the query server without an install: `uvx --default-index giraph=<same URL> giraph mcp`. Set the two variables for this command too.
 
@@ -101,7 +116,7 @@ Run `giraph install`, `giraph init`, and `giraph watch` only from a `uv tool ins
 
 The Linux package needs glibc (the GNU C library) 2.39 or newer (Ubuntu 24.04 or newer, Debian 13 or newer). The macOS package needs macOS 14 or newer. On macOS, a browser download has a quarantine flag. Remove the flag with `xattr -d com.apple.quarantine giraph`. `docs/release.md` has the details.
 
-**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. The package needs Windows 10 version 1803 or newer, because `tar.exe` comes with version 1803. It needs no Visual C++ redistributable. Windows has no uv wheel, so `uv tool install giraph` does not work on Windows. Run these steps in PowerShell:
+**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. The package needs Windows 10 version 1803 or newer, because `tar.exe` comes with version 1803. It needs no Visual C++ redistributable. The uv install of the section "With uv" is the first way on Windows. To install from the package instead, run these steps in PowerShell:
 
 1. Download the archive and `SHA256SUMS` from the release page.
 2. Compute the checksum: `Get-FileHash -Algorithm SHA256 giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. In `cmd.exe`, run `certutil -hashfile <archive> SHA256` instead. Compare the result with the line for the archive in `SHA256SUMS`.

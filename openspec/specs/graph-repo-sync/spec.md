@@ -34,7 +34,7 @@ The ref `refs/tags/src/<sha>` in the graph repository SHALL be the link from sou
 - **THEN** after the hook run, the note on the new commit names the new commit and equals its tag
 
 ### Requirement: Hooks never block git
-Each hook SHALL call `giraph hook <name>` through a line that ends with `|| true`. The handler SHALL exit with status 0 in all cases. It SHALL write errors to `hook.log` in the state directory `<git dir>/giraph` of the worktree and one line to stderr. It SHALL do nothing when the source repository has no `giraph.graphRepo` key or the graph repository has no marker. It SHALL remove all `GIT_*` environment variables before it runs git. It SHALL hold the graph repository lock while it changes the graph repository. If it cannot get the lock in 5 seconds, it SHALL log and exit 0. The hook process SHALL run the sync work in a worker process in its own process group under a hard deadline, 20 seconds by default and set by `GIRAPH_DEADLINE_SECS`. At the deadline it SHALL kill the worker and all its children, release the lock, log one line, and exit 0, except while the worker runs a git command that takes a git lock file; such a command SHALL run until it ends or until the write deadline, three times the deadline. giraph SHALL NOT delete a git lock file. A git write that meets an existing git lock file SHALL fail, and the log line SHALL name the file and the command that removes it. A rerun for the same commit SHALL be a no-op except for the note and graph `HEAD` repair.
+Each hook SHALL call `giraph hook <name>` through a line that ends with `|| true`. The handler SHALL exit with status 0 in all cases. It SHALL write errors to `hook.log` in the state directory `<git dir>/giraph` of the worktree and one line to stderr. It SHALL do nothing when the source repository has no `giraph.graphRepo` key or the graph repository has no marker. It SHALL remove all `GIT_*` environment variables before it runs git. It SHALL hold the graph repository lock while it changes the graph repository. If it cannot get the lock in 5 seconds, it SHALL log and exit 0. The hook process SHALL run the sync work in a worker process in its own worker tree under a hard deadline, 20 seconds by default and set by `GIRAPH_DEADLINE_SECS`. The worker tree SHALL be a process group on Unix and a Job Object with the kill-on-close limit on Windows, and every process that the worker starts SHALL be in it. At the deadline it SHALL kill the worker and all its children, release the lock, log one line, and exit 0, except while the worker runs a git command that takes a git lock file; such a command SHALL run until it ends or until the write deadline, three times the deadline. `SIGINT`, `SIGTERM`, and `SIGHUP` on Unix, and the console control events on Windows, SHALL cancel the run and end the worker tree before the hook process exits. On Windows, a console close, a logoff, or a shutdown ends the hook process and its worker tree also inside a write section, and can leave a git lock file, as `SIGKILL` of the hook process does on Unix. giraph SHALL NOT delete a git lock file. A git write that meets an existing git lock file SHALL fail, and the log line SHALL name the file and the command that removes it. A rerun for the same commit SHALL be a no-op except for the note and graph `HEAD` repair.
 
 #### Scenario: Engine error
 - **WHEN** the extractor fails on a file during `post-checkout`
@@ -47,6 +47,14 @@ Each hook SHALL call `giraph hook <name>` through a line that ends with `|| true
 #### Scenario: Rerun
 - **WHEN** `giraph hook post-commit` runs twice for the same `HEAD`
 - **THEN** the graph repository has the same refs and objects after both runs
+
+#### Scenario: Ctrl+Break in a write section (Windows)
+- **WHEN** a user presses Ctrl+Break in the terminal while the worker runs a granted git write
+- **THEN** the git write runs to its end and the hook process then ends the worker tree
+
+#### Scenario: Killed supervisor (Windows)
+- **WHEN** a process ends the hook process with `TerminateProcess` while its worker runs
+- **THEN** Windows ends the worker and all its children
 
 ### Requirement: Sync on every invocation
 Every giraph hook run and every watcher cycle SHALL first delete a `WORKING.jsonl` whose base is not the source `HEAD`. Then it SHALL ensure a tag for each target commit and repair each target note. As its last step under the lock, it SHALL read the source `HEAD` again, delete a stale `WORKING.jsonl` again, and move the graph `HEAD` of the current worktree to the commit that `refs/tags/src/<HEAD>` names. A `HEAD` move that ran no hook SHALL be repaired by the next invocation.
@@ -97,11 +105,15 @@ Every giraph hook run and every watcher cycle SHALL first delete a `WORKING.json
 - **THEN** the handler writes no delta and creates no tag, and `git bisect` continues
 
 ### Requirement: Hook installation
-`giraph install` SHALL write the hooks in `core.hooksPath` if set, else in the hooks directory of the common directory. It SHALL refuse a `core.hooksPath` from global or system scope without `--force`. It SHALL append its line only to an existing hook whose first line names `sh`, `bash`, `dash`, or `zsh`, and SHALL refuse any other existing hook. It SHALL never replace an existing file. The hook line SHALL use the absolute path of the binary with a `PATH` fallback.
+`giraph install` SHALL write the hooks in `core.hooksPath` if set, else in the hooks directory of the common directory. It SHALL refuse a `core.hooksPath` from global or system scope without `--force`. It SHALL append its line only to an existing hook whose first line names `sh`, `bash`, `dash`, or `zsh`, and SHALL refuse any other existing hook. It SHALL never replace an existing file. The hook line SHALL use the absolute path of the binary with a `PATH` fallback. On Unix, a new hook SHALL have mode 0755. On Windows, the hook line SHALL write the binary path with `/` separators, and giraph SHALL set no file mode.
 
 #### Scenario: Python hook
 - **WHEN** `.git/hooks/post-commit` exists with the first line `#!/usr/bin/env python3`
 - **THEN** `giraph install` leaves the file unchanged and prints the reason
+
+#### Scenario: Windows binary path
+- **WHEN** `giraph install` runs on Windows from `C:\Users\a\bin\giraph.exe`
+- **THEN** each new hook line holds `GG='C:/Users/a/bin/giraph.exe'`
 
 ### Requirement: Linked worktrees
 The graph repository SHALL serve all worktrees of one source repository. Each source worktree SHALL map to its own graph worktree with its own `HEAD` and `WORKING.jsonl`. Tags, notes, objects, and the graph lock SHALL be shared. A giraph invocation SHALL create a missing graph worktree for its source worktree, and SHALL remove each graph worktree whose source worktree no longer exists.

@@ -129,7 +129,7 @@ fn cycle(repo: &GraphRepo) -> Result<bool> {
     let records = if dirty.is_empty() && base.fingerprint == fp {
         Records::default()
     } else {
-        let tree = Overlay::new(top.clone(), GitTree::open(src, &h0)?, dirty);
+        let tree = Overlay::new(top.clone(), GitTree::open(src, &h0)?, dirty)?;
         incremental(base, fp, &tree.changes(), &tree)?
     };
     if cfg!(feature = "test-seams")

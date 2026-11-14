@@ -21,7 +21,7 @@ An MCP (Model Context Protocol) server gives programs and agents queries over th
 - **Sharing.** `giraph push` and `giraph fetch` move a graph between clones. Each fetched tag passes a check first.
 - **Hooks and linked worktrees.** Four git hooks keep the graph current. Each linked worktree has its own state.
 - **Indexing without a graph repository.** `giraph index` prints the full delta of a tree and needs no graph repository.
-- **Packages for Linux and macOS.** The release has a package for Linux x86_64 and a package for macOS on Apple silicon.
+- **Packages for Linux, macOS, and Windows.** The release has a package for Linux x86_64, a package for macOS on Apple silicon, and a package for Windows 10 or newer on x86_64.
 
 The full command-line reference is `docs/cli.md`. The list of changes is `CHANGELOG.md`.
 
@@ -69,7 +69,7 @@ For Python and TypeScript, an import or a local definition decides if a call is 
 
 ## Install
 
-giraph runs on Linux (x86_64) and on macOS (Apple silicon). It needs `git` 2.31 or newer on `PATH`. Windows is not supported. On Windows, run the Linux package in WSL2 (Windows Subsystem for Linux).
+giraph runs on Linux (x86_64), on macOS (Apple silicon), and on Windows 10 or newer (x86_64). It needs `git` 2.31 or newer on `PATH`. On Windows, install Git for Windows 2.31 or newer.
 
 ### From a release package
 
@@ -79,6 +79,15 @@ giraph runs on Linux (x86_64) and on macOS (Apple silicon). It needs `git` 2.31 
 4. Put the `giraph` file in a directory on your `PATH`.
 
 The Linux package needs glibc (the GNU C library) 2.39 or newer (Ubuntu 24.04 or newer, Debian 13 or newer). The macOS package needs macOS 14 or newer. On macOS, a browser download has a quarantine flag. Remove it with `xattr -d com.apple.quarantine giraph`. `docs/release.md` has the details.
+
+**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. It needs Windows 10 (version 1803 or newer), which has `tar.exe`. It needs no Visual C++ redistributable. Run these steps in PowerShell:
+
+1. Download the archive and `SHA256SUMS` from the release page.
+2. Compute the checksum: `Get-FileHash -Algorithm SHA256 giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. In `cmd.exe`, run `certutil -hashfile <archive> SHA256`. Compare the result with the line for the archive in `SHA256SUMS`.
+3. Extract the archive: `tar -xzf giraph-<version>-x86_64-pc-windows-msvc.tar.gz`.
+4. Put `giraph.exe` in a directory on your `PATH`.
+
+The package is not signed, so Windows SmartScreen can warn about a browser download. The package has the default features only, and the feature `embed` is not available on Windows.
 
 ### From source
 
@@ -212,7 +221,7 @@ The watcher keeps `deltas/WORKING.jsonl` equal to the delta of your working tree
 | `giraph watch -d` | Starts a detached watcher and prints its process id (pid). |
 | `giraph watch --stop` | Stops the watcher and removes `WORKING.jsonl`. |
 
-Nothing starts the watcher for you. Each source worktree can have one watcher. A second start fails and names the running pid. The watcher keeps its files in `<git dir>/giraph`: a lock file, a stop socket, and a log.
+Nothing starts the watcher for you. Each source worktree can have one watcher. A second start fails and names the running pid. The watcher keeps its files in `<git dir>/giraph`: a lock file, a pid file, a stop channel (a socket on Unix, a named pipe on Windows), and a log.
 
 ## Share a graph
 

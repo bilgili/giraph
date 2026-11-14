@@ -21,12 +21,15 @@ for tool in jq cargo-about; do
 done
 
 # Neither value is an argument, so a wrong argument cannot mislabel an archive.
-triple=$(rustc -vV | sed -n 's/^host: //p')
+# The Windows job cross-builds on Linux and sets CARGO_BUILD_TARGET (design D12).
+triple=${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
 version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name=="giraph") | .version')
 case "$triple" in
-  x86_64-unknown-linux-gnu | aarch64-apple-darwin) ;;
-  *) echo "package.sh: unsupported host '$triple'. Packages exist for x86_64-unknown-linux-gnu and aarch64-apple-darwin only." >&2; exit 1 ;;
+  x86_64-unknown-linux-gnu | aarch64-apple-darwin | x86_64-pc-windows-msvc) ;;
+  *) echo "package.sh: unsupported target '$triple'. Packages exist for x86_64-unknown-linux-gnu, aarch64-apple-darwin, and x86_64-pc-windows-msvc only." >&2; exit 1 ;;
 esac
+exe=giraph
+case "$triple" in *-windows-*) exe=giraph.exe ;; esac
 name="giraph-$version-$triple"
 
 # Read by rustc and by the cc crate, so the binary and its C objects name the same floor (D1).
@@ -34,7 +37,16 @@ name="giraph-$version-$triple"
 # Keeps ._* entries out of the archive on macOS.
 export COPYFILE_DISABLE=1
 
-cargo build --release --locked -p giraph >&2
+# PACKAGE_CARGO names the cargo command (not CARGO, which cargo and cargo-xwin read). The Windows job sets it to "cargo xwin" (design D12).
+read -r -a cargo_cmd <<<"${PACKAGE_CARGO:-cargo}"
+build_args=(--release --locked -p giraph)
+# With a target, cargo writes to <target dir>/<triple>/release and not to <target dir>/release.
+reldir=release
+if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
+  build_args+=(--target "$triple")
+  reldir=$triple/release
+fi
+"${cargo_cmd[@]}" build "${build_args[@]}" >&2
 
 # CARGO_TARGET_DIR or a cargo config can move the target directory, so ask cargo.
 target=$(cargo metadata --no-deps --format-version 1 --locked | jq -r .target_directory)
@@ -60,15 +72,15 @@ if [ "$(uname -s)" = Darwin ]; then
         echo "package.sh: the C objects in $a have minos '$minos', not the floor $MACOS_MIN. The cc crate ignored MACOSX_DEPLOYMENT_TARGET." >&2
         exit 1
       }
-    done < <(find "$target/release/build" -path "*/$crate-*/out/$lib")
-    [ "$found" = 1 ] || { echo "package.sh: $lib of crate $crate is not under $target/release/build, so its floor is unchecked." >&2; exit 1; }
+    done < <(find "$target/$reldir/build" -path "*/$crate-*/out/$lib")
+    [ "$found" = 1 ] || { echo "package.sh: $lib of crate $crate is not under $target/$reldir/build, so its floor is unchecked." >&2; exit 1; }
   done
 fi
 
 stage="$out/$name"
 rm -rf "$stage"
 mkdir -p "$stage"
-install -m 0755 "$target/release/giraph" "$stage/giraph"
+install -m 0755 "$target/$reldir/$exe" "$stage/$exe"
 install -m 0644 THIRD_PARTY_NOTICES "$stage/THIRD_PARTY_NOTICES"
 [ -f LICENSE ] && install -m 0644 LICENSE "$stage/LICENSE"
 # Fails on a license that about.toml does not accept (D9). Scans the graph of the giraph package only.

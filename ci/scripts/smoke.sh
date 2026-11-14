@@ -13,7 +13,7 @@ archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 stem=$(basename "$archive")
 stem=${stem%.tar.gz}
 triple=
-for t in x86_64-unknown-linux-gnu aarch64-apple-darwin; do
+for t in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
   case "$stem" in giraph-*-"$t") triple=$t ;; esac
 done
 [ -n "$triple" ] || fail "archive name '$stem' is not giraph-<version>-<triple> for a release triple"
@@ -30,8 +30,10 @@ mkdir "$tmp/x"
 tar -xzf "$archive" -C "$tmp/x"
 [ "$(ls -A "$tmp/x")" = "$stem" ] || fail "top-level directory is not '$stem'"
 pkg="$tmp/x/$stem"
-bin="$pkg/giraph"
-[ -x "$bin" ] || fail "$stem/giraph is missing or not executable"
+exe=giraph
+case "$triple" in *-windows-*) exe=giraph.exe ;; esac
+bin="$pkg/$exe"
+[ -x "$bin" ] || fail "$stem/$exe is missing or not executable"
 for f in THIRD_PARTY_NOTICES THIRD_PARTY_LICENSES.md; do
   [ -f "$pkg/$f" ] || fail "$stem/$f is missing"
 done
@@ -58,6 +60,17 @@ case "$triple" in
       esac
     done <<<"$needed"
     ;;
+  x86_64-pc-windows-msvc)
+    grep -Eq 'PE32\+ executable.*x86-64' <<<"$kind" || fail "binary is not an x86-64 PE32+ executable: $kind"
+    # The static C runtime means no import of the Visual C++ or the universal C runtime (D12).
+    readobj=$(command -v llvm-readobj || find /usr/bin -name "llvm-readobj-*" 2>/dev/null | sort -V | tail -n 1) || true
+    [ -n "$readobj" ] || fail "llvm-readobj is missing"
+    imports=$("$readobj" --coff-imports "$bin" | sed -n 's/^ *Name: *//p')
+    [ -n "$imports" ] || fail "llvm-readobj found no import in the binary"
+    for dll in $WINDOWS_FORBIDDEN_IMPORTS; do
+      if grep -iq "^$dll" <<<"$imports"; then fail "binary imports '$dll', so the C runtime is not static"; fi
+    done
+    ;;
   aarch64-apple-darwin)
     grep -Eq 'Mach-O.*arm64' <<<"$kind" || fail "binary is not arm64 Mach-O: $kind"
     minos=$(otool -l "$bin" | awk '/LC_BUILD_VERSION/ {f=1} f && $1=="minos" {print $2; exit}')
@@ -73,7 +86,17 @@ case "$triple" in
     ;;
 esac
 
-# 3. Run the binary on a throw-away repository. Git reads no user or system config.
+# 3a. Windows: run the binary under Wine. Wine has no Git for Windows, so no git step runs (D13).
+if [ "$triple" = x86_64-pc-windows-msvc ]; then
+  command -v wine >/dev/null || fail "wine is missing"
+  export WINEDEBUG=-all WINEPREFIX="$tmp/wineprefix"
+  flag=$(wine "$bin" --version | tr -d '\r') || fail "'giraph.exe --version' exited with an error"
+  [ "$flag" = "giraph $version" ] || fail "'giraph.exe --version' prints '$flag', expected 'giraph $version'"
+  echo "smoke ok (Wine, no git): $archive"
+  exit 0
+fi
+
+# 3b. Unix: run the binary on a throw-away repository. Git reads no user or system config.
 repo="$tmp/repo"
 mkdir -p "$repo" "$tmp/home"
 printf 'def py_fn():\n    return 1\n' >"$repo/a.py"

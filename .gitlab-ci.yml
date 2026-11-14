@@ -1,6 +1,6 @@
 # Release pipeline on the self-hosted GitLab (OpenSpec changes gitlab-release-pipeline and
 # publish-gitlab-release).
-# A tag push runs the version check, the gate, both builds with their smoke tests, and
+# A tag push runs the version check, the gate, the three builds with their smoke tests, and
 # ci/scripts/publish.sh, which creates the GitLab release. A push to the default branch
 # runs the same jobs without the publish job. A pipeline started in the web UI is the dry
 # run: it builds and tests everything and publishes nothing.
@@ -59,6 +59,35 @@ variables:
     - export PATH="$CARGO_HOME/bin:$PATH"
     # Reads rust-toolchain.toml.
     - rustup toolchain install --no-self-update
+    - rustc --version
+
+# Windows jobs: cross-build on the Linux runner with cargo-xwin, and run the tests under Wine
+# (design D12, D13). Wine has no Git for Windows, so CI runs no integration test on Windows, and
+# Wine cannot test DACLs, console events, elevation, or the delete of an open file. Task 7.4 of
+# add-windows-target, the manual check in docs/release.md, closes that gap.
+# The image is pinned by the digest of the index of the tag `main` (2026-11-04).
+# The static C runtime (crt-static) means giraph.exe needs no Visual C++ redistributable.
+# XWIN_* pin the MSVC C runtime and the Windows SDK that cargo-xwin downloads, so a Microsoft
+# update cannot change a release build. They are the latest versions of Visual Studio 17.14.
+# A job that sets RUSTFLAGS replaces this value, so it repeats the crt-static flag.
+.windows:
+  image: messense/cargo-xwin@sha256:c6602bccbdf8a72247e986870a4a0044572d7c6dd575240f6ed3af7d3686cdf9
+  variables:
+    DEBIAN_FRONTEND: noninteractive
+    CARGO_BUILD_JOBS: "4"
+    CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+    RUSTFLAGS: -C target-feature=+crt-static
+    XWIN_ARCH: x86_64
+    XWIN_VERSION: "17"
+    XWIN_CRT_VERSION: 14.44.17.14
+    XWIN_SDK_VERSION: 10.0.26100
+    WINEDEBUG: -all
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends git curl jq file ca-certificates >/dev/null
+    # Reads rust-toolchain.toml.
+    - rustup toolchain install --no-self-update
+    - rustup target add x86_64-pc-windows-msvc
     - rustc --version
 
 # macOS jobs: the project runner on the Mac (shell executor, protected refs only). A fresh
@@ -161,6 +190,27 @@ test-macos:
     - !reference [.grammars, script]
     - cargo test --workspace --no-fail-fast --locked
 
+# Catches a Unix-only call in a new commit (design D13).
+clippy-windows:
+  stage: gate
+  extends: .windows
+  timeout: 60m
+  script:
+    - !reference [.grammars, script]
+    - cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
+
+# The unit tests of the library run under Wine. `--cfg wine` lets a test skip itself for a Wine
+# defect (design D13).
+test-windows:
+  stage: gate
+  extends: .windows
+  timeout: 60m
+  variables:
+    RUSTFLAGS: -C target-feature=+crt-static --cfg wine
+  script:
+    - !reference [.grammars, script]
+    - cargo xwin test --target x86_64-pc-windows-msvc -p giraph --lib --locked
+
 # --------------------------------------------------------------------- build
 
 build-linux:
@@ -185,6 +235,20 @@ build-macos:
     - archive=$(ci/scripts/package.sh dist-out)
     - ci/scripts/smoke.sh "$archive"
 
+build-windows:
+  stage: build
+  extends: [.windows, .package]
+  timeout: 90m
+  variables:
+    GIT_STRATEGY: clone
+    # package.sh builds with this command. It has its own name, because cargo and cargo-xwin read CARGO.
+    PACKAGE_CARGO: cargo xwin
+  script:
+    - !reference [.grammars, script]
+    - !reference [.cargo-about, script]
+    - archive=$(ci/scripts/package.sh dist-out)
+    - ci/scripts/smoke.sh "$archive"
+
 # --------------------------------------------------------------------- publish
 
 # Creates the GitLab release for the tag. Only for a tag push on a protected ref, never for
@@ -201,6 +265,8 @@ publish:
     - job: build-linux
       artifacts: true
     - job: build-macos
+      artifacts: true
+    - job: build-windows
       artifacts: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"

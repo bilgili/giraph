@@ -110,6 +110,7 @@ mkdist() { # mkdist [version]
   mkdir "$dist"
   echo mac "$v" >"$dist/giraph-$v-aarch64-apple-darwin.tar.gz"
   echo linux "$v" >"$dist/giraph-$v-x86_64-unknown-linux-gnu.tar.gz"
+  echo windows "$v" >"$dist/giraph-$v-x86_64-pc-windows-msvc.tar.gz"
   (cd "$dist" && for a in giraph-*.tar.gz; do hash256 "$a" >"$a.sha256"; done)
 }
 snapshot() { (cd "$dist" && find . -type f | LC_ALL=C sort | while read -r f; do hash256 "$f"; done); }
@@ -141,17 +142,17 @@ release_ok() {
   jq -e --arg n "$1" --arg t "$TAG" --rawfile notes "$2" --argjson want "$FIVE" \
     --arg base "http://127.0.0.1:$port/api/v4/projects/$PROJECT/packages/generic/giraph/$VERSION/" '
     .b | (has("ref") | not) and .name == $n and .tag_name == $t and .description == ($notes | rtrimstr("\n"))
-    and (.assets.links | length == 5 and all(.link_type == "package" and .url == $base + .name)
+    and (.assets.links | length == 7 and all(.link_type == "package" and .url == $base + .name)
          and ([.[].name] | sort) == $want)' <<<"$req" >/dev/null || die "the create request is wrong: $req"
   writes | tail -n 1 | jq -e '.m == "POST"' >/dev/null || die "the create is not the last write"
   rel | jq -e --arg c "$SHA" '.commit.id == $c' >/dev/null || die "the release has another commit"
 }
-# uploads_ok: the registry holds the five files with the right content, newest upload last.
+# uploads_ok: the registry holds the seven files with the right content, newest upload last.
 uploads_ok() {
-  local mac=giraph-$VERSION-aarch64-apple-darwin.tar.gz lin=giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz want have f
+  local mac=giraph-$VERSION-aarch64-apple-darwin.tar.gz win=giraph-$VERSION-x86_64-pc-windows-msvc.tar.gz lin=giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz want have f
   want=$({
-    for f in "$mac" "$mac.sha256" "$lin" "$lin.sha256"; do echo "$f $(hash256 <"$dist/$f" | cut -d' ' -f1)"; done
-    echo "SHA256SUMS $( (cd "$dist" && hash256 "$mac" "$lin") | hash256 | cut -d' ' -f1)"
+    for f in "$mac" "$mac.sha256" "$win" "$win.sha256" "$lin" "$lin.sha256"; do echo "$f $(hash256 <"$dist/$f" | cut -d' ' -f1)"; done
+    echo "SHA256SUMS $( (cd "$dist" && hash256 "$mac" "$win" "$lin") | hash256 | cut -d' ' -f1)"
   } | LC_ALL=C sort)
   have=$(state | jq -r --arg p "giraph/$VERSION/" '.packages | to_entries[] | select(.key | startswith($p))
     | "\(.key | ltrimstr($p)) \(.value | last)"' | LC_ALL=C sort)
@@ -168,7 +169,7 @@ c_first_publication() { # real 1.0.0 section of CHANGELOG.md
   start; mkdist; before=$(snapshot); run "$cl"
   succeeds; release_ok "$TAG" "$work/notes-real"; uploads_ok
   [ "$(snapshot)" = "$before" ] || die "the input directory changed"
-  [ "$(count '.m == "PUT"')" = 5 ] || die "not five uploads"
+  [ "$(count '.m == "PUT"')" = 7 ] || die "not seven uploads"
 }
 c_notes_quotes_backslashes() { start; mkdist; run; succeeds; release_ok "$TAG" "$work/notes-1.0.0"; uploads_ok; }
 c_rerun_same_commit() {
@@ -193,17 +194,17 @@ c_tag_at_other_commit() {
 c_tag_missing() { start; mkdist; ctl '{"tags": {}}'; run; fails_without_writes "does not exist"; }
 move_after() { ctl "$(jq -nc --argjson n "$1" --arg t "$TAG" --arg c "$OTHER" '{knobs: {move_tag: {after: $n, tag: $t, commit: $c}}}')"; }
 # The tag moves after the release read (request 2). publish.sh finds it only at step 5, after the
-# five uploads; tag-at-other-commit covers "fails before any write".
+# seven uploads; tag-at-other-commit covers "fails before any write".
 c_tag_moved_after_first_read() {
   start; mkdist; move_after 2; run; fails; no_create; says "points at '$OTHER'"
   [ "$(count '.m == "GET" and (.p | contains("/repository/tags/"))')" = 2 ] || die "the tag was not read twice"
 }
-c_tag_moved_between_uploads_and_create() { # after the fifth upload (request 7)
-  start; mkdist; move_after 7; run; fails; no_create; says "points at '$OTHER'"
-  [ "$(count '.m == "PUT"')" = 5 ] || die "not five uploads"
+c_tag_moved_between_uploads_and_create() { # after the seventh upload (request 9)
+  start; mkdist; move_after 9; run; fails; no_create; says "points at '$OTHER'"
+  [ "$(count '.m == "PUT"')" = 7 ] || die "not seven uploads"
 }
-c_create_answer_other_commit() { # after the second tag read (request 8): only step 7 can see it
-  start; mkdist; move_after 8; run; fails
+c_create_answer_other_commit() { # after the second tag read (request 10): only step 7 can see it
+  start; mkdist; move_after 10; run; fails
   says "created at commit '$OTHER'"; says "Delete the release $TAG and the tag $TAG in GitLab"; says "push the tag $TAG again"
   [ "$(count '.m == "POST"')" = 1 ] || die "no create request"
 }
@@ -280,8 +281,8 @@ c_token_only_in_header() { # over the logs and curl calls of every case above
     || die "a request did not carry the token in the JOB-TOKEN header"
 }
 
-FIVE=$(jq -nc --arg a "giraph-$VERSION-aarch64-apple-darwin.tar.gz" --arg b "giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
-  '[$a, $a + ".sha256", $b, $b + ".sha256", "SHA256SUMS"] | sort')
+FIVE=$(jq -nc --arg a "giraph-$VERSION-aarch64-apple-darwin.tar.gz" --arg b "giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz" --arg w "giraph-$VERSION-x86_64-pc-windows-msvc.tar.gz" \
+  '[$a, $a + ".sha256", $b, $b + ".sha256", $w, $w + ".sha256", "SHA256SUMS"] | sort')
 mkdir "$work/logs"
 total=0
 failed=0
@@ -298,8 +299,8 @@ t() { # t <case-name> <function>
   fi
 }
 prerelease_five() {
-  FIVE=$(jq -nc --arg a "giraph-1.0.0-rc.1-aarch64-apple-darwin.tar.gz" --arg b "giraph-1.0.0-rc.1-x86_64-unknown-linux-gnu.tar.gz" \
-    '[$a, $a + ".sha256", $b, $b + ".sha256", "SHA256SUMS"] | sort')
+  FIVE=$(jq -nc --arg a "giraph-1.0.0-rc.1-aarch64-apple-darwin.tar.gz" --arg b "giraph-1.0.0-rc.1-x86_64-unknown-linux-gnu.tar.gz" --arg w "giraph-1.0.0-rc.1-x86_64-pc-windows-msvc.tar.gz" \
+    '[$a, $a + ".sha256", $b, $b + ".sha256", $w, $w + ".sha256", "SHA256SUMS"] | sort')
   c_prerelease_name
 }
 

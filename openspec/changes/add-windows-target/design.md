@@ -199,7 +199,7 @@ Git for Windows runs each hook through its own `sh`, whatever the extension, so 
 - The archive is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. Windows 10 (version 1803 and later) has `tar.exe`, which reads it. One archive format keeps one code path in `package.sh` and `publish.sh`.
 - `package.sh` reads the target from `CARGO_BUILD_TARGET` when it is set, else from `rustc -vV`. The cross-build job sets `CARGO_BUILD_TARGET`. The spec rule "takes neither as an argument" stays.
 - `about.toml` adds the target, so `cargo about` lists the Windows-only crates.
-- `floors.sh` adds `WINDOWS_FORBIDDEN_IMPORTS="vcruntime140.dll msvcp140.dll api-ms-win-crt-"`. `smoke.sh` checks the import table with `llvm-readobj --coff-imports` and runs `giraph.exe --version` and `giraph.exe index` on a fixture tree under Wine.
+- `floors.sh` adds `WINDOWS_FORBIDDEN_IMPORTS="vcruntime140.dll msvcp140.dll api-ms-win-crt-"`. `smoke.sh` checks the import table with `llvm-readobj --coff-imports` and runs `giraph.exe --version` under Wine. `giraph index` runs git, and Wine has no Git for Windows, so the smoke test runs no index.
 - `cargo-xwin` downloads the MSVC (Microsoft Visual C++) C runtime and the Windows SDK (software development kit) from Microsoft and accepts their license. The job pins `XWIN_VERSION`, `XWIN_SDK_VERSION`, and `XWIN_CRT_VERSION`.
 
 ### D13. CI

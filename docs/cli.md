@@ -296,7 +296,7 @@ giraph watch [-d | --stop]
 
 **Behavior.**
 
-1. Each source worktree has at most one watcher. The watcher holds an exclusive lock on `watch.lock` in the state directory.
+1. Each source worktree has at most one watcher. The watcher holds an exclusive lock on `watch.lock` in the state directory. After it takes the lock, it writes its pid to `watch.pid`. The pid is for messages only, and giraph never sends a signal to it.
 2. The watcher watches the worktree top. Events within 200 ms form one cycle. A nonstop stream still gives a cycle within 1 second.
 3. A cycle runs as a child process, `watch --cycle`, under the deadline `GIRAPH_DEADLINE_SECS` (20 seconds by default). At the deadline giraph kills the cycle and its git child processes.
 4. A cycle repairs the tag of `HEAD`, then writes `deltas/WORKING.jsonl`. It deletes the file when the delta is empty.
@@ -304,15 +304,17 @@ giraph watch [-d | --stop]
 6. With the feature `embed`, a second thread checks the embed queue every 5 seconds. When the queue has data, it runs `giraph embed --queue` as a child process with the deadline `GIRAPH_EMBED_DEADLINE_SECS` (1800 seconds by default). After a failure it waits 1 second, doubling up to 300 seconds.
 7. A commit removes the working delta.
 
-**Foreground.** The watcher logs output lines of the form `<unix seconds>.<milliseconds> giraph watch: <message>` to standard error, for example `1794047889.929 giraph watch: idle`. It stops on SIGINT, SIGTERM, or SIGHUP. It deletes `WORKING.jsonl` and exits with status 0.
+**Foreground.** The watcher logs output lines of the form `<unix seconds>.<milliseconds> giraph watch: <message>` to standard error, for example `1794047889.929 giraph watch: idle`. It stops on SIGINT, SIGTERM, or SIGHUP. On Windows, it stops on Ctrl+C, Ctrl+Break, or a console close. It deletes `WORKING.jsonl` and exits with status 0.
 
-**Detached (`-d`).** giraph starts a child process in a new session. It waits up to 5 seconds for the child process to bind its stop socket. The child process writes its log to `watch.log` in the state directory. The log lines have the same form as the foreground lines, with milliseconds in the stamp. On success giraph prints:
+**Detached (`-d`).** giraph starts a child process in a new session. On Windows, the child process has a hidden console and a new process group. It waits up to 5 seconds for the child process to create its stop channel. The child process writes its log to `watch.log` in the state directory. The log lines have the same form as the foreground lines, with milliseconds in the stamp. On success giraph prints:
 
 ```
 watcher started (pid <pid>)
 ```
 
-**Stop (`--stop`).** giraph asks the watcher through the stop socket `watch.sock` and waits up to 5 seconds for the lock to become free. It deletes `WORKING.jsonl`. It prints `stopped watcher (pid <pid>)`, or `no watcher running` when no watcher holds the lock.
+**Stop channel.** On Unix, the stop channel is the socket `watch.sock` in the state directory. On Windows, it is a local named pipe. Its name holds a hash of the path of the state directory, so `watch.sock` does not exist on Windows. The pipe refuses remote clients. Each side checks that the other side runs as the same user.
+
+**Stop (`--stop`).** giraph asks the watcher through the stop channel and waits up to 5 seconds for the lock to become free. It deletes `WORKING.jsonl`. It prints `stopped watcher (pid <pid>)`, or `no watcher running` when no watcher holds the lock. It prints `pid unknown` when `watch.pid` is missing. A watcher of an older version wrote its pid to `watch.lock`.
 
 **Exit status.** 0 on success. 2 for a wrong command line. 1 on one of these errors:
 
@@ -321,7 +323,7 @@ watcher started (pid <pid>)
 - The watcher does not stop in time.
 - giraph cannot delete the working delta.
 
-**Side effects.** Creates the state directory with mode 0700. Creates `watch.lock`, `watch.sock`, and `watch.log` in it. Writes and deletes `deltas/WORKING.jsonl`. A cycle can create tags, git notes, and graph commits when `HEAD` has no tag. Nothing starts the watcher for you, and no hook starts it.
+**Side effects.** Creates the state directory with mode 0700. On Windows, it creates the directory with an access list for the current user, `SYSTEM`, and `Administrators` only. Creates `watch.lock`, `watch.pid`, `watch.log`, and on Unix `watch.sock` in it. Writes and deletes `deltas/WORKING.jsonl`. A cycle can create tags, git notes, and graph commits when `HEAD` has no tag. Nothing starts the watcher for you, and no hook starts it.
 
 **Example.**
 

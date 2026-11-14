@@ -39,7 +39,7 @@ dist=$(cd "$1" && pwd) || fail "'$1' is not a directory"
 changelog=$2
 [ -f "$changelog" ] || fail "'$changelog' is not a file"
 
-archives=("giraph-$VERSION-aarch64-apple-darwin.tar.gz" "giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz")
+archives=("giraph-$VERSION-aarch64-apple-darwin.tar.gz" "giraph-$VERSION-x86_64-pc-windows-msvc.tar.gz" "giraph-$VERSION-x86_64-unknown-linux-gnu.tar.gz")
 want=$(for a in "${archives[@]}"; do echo "$a"; echo "$a.sha256"; done | LC_ALL=C sort)
 have=$(find "$dist" -mindepth 1 -maxdepth 1 | sed 's|.*/||' | LC_ALL=C sort)
 [ "$have" = "$want" ] || fail "the directory must hold exactly these files, and nothing else:
@@ -130,7 +130,7 @@ check_tag
 log "3. read the release $TAG"
 existing_release
 
-log "4. upload the five files"
+log "4. upload the seven files"
 for f in $files; do
   src="$dist/$f"
   [ "$f" != SHA256SUMS ] || src="$tmp/SHA256SUMS"

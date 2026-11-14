@@ -6,6 +6,17 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. It needs Windows 10 and Git for Windows 2.31. The feature `embed` is not available on Windows. CI builds the package with `cargo-xwin` and runs the unit tests under Wine.
+- Add `watch.pid` in the state directory. The watcher writes its pid there after it takes `watch.lock`.
+
+### Changed
+
+- **Breaking:** The watcher no longer writes its pid to `watch.lock`. It writes the pid to `watch.pid`. A `giraph watch --stop` of this version prints `pid unknown` for a watcher of an older version. The stop itself still works.
+- The stop channel is a local named pipe on Windows. On Unix it stays the socket `watch.sock`.
+- The supervisor link fails closed on all platforms. A hook worker or watcher child that cannot open its link to the supervisor now refuses every write section and starts no git write.
+
 ## [1.0.0] - 2026-11-08
 
 This is the first release under the name giraph. It has the feature set of 0.13.0.

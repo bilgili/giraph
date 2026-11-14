@@ -24,17 +24,23 @@ pub struct Overlay {
     head: GitTree,
     dirty: BTreeSet<String>,
     rules: Rules,
+    /// Dirty paths whose index blob has CRLF (`i/crlf`, `i/mixed`), read once per cycle.
+    index_crlf: BTreeSet<String>,
 }
 
 impl Overlay {
-    /// Runs `git check-attr` and reads `core.autocrlf` once for the cycle (D10).
+    /// Runs `git check-attr`, `git ls-files --eol`, and reads `core.autocrlf`
+    /// once for the cycle (D10). `blob` then starts no process.
     pub fn new(top: PathBuf, head: GitTree, dirty: BTreeSet<String>) -> Result<Overlay> {
         let rules = clean_rules(&top, &dirty)?;
+        let auto: Vec<&str> = rules.iter().filter(|(_, a)| !**a).map(|(p, _)| p.as_str()).collect();
+        let index_crlf = index_crlf(&top, &auto)?;
         Ok(Overlay {
             top,
             head,
             dirty,
             rules,
+            index_crlf,
         })
     }
 
@@ -43,7 +49,7 @@ impl Overlay {
         let Some(&always) = self.rules.get(path) else {
             return b;
         };
-        if !always && !(is_text(&b) && !self.index_has_crlf(path)) {
+        if !always && !(is_text(&b) && !self.index_crlf.contains(path)) {
             return b;
         }
         let mut out = Vec::with_capacity(b.len());
@@ -54,12 +60,6 @@ impl Overlay {
         }
         std::mem::swap(&mut b, &mut out);
         b
-    }
-
-    /// The index blob of `path` has CRLF. No index blob (untracked) counts as no.
-    fn index_has_crlf(&self, path: &str) -> bool {
-        run(git(&self.top).args(["cat-file", "blob", &format!(":{path}")]), None)
-            .is_ok_and(|b| b.windows(2).any(|w| w == b"\r\n"))
     }
 
     fn on_disk(&self, path: &str) -> bool {
@@ -125,16 +125,62 @@ impl TreeView for Overlay {
     }
 }
 
-/// No NUL and no CR that is not followed by LF (git's `text=auto` test).
+/// git's `convert_is_binary` negated (`convert.c`, git 2.x, from memory): no lone
+/// CR, no NUL, and `printable >> 7 >= nonprintable`. CR and LF count as neither;
+/// BS, TAB, ESC, FF are printable; other bytes below 0x20 and DEL are not.
 fn is_text(b: &[u8]) -> bool {
-    !b.contains(&0)
-        && b.iter()
-            .enumerate()
-            .all(|(i, &c)| c != b'\r' || b.get(i + 1) == Some(&b'\n'))
+    let (mut printable, mut nonprintable) = (0usize, 0usize);
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'\r' if b.get(i + 1) != Some(&b'\n') => return false,
+            0 => return false,
+            b'\r' | b'\n' => {}
+            0x08 | b'\t' | 0x1b | 0x0c => printable += 1,
+            0..0x20 | 127 => nonprintable += 1,
+            _ => printable += 1,
+        }
+    }
+    (printable >> 7) >= nonprintable
+}
+
+/// The paths among `paths` whose index blob has CRLF, from `git ls-files --eol
+/// -z` (git's `has_crlf_in_index`): `i/crlf` and `i/mixed`. An untracked path is
+/// absent from the output. Argv chunks keep Windows under its command-line limit.
+fn index_crlf(top: &std::path::Path, paths: &[&str]) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    let mut rest = paths;
+    while !rest.is_empty() {
+        let (mut n, mut bytes) = (0, 0);
+        while n < rest.len() && (n == 0 || bytes + rest[n].len() < 16_000) {
+            bytes += rest[n].len() + 1;
+            n += 1;
+        }
+        let (chunk, tail) = rest.split_at(n);
+        rest = tail;
+        let out = run(
+            git(top)
+                .args(["--literal-pathspecs", "ls-files", "--eol", "-z", "--"])
+                .args(chunk),
+            None,
+        )?;
+        // Records: `i/<class> w/<class> attr/<attr>` TAB path NUL.
+        for rec in out.split(|b| *b == 0) {
+            let Some(t) = rec.iter().position(|b| *b == b'\t') else {
+                continue;
+            };
+            if matches!(
+                rec.strip_prefix(b"i/").and_then(|r| r.split(|b| *b == b' ').next()),
+                Some(b"crlf" | b"mixed")
+            ) {
+                found.insert(String::from_utf8_lossy(&rec[t + 1..]).into_owned());
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// One rule per dirty path that git may convert (D10), from `git check-attr -z
-/// --stdin text eol` and `core.autocrlf`. `-text` and unspecified-without-autocrlf
+/// --stdin text eol crlf` and `core.autocrlf`. `-text` and unspecified-without-autocrlf
 /// give no rule.
 fn clean_rules(top: &std::path::Path, dirty: &BTreeSet<String>) -> Result<Rules> {
     let mut rules = Rules::new();
@@ -144,7 +190,7 @@ fn clean_rules(top: &std::path::Path, dirty: &BTreeSet<String>) -> Result<Rules>
     let auto = run_opt(git(top).args(["config", "--get", "core.autocrlf"]))?
         .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "input" | "yes" | "on" | "1"));
     let mut c = git(top);
-    c.args(["check-attr", "-z", "--stdin", "text", "eol"])
+    c.args(["check-attr", "-z", "--stdin", "text", "eol", "crlf"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -169,15 +215,26 @@ fn clean_rules(top: &std::path::Path, dirty: &BTreeSet<String>) -> Result<Rules>
     }
     for p in dirty {
         let get = |a: &[u8]| attrs.get(&(p.as_bytes(), a)).copied().unwrap_or(b"unspecified");
-        let rule = match (get(b"text"), get(b"eol")) {
-            (b"unset", _) => None,
-            (b"set", _) | (b"unspecified", b"lf" | b"crlf") => Some(true),
-            (b"auto", _) => Some(false),
-            _ => auto.then_some(false),
-        };
+        let rule = decide(get(b"text"), get(b"crlf"), get(b"eol"), auto);
         if let Some(r) = rule {
             rules.insert(p.clone(), r);
         }
     }
     Ok(rules)
+}
+
+/// The one rule of git's attribute precedence: `text` first, then the legacy
+/// `crlf` (`-crlf` is `-text`, `crlf` is `text`, `crlf=input` is `eol=lf`),
+/// then `eol=`, then `core.autocrlf`. `text=input` converts always.
+fn decide(text: &[u8], crlf: &[u8], eol: &[u8], autocrlf: bool) -> Option<bool> {
+    match (text, crlf, eol) {
+        (b"unset", ..) => None,
+        (b"set" | b"input", ..) => Some(true),
+        (b"auto", ..) => Some(false),
+        (_, b"unset", _) => None,
+        (_, b"set" | b"input", _) => Some(true),
+        (_, b"auto", _) => Some(false),
+        (_, _, b"lf" | b"crlf") => Some(true),
+        _ => autocrlf.then_some(false),
+    }
 }

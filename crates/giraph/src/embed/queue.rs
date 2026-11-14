@@ -29,6 +29,9 @@ pub const LOCK: &str = "embed.lock";
 pub const MAX_BYTES: u64 = 1 << 20;
 /// The longest wait of [`append`] for the `flock` of `embed.queue`.
 pub const LOCK_WAIT: Duration = Duration::from_secs(1);
+/// The longest wait of [`drain`] for the `flock` of the sealed file. An appender
+/// holds it for one inode check, so a longer wait means a hung appender.
+const DRAIN_LOCK_WAIT: Duration = Duration::from_secs(30);
 /// Opens of `embed.queue` per line before [`append`] gives up (D7 step 3).
 const TRIES: u32 = 3;
 
@@ -48,7 +51,7 @@ fn lock_within(f: &File, wait: Duration) -> io::Result<()> {
             Err(TryLockError::WouldBlock) => {
                 return Err(io::Error::new(
                     ErrorKind::TimedOut,
-                    format!("{QUEUE} is locked for over 1 s"),
+                    format!("flock held for over {wait:?}"),
                 ));
             }
             Err(TryLockError::Error(e)) => return Err(e),
@@ -163,6 +166,12 @@ fn seal(dir: &Path) -> io::Result<bool> {
 /// that is not done. The caller loads no model and opens no store before
 /// `step` gets its first line (finding E9).
 pub fn drain(dir: &Path, step: &mut impl EmbedCommit) -> io::Result<Drained> {
+    drain_within(dir, step, DRAIN_LOCK_WAIT)
+}
+
+/// [`drain`] with a bound on the wait for the lock of the sealed file. On a
+/// timeout the error is `TimedOut` and `embed.queue.draining` stays for the next drain.
+fn drain_within(dir: &Path, step: &mut impl EmbedCommit, lock_wait: Duration) -> io::Result<Drained> {
     // Step 1.
     let lock = state::open(
         &dir.join(LOCK),
@@ -194,7 +203,8 @@ pub fn drain(dir: &Path, step: &mut impl EmbedCommit) -> io::Result<Drained> {
         // hold the lock of this file for its inode check: wait for it, so no
         // read meets a mandatory lock (add-windows-target D9, F-15).
         let f = state::open(&sealed, OpenOptions::new().read(true))?;
-        f.lock()?;
+        lock_within(&f, lock_wait)
+            .map_err(|e| io::Error::new(e.kind(), format!("{DRAINING} is not readable yet: {e}")))?;
         for line in BufReader::new(f).split(b'\n') {
             let line = line?;
             let s = String::from_utf8_lossy(&line);
@@ -338,6 +348,27 @@ mod tests {
         let e = append(&d, &sha(1)).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::TimedOut);
         assert!(start.elapsed() >= LOCK_WAIT && start.elapsed() < LOCK_WAIT * 3);
+    }
+
+    #[test]
+    fn drain_times_out_on_a_held_sealed_file_and_keeps_it() {
+        let (_t, d) = dir();
+        append(&d, &sha(0)).unwrap();
+        assert!(seal(&d).unwrap());
+        let held = File::open(d.join(DRAINING)).unwrap();
+        held.lock().unwrap();
+        let e = drain_within(&d, &mut Fake::default(), Duration::from_millis(100)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
+        drop(held);
+        assert_eq!(read(&d, DRAINING), format!("{}\n", sha(0)));
+        let mut f = Fake::default();
+        assert_eq!(
+            drain(&d, &mut f).unwrap(),
+            Drained::Done {
+                embedded: 1,
+                skipped: 0
+            }
+        );
     }
 
     #[test]

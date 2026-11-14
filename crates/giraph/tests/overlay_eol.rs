@@ -117,3 +117,68 @@ fn crlf_index_blob_is_unchanged() {
     };
     assert_eq!(a, b"a\r\nb\r\n");
 }
+
+#[test]
+fn legacy_crlf_unset_is_unchanged() {
+    check(AUTO, "*.txt -crlf\n", b"a\n", b"a\r\n", b"a\r\n");
+}
+
+#[test]
+fn legacy_crlf_input_converts() {
+    check(
+        &[("core.autocrlf", "false")],
+        "*.txt crlf=input\n",
+        b"a\n",
+        b"a\r\n",
+        b"a\n",
+    );
+}
+
+#[test]
+fn legacy_crlf_set_converts() {
+    check(&[("core.autocrlf", "false")], "*.txt crlf\n", b"a\n", b"a\r\n", b"a\n");
+}
+
+#[test]
+fn text_input_converts() {
+    check(
+        &[("core.autocrlf", "false")],
+        "*.txt text=input\n",
+        b"a\n",
+        b"a\r\n",
+        b"a\n",
+    );
+}
+
+#[test]
+fn mostly_binary_without_nul_is_unchanged() {
+    let mut disk: Vec<u8> = (0..400).map(|i| 1 + (i % 8) as u8).collect();
+    disk.extend_from_slice(b"ab\r\n");
+    check(AUTO, "", b"a\n", &disk, &disk);
+}
+
+#[test]
+fn mostly_text_with_few_control_bytes_converts() {
+    let mut disk = b"x".repeat(400);
+    disk.extend_from_slice(b"\x01\x02\r\n");
+    let mut want = disk.clone();
+    want.truncate(want.len() - 2);
+    want.push(b'\n');
+    check(AUTO, "", b"a\n", &disk, &want);
+}
+
+#[test]
+fn mixed_index_blob_is_unchanged() {
+    let e = Env::new();
+    let src = e.bare_source();
+    std::fs::write(src.join("a.txt"), b"a\r\nb\n").unwrap();
+    e.commit(&src, "one");
+    e.git(&src, &["config", "core.autocrlf", "true"]);
+    std::fs::write(src.join("a.txt"), b"a\r\nb\r\nc\r\n").unwrap();
+    let dirty: BTreeSet<String> = ["a.txt".to_string()].into();
+    let o = Overlay::new(src.clone(), GitTree::open(&src, "HEAD").unwrap(), dirty).unwrap();
+    let Some(Blob::Bytes(a)) = o.blob("a.txt").unwrap() else {
+        panic!("no blob")
+    };
+    assert_eq!(a, b"a\r\nb\r\nc\r\n");
+}

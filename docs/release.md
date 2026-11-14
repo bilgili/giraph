@@ -109,6 +109,11 @@ GitLab is the Community Edition at `gitlab.example.com`. It has no pull mirror, 
    Run both commands in the GitLab container: `ssh root@192.0.2.10 'pct exec 107 -- gitlab-rails runner "<command>"'`. GitLab keeps the old value in a cache for about one minute. After that, a read of a package that the project does not hold must answer 404, not 302.
 10. Register the name `giraph` on public PyPI. This stops another person from registering it.
 11. Create a deploy token for users in `root/giraph` (Settings, Repository, Deploy tokens). Give it the scope `read_package_registry` only. Give the user name and the token to the people who install with uv.
+12. Protect the PyPI package `giraph` in `root/giraph` (Settings, Packages and registries, Protected packages). Set the package type PyPI, the name pattern `giraph`, and the minimum role for push Maintainer. Then only a job of a pipeline that a Maintainer or Owner starts can upload a wheel. This was done on 2026-11-14 (rule 2). Check it:
+
+   ```bash
+   curl --header "PRIVATE-TOKEN: <token>" https://gitlab.example.com/api/v4/projects/27/packages/protection/rules
+   ```
 
 The publish job needs no variable and no secret. It uses the job token of the pipeline.
 
@@ -120,7 +125,7 @@ The job token of every job in a pipeline acts as the person who pushed the tag. 
 
 A person who can push a protected tag already controls the build scripts and the tests. The project accepts this risk. The setting in step 4 of the setup keeps the token on the GitLab host.
 
-The same job token can upload a wheel to the PyPI registry. A job token of any pipeline of the project can upload a wheel of a higher version, or a wheel of the same version with a tag that uv prefers. uv then installs that wheel for every person, also on `uv tool upgrade`. The wheel check detects a foreign file of the version of the run, during the run. It cannot see a later write or another version. The project accepts this risk, as for the generic files, but here the foreign file wins the resolution.
+The same job token can upload a wheel to the PyPI registry. A job token of any pipeline of the project can upload a wheel of a higher version, or a wheel of the same version with a tag that uv prefers. uv then installs that wheel for every person, also on `uv tool upgrade`. The wheel check detects a foreign file of the version of the run, during the run. It cannot see a later write or another version. The protection rule of setup step 12 limits this risk to the pipelines of a Maintainer or Owner. The project accepts the remaining risk, as for the generic files, but here the foreign file wins the resolution.
 
 A GitLab release is not immutable. A maintainer can change the release and the files in the package registry after publication. A bad release needs a new version or an edit by a maintainer.
 
@@ -154,6 +159,7 @@ A GitLab release is not immutable. A maintainer can change the release and the f
 - Retry the failed job from the page of the GitLab pipeline. A test that fails once on a slow runner can pass on the second run. Find the cause when it fails twice.
 - A retry of the publish job is safe when the tag is unchanged. The job uploads the files again. It creates the release only when no release exists. When a release exists for the same commit, the job ends with success and writes nothing.
 - If the publish job says to delete the release and the tag, and to push the tag again, the tag points at another commit than the release. Delete the release on the GitLab release page. Delete the tag on the GitLab tag page, because GitLab refuses to delete a protected tag with `git push`. Then push the tag again.
+- If a wheel upload fails with status 403, the person who pushed the tag has a role below Maintainer. The protection rule of setup step 12 refuses the upload. Let a Maintainer or Owner push the tag.
 - If an upload fails with status 400, the registry does not allow duplicate package files. A re-run after a partial upload then fails at the first file. Allow duplicate generic package files in the package settings, or delete the package files of that version in the package registry. Then retry the job.
 - A new pipeline for a tag whose wheels are uploaded fails at the wheel check. The new build makes new bytes, and the registry keeps the old wheels. The failed job writes nothing, so the generic files stay as they were.
   - If the release does not exist, delete that version of the PyPI package `giraph` in the package registry of `root/giraph`. Then run the publish job again.

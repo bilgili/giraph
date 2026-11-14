@@ -1,0 +1,1687 @@
+===== sany design.tla
+
+****** SANY2 Version 2.1 created 24 February 2014
+
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module design
+===== sany tree.tla
+
+****** SANY2 Version 2.1 created 24 February 2014
+
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/tree.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module tree
+===== sany stop.tla
+
+****** SANY2 Version 2.1 created 24 February 2014
+
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/stop.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module stop
+
+===== tlc design.tla -config design.cfg
+\* Recommended Windows design: two one-way named pipes (refusal half-closes as on Unix), reader thread, fail-closed link, kill-on-close, worker tree on its own hidden console. Supervisor crash and console events at any step. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Checking 2 branches of temporal properties for the complete state space with 13516 total distinct states at (2026-11-14 20:32:59)
+Finished checking temporal properties in 00s at 2026-11-14 20:32:59
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 5.9E-12
+22883 states generated, 6758 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 30.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:32:59)
+
+===== tlc design.tla -config design-nodeath.cfg
+\* Baseline: the recommended design with no supervisor death (no crash, no console event; cancel and deadline only). Expected: no error, with the strict NoEarlyLock of supervise.tla.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Checking 2 branches of temporal properties for the complete state space with 3314 total distinct states at (2026-11-14 20:33:00)
+Finished checking temporal properties in 00s at 2026-11-14 20:33:00
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.9E-13
+4876 states generated, 1657 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 29.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 2).
+Finished in 00s at (2026-11-14 20:33:00)
+
+===== tlc design.tla -config design-duplex.cfg
+\* D4 transport as written (one duplex pipe, closed flag) but with overlapped I/O, so a write never waits behind the reader. Expected: no error (no grant follows a refusal in the duplex transport).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Checking 2 branches of temporal properties for the complete state space with 13628 total distinct states at (2026-11-14 20:33:00)
+Finished checking temporal properties in 00s at 2026-11-14 20:33:00
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 5.9E-12
+22667 states generated, 6814 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 30.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:33:00)
+
+===== tlc design.tla -config m-noclosed.cfg
+\* Probe of the D4 closed flag: duplex link, overlapped I/O, no closed flag (every refused w gets a fresh n). Expected: no error: the refusal causes (cancel, deadline) never reset, so the flag does not carry NoGrantAfterRefusal.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Checking 2 branches of temporal properties for the complete state space with 13572 total distinct states at (2026-11-14 20:33:01)
+Finished checking temporal properties in 00s at 2026-11-14 20:33:01
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 5.8E-12
+22549 states generated, 6786 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 30.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:33:01)
+
+===== tlc design.tla -config m-syncio.cfg
+\* Mutant: D4 as written, literally: one synchronous duplex handle shared by the reader thread (ReadFile) and the main thread (WriteFile). Expected: Ends violated (the grant write waits forever behind the reader; the worker waits for the grant).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Checking temporal properties for the complete state space with 1462 total distinct states at (2026-11-14 20:33:02)
+Error: Temporal properties were violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 2: <REnter line 146, col 11 to line 147, col 52 of module design>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 3: <Request line 124, col 5 to line 128, col 46 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<"w">>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 4: <RGot line 148, col 9 to line 150, col 40 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<"w">>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 5: <REnter line 146, col 11 to line 147, col 52 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<"w">>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 6: <ReadByte line 160, col 5 to line 177, col 59 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "wg"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 7: <WExpire line 90, col 12 to line 91, col 65 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = TRUE
+/\ cancel = FALSE
+/\ spc = "wg"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 8: <Deadline line 88, col 13 to line 89, col 65 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = TRUE
+/\ cancel = FALSE
+/\ spc = "wg"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 9: <Cancel line 94, col 11 to line 95, col 63 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = TRUE
+/\ cancel = TRUE
+/\ spc = "wg"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 10: Stuttering
+Finished checking temporal properties in 00s at 2026-11-14 20:33:02
+4221 states generated, 1462 distinct states found, 0 states left on queue.
+Finished in 00s at (2026-11-14 20:33:02)
+
+===== tlc design.tla -config m-syncio-answered.cfg
+\* Mutant: as m-syncio. Expected: Answered violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Checking temporal properties for the complete state space with 1462 total distinct states at (2026-11-14 20:33:03)
+Error: Temporal properties were violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 2: <REnter line 146, col 11 to line 147, col 52 of module design>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 3: <Deadline line 88, col 13 to line 89, col 65 of module design>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 4: <Cancel line 94, col 11 to line 95, col 63 of module design>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 5: <Request line 124, col 5 to line 128, col 46 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<"w">>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 6: <RGot line 148, col 9 to line 150, col 40 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<"w">>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 7: <ReadByte line 160, col 5 to line 177, col 59 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "wn"
+/\ closed = TRUE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = TRUE
+/\ sec = FALSE
+
+State 8: <REnter line 146, col 11 to line 147, col 52 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "wn"
+/\ closed = TRUE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = TRUE
+/\ sec = FALSE
+
+State 9: Stuttering
+Finished checking temporal properties in 00s at 2026-11-14 20:33:03
+4221 states generated, 1462 distinct states found, 0 states left on queue.
+Finished in 00s at (2026-11-14 20:33:03)
+
+===== tlc design.tla -config m-failopen.cfg
+\* Mutant: worker_init as today: a worker whose link open fails treats begin_write as a no-op. Expected: GitInsideSection violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant GitInsideSection is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "none"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 2: <Request line 124, col 5 to line 128, col 46 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "none"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "git"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+292 states generated, 142 distinct states found, 39 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 4).
+Finished in 00s at (2026-11-14 20:33:03)
+
+===== tlc design.tla -config m-failopen-lock.cfg
+\* Mutant: as m-failopen. Expected: NoEarlyLockUnlessKilled violated (the deadline kill hits an unguarded git write).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoEarlyLockUnlessKilled is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "none"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 2: <Request line 124, col 5 to line 128, col 46 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "none"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "git"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 3: <Deadline line 88, col 13 to line 89, col 65 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "none"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "git"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 4: <EndRead line 184, col 12 to line 185, col 80 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "none"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "decide"
+/\ closed = FALSE
+/\ wpc = "git"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 5: <Decide line 189, col 5 to line 196, col 89 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "none"
+/\ evt = "none"
+/\ glock = TRUE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "done"
+/\ closed = TRUE
+/\ wpc = "dead"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+888 states generated, 370 distinct states found, 64 states left on queue.
+The depth of the complete state graph search is 10.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:33:04)
+
+===== tlc design.tla -config m-nokill.cfg
+\* Mutant: no kill-on-close limit and no other parent-death guard. Expected: NoOrphan violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoOrphan is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 2: <Deadline line 88, col 13 to line 89, col 65 of module design>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 3: <Crash line 116, col 10 to line 117, col 52 of module design>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = FALSE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+9 states generated, 8 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+Finished in 00s at (2026-11-14 20:33:04)
+
+===== tlc design.tla -config m-sharedconsole.cfg
+\* Mutant: D2/D3 as written: the worker tree shares the console of the supervisor (CREATE_NEW_PROCESS_GROUP only). Ctrl+Break or close reaches git inside a section. Expected: NoEarlyLockUnlessKilled violated with the supervisor alive.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoEarlyLockUnlessKilled is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 2: <REnter line 146, col 11 to line 147, col 52 of module design>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 3: <Request line 124, col 5 to line 128, col 46 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<"w">>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 4: <RGot line 148, col 9 to line 150, col 40 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<"w">>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 5: <ReadByte line 160, col 5 to line 177, col 59 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "wg"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 6: <WriteG line 179, col 11 to line 180, col 73 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "g"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 7: <Deadline line 88, col 13 to line 89, col 65 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "g"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 8: <Await line 132, col 5 to line 135, col 85 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "git"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 9: <ConsoleEvt line 101, col 5 to line 105, col 75 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "break"
+/\ glock = TRUE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = TRUE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "dead"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+2653 states generated, 995 distinct states found, 160 states left on queue.
+The depth of the complete state graph search is 14.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:33:05)
+
+===== tlc design.tla -config m-close.cfg
+\* D3 residual with the fix: own console for the tree, no crash. A console close ends the supervisor after its 5 s budget; kill-on-close ends an open section. Expected: NoEarlyLock (strict) violated: an accepted exception that the spec must state.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoEarlyLock is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ killed = FALSE
+/\ reqs = 0
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "work"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 2: <Request line 124, col 5 to line 128, col 46 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<"w">>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 3: <REnter line 146, col 11 to line 147, col 52 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "reading"
+/\ pipe = <<"w">>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 4: <RGot line 148, col 9 to line 150, col 40 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<"w">>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = FALSE
+
+State 5: <ReadByte line 160, col 5 to line 177, col 59 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "none"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = FALSE
+/\ spc = "wg"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 6: <ConsoleEvt line 101, col 5 to line 105, col 75 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "close"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "wg"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 7: <WriteG line 179, col 11 to line 180, col 73 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "close"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "wait"
+/\ grant = "g"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 8: <Await line 132, col 5 to line 135, col 85 of module design>
+/\ killed = FALSE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "close"
+/\ glock = FALSE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = TRUE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "git"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+State 9: <Forced line 119, col 11 to line 120, col 52 of module design>
+/\ killed = TRUE
+/\ reqs = 1
+/\ link = "ok"
+/\ evt = "close"
+/\ glock = TRUE
+/\ rd = "idle"
+/\ pipe = <<>>
+/\ salive = FALSE
+/\ gar = FALSE
+/\ chan = <<>>
+/\ late = FALSE
+/\ wexp = FALSE
+/\ cancel = TRUE
+/\ spc = "read"
+/\ closed = FALSE
+/\ wpc = "dead"
+/\ grant = "none"
+/\ refused = FALSE
+/\ sec = TRUE
+
+4119 states generated, 1327 distinct states found, 242 states left on queue.
+The depth of the complete state graph search is 16.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:33:06)
+
+===== tlc tree.tla -config tree.cfg
+\* D2 hook flow as designed: suspended spawn, assign, resume; non-inheritable job handle; kill-on-close. Crash at every step. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.1E-17
+31 states generated, 22 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 4).
+Finished in 00s at (2026-11-14 20:33:06)
+
+===== tlc tree.tla -config tree-detach.cfg
+\* D6 detach flow as designed: release() clears kill-on-close, then closes the handle. Crash at every step. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.5E-16
+106 states generated, 60 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 12.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:33:07)
+
+===== tlc tree.tla -config m-tree-plainspawn.cfg
+\* Mutant: assign after a plain spawn (no CREATE_SUSPENDED). Expected: AllInJob and NoOrphan violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoOrphan is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = FALSE
+/\ sh = FALSE
+/\ sp = "start"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 2: <CreateJob line 62, col 14 to line 63, col 47 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "job"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 3: <Spawn line 64, col 10 to line 66, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "spawned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 4: <LSpawn line 74, col 11 to line 75, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "spawned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "run"
+
+State 5: <Crash line 98, col 10 to line 99, col 37 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = FALSE
+/\ sp = "spawned"
+/\ salive = FALSE
+/\ dj = FALSE
+/\ ds = "run"
+
+89 states generated, 65 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 10.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:33:07)
+
+===== tlc tree.tla -config m-tree-inherit.cfg
+\* Mutant: an inheritable job handle (a member holds a copy). Expected: NoOrphan violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoOrphan is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = FALSE
+/\ sh = FALSE
+/\ sp = "start"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 2: <CreateJob line 62, col 14 to line 63, col 47 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "job"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 3: <Spawn line 64, col 10 to line 66, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "susp"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "spawned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 4: <Assign line 67, col 11 to line 68, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "susp"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "assigned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 5: <Resume line 69, col 11 to line 71, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "running"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 6: <Crash line 98, col 10 to line 99, col 37 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = FALSE
+/\ sp = "running"
+/\ salive = FALSE
+/\ dj = FALSE
+/\ ds = "none"
+
+31 states generated, 26 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (2026-11-14 20:33:08)
+
+===== tlc tree.tla -config m-tree-nokill.cfg
+\* Mutant: no kill-on-close limit. Expected: NoOrphan violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoOrphan is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = FALSE
+/\ sh = FALSE
+/\ sp = "start"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 2: <CreateJob line 62, col 14 to line 63, col 47 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = FALSE
+/\ sh = TRUE
+/\ sp = "job"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 3: <Spawn line 64, col 10 to line 66, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "susp"
+/\ klim = FALSE
+/\ sh = TRUE
+/\ sp = "spawned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 4: <Assign line 67, col 11 to line 68, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "susp"
+/\ klim = FALSE
+/\ sh = TRUE
+/\ sp = "assigned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 5: <Resume line 69, col 11 to line 71, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "run"
+/\ klim = FALSE
+/\ sh = TRUE
+/\ sp = "running"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 6: <Crash line 98, col 10 to line 99, col 37 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "run"
+/\ klim = FALSE
+/\ sh = FALSE
+/\ sp = "running"
+/\ salive = FALSE
+/\ dj = FALSE
+/\ ds = "none"
+
+31 states generated, 26 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (2026-11-14 20:33:09)
+
+===== tlc tree.tla -config m-tree-release.cfg
+\* Mutant: release() closes the handle without clearing kill-on-close. Expected: DaemonKept violated.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant DaemonKept is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = FALSE
+/\ sh = FALSE
+/\ sp = "start"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 2: <CreateJob line 62, col 14 to line 63, col 47 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "job"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 3: <Spawn line 64, col 10 to line 66, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "susp"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "spawned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 4: <Assign line 67, col 11 to line 68, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "susp"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "assigned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 5: <Resume line 69, col 11 to line 71, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "running"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 6: <LSpawn line 74, col 11 to line 75, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "running"
+/\ salive = TRUE
+/\ dj = TRUE
+/\ ds = "run"
+
+State 7: <Ready line 86, col 10 to line 87, col 57 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "ready"
+/\ salive = TRUE
+/\ dj = TRUE
+/\ ds = "run"
+
+State 8: <Clear line 90, col 10 to line 91, col 51 of module tree>
+/\ rk = FALSE
+/\ lj = TRUE
+/\ ls = "run"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "cleared"
+/\ salive = TRUE
+/\ dj = TRUE
+/\ ds = "run"
+
+State 9: <Release line 92, col 12 to line 93, col 41 of module tree>
+/\ rk = TRUE
+/\ lj = TRUE
+/\ ls = "dead"
+/\ klim = TRUE
+/\ sh = FALSE
+/\ sp = "released"
+/\ salive = TRUE
+/\ dj = TRUE
+/\ ds = "dead"
+
+72 states generated, 45 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 11.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 4).
+Finished in 00s at (2026-11-14 20:33:09)
+
+===== tlc tree.tla -config m-tree-leak.cfg
+\* Residual gap of D2 as designed: a supervisor death between spawn and assign. Expected: NoSuspendedLeak violated (accepted gap, review F-09).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoSuspendedLeak is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = FALSE
+/\ sh = FALSE
+/\ sp = "start"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 2: <CreateJob line 62, col 14 to line 63, col 47 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "none"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "job"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 3: <Spawn line 64, col 10 to line 66, col 53 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "susp"
+/\ klim = TRUE
+/\ sh = TRUE
+/\ sp = "spawned"
+/\ salive = TRUE
+/\ dj = FALSE
+/\ ds = "none"
+
+State 4: <Crash line 98, col 10 to line 99, col 37 of module tree>
+/\ rk = FALSE
+/\ lj = FALSE
+/\ ls = "susp"
+/\ klim = TRUE
+/\ sh = FALSE
+/\ sp = "spawned"
+/\ salive = FALSE
+/\ dj = FALSE
+/\ ds = "none"
+
+31 states generated, 22 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 4).
+Finished in 00s at (2026-11-14 20:33:10)
+
+===== tlc stop.tla -config stop.cfg
+\* D5 with the review fixes: SID check on both sides, next instance before serving. Squatter of another user present. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.9E-18
+15 states generated, 6 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (2026-11-14 20:33:10)
+
+===== tlc stop.tla -config m-stop-nosid.cfg
+\* Mutant: the client does not check the user of the server. Expected: NoFalseLive violated (a squatter answers Live).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoFalseLive is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ owner = "none"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "off"
+
+State 2: <Squat line 49, col 10 to line 50, col 47 of module stop>
+/\ owner = "other"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "off"
+
+State 3: <Probe line 73, col 5 to line 78, col 38 of module stop>
+/\ owner = "other"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = TRUE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "off"
+
+15 states generated, 8 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (2026-11-14 20:33:11)
+
+===== tlc stop.tla -config m-stop-lapse.cfg
+\* Mutant: the daemon creates its next instance only after the served one closes. Expected: NoFalseNotLive violated (busy pipe, the 100 ms wait ends: NotLive).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant NoFalseNotLive is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ owner = "none"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "off"
+
+State 2: <Start line 42, col 5 to line 46, col 39 of module stop>
+/\ owner = "daemon"
+/\ nb = 0
+/\ nl = 1
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "live"
+
+State 3: <Hold line 53, col 9 to line 55, col 46 of module stop>
+/\ owner = "daemon"
+/\ nb = 1
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "live"
+
+State 4: <Free line 58, col 9 to line 60, col 43 of module stop>
+/\ owner = "none"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "live"
+
+State 5: <Probe line 73, col 5 to line 78, col 38 of module stop>
+/\ owner = "none"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = TRUE
+/\ pw = FALSE
+/\ wd = "live"
+
+36 states generated, 16 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (2026-11-14 20:33:12)
+
+===== tlc stop.tla -config m-stop-lapse-squat.cfg
+\* Mutant: as m-stop-lapse. Expected: StopChannelKept violated (the name lapses and another user takes it while the watcher runs).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Computing initial states...
+Error: Invariant StopChannelKept is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ owner = "none"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "off"
+
+State 2: <Start line 42, col 5 to line 46, col 39 of module stop>
+/\ owner = "daemon"
+/\ nb = 0
+/\ nl = 1
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "live"
+
+State 3: <Hold line 53, col 9 to line 55, col 46 of module stop>
+/\ owner = "daemon"
+/\ nb = 1
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "live"
+
+State 4: <Free line 58, col 9 to line 60, col 43 of module stop>
+/\ owner = "none"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "live"
+
+State 5: <Squat line 49, col 10 to line 50, col 47 of module stop>
+/\ owner = "other"
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ fneg = FALSE
+/\ pw = FALSE
+/\ wd = "live"
+
+37 states generated, 23 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 20:33:12)

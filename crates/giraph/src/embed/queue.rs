@@ -480,6 +480,7 @@ mod tests {
     /// Task 5.5: appenders race a drain that seals in a loop. Every line
     /// whose append succeeded is embedded or still in a queue file.
     #[test]
+    #[cfg_attr(windows, ignore = "the embed feature is not supported on Windows (design Non-Goals)")]
     fn stress_concurrent_appends_and_drains() {
         let (_t, d) = dir();
         let stop = Arc::new(AtomicBool::new(false));

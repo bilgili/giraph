@@ -84,13 +84,23 @@ mod tests {
 
     #[test]
     fn each_source_wins_over_the_next() {
-        let sq = |p: &str| Some(VectorUrl::Sqlite { path: Some(p.into()) });
-        assert_eq!(
-            select(Some("sqlite:/a"), Some("sqlite:/b"), Some("sqlite:/c")),
-            Ok(sq("/a"))
-        );
-        assert_eq!(select(None, Some("sqlite:/b"), Some("sqlite:/c")), Ok(sq("/b")));
-        assert_eq!(select(None, None, Some("sqlite:/c")), Ok(sq("/c")));
+        // Absolute paths of this platform (design D8).
+        let p = |n: &str| {
+            if cfg!(windows) {
+                format!(r"C:\{n}")
+            } else {
+                format!("/{n}")
+            }
+        };
+        let u = |n: &str| format!("sqlite:{}", p(n));
+        let sq = |n: &str| {
+            Some(VectorUrl::Sqlite {
+                path: Some(p(n).into()),
+            })
+        };
+        assert_eq!(select(Some(&u("a")), Some(&u("b")), Some(&u("c"))), Ok(sq("a")));
+        assert_eq!(select(None, Some(&u("b")), Some(&u("c"))), Ok(sq("b")));
+        assert_eq!(select(None, None, Some(&u("c"))), Ok(sq("c")));
         assert_eq!(select(None, None, None), Ok(None));
         assert!(select(None, None, Some("sqlite:rel")).is_err());
         assert!(select(None, None, Some("mysql://h/db")).is_err());

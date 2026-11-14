@@ -481,9 +481,12 @@ pub fn private_dir(d: &Path) -> io::Result<PathBuf> {
 
 /// Opens `path` with `opts`, `O_NOFOLLOW`, and `O_NONBLOCK` (so a FIFO at
 /// the path cannot block the open; a regular file ignores the flag); new
-/// files get mode 0600.
+/// files get mode 0600. Never truncates: a truncate of `opts` is cleared,
+/// because on Windows it would act before the link check (F-14); a caller
+/// that wants an empty file calls `set_len(0)`.
 pub fn open_private(path: &Path, opts: &mut OpenOptions) -> io::Result<File> {
-    opts.mode(0o600)
+    opts.truncate(false)
+        .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
 }

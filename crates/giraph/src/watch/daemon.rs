@@ -130,14 +130,9 @@ fn serve_ready(repo: &GraphRepo, exe: &Path, ready: &mut Ready) -> Result<()> {
         }
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
-    writeln!(
-        state::open(
-            &dir.join(PID),
-            OpenOptions::new().write(true).create(true).truncate(true)
-        )?,
-        "{}",
-        std::process::id()
-    )?;
+    let mut pid = state::open(&dir.join(PID), OpenOptions::new().write(true).create(true))?;
+    pid.set_len(0)?;
+    writeln!(pid, "{}", std::process::id())?;
     if cfg!(feature = "test-seams")
         && let Some(ms) = std::env::var("GIRAPH_WATCH_PAUSE_STARTUP_MS")
             .ok()

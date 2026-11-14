@@ -242,47 +242,116 @@ impl Drop for Writing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::path::Path;
+    use std::process::Stdio;
+
     use super::*;
 
+    /// The steps of the self-exec worker ([`worker_helper`]).
+    const STEPS: &str = "GIRAPH_TEST_STEPS";
+    /// The steps of the process that a `spawn` step starts.
+    const CHILD_STEPS: &str = "GIRAPH_TEST_CHILD_STEPS";
+
+    /// The test binary itself as a worker that runs `steps`, `;`-separated
+    /// (see [`worker_helper`]). `child` are the steps of the process that a
+    /// `spawn` step starts. No `sh`, so the tests run on every platform.
+    pub(crate) fn helper(steps: &str, child: &str) -> Command {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "supervise::tests::worker_helper", "--ignored"])
+            .env(STEPS, steps)
+            .env(CHILD_STEPS, child)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        c
+    }
+
+    /// Waits at most 20 s for the file `p`.
+    pub(crate) fn wait_for(p: &Path) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !p.exists() {
+            assert!(Instant::now() < end, "{} did not appear", p.display());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn at(d: &Path, n: &str) -> String {
+        d.join(n).display().to_string()
+    }
+
+    /// The worker of the self-exec tests. Steps: `init` ([`worker_init`]),
+    /// `sleep:<ms>`, `touch:<path>`, `wait:<path>`, `write` (a granted
+    /// [`begin_write`], else exit 9), `end` (closes the section), `deny` (a
+    /// refused `begin_write`), `spawn` (the `child` steps, not waited for),
+    /// `exit:<code>` (no destructors, so no `c`).
     #[test]
-    fn kills_the_whole_group_at_the_deadline() {
-        let mut c = Command::new("sh");
-        // The grandchild `sleep` would outlive a kill of `sh` alone.
-        c.args(["-c", "sleep 987653 & wait"]);
+    #[ignore = "the worker of the self-exec tests; runs only through `helper`"]
+    fn worker_helper() {
+        let Ok(steps) = std::env::var(STEPS) else { return };
+        let mut section = None;
+        for step in steps.split(';') {
+            let (op, arg) = step.split_once(':').unwrap_or((step, ""));
+            match op {
+                "init" => worker_init(),
+                "sleep" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap())),
+                "touch" => drop(File::create(arg).unwrap()),
+                "wait" => wait_for(Path::new(arg)),
+                "write" => match begin_write() {
+                    Ok(w) => section = Some(w),
+                    Err(_) => std::process::exit(9),
+                },
+                "end" => section = None,
+                "deny" => assert!(begin_write().is_err(), "a write was granted"),
+                "spawn" => drop(
+                    helper(&std::env::var(CHILD_STEPS).unwrap(), "")
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap(),
+                ),
+                "exit" => std::process::exit(arg.parse().unwrap()),
+                _ => panic!("unknown step {op}"),
+            }
+        }
+        drop(section);
+    }
+
+    /// The steps of a grandchild that touches `gc` at its start and
+    /// `survived` after `ms`.
+    fn grandchild(d: &Path, ms: u32) -> String {
+        format!("touch:{};sleep:{ms};touch:{}", at(d, "gc"), at(d, "survived"))
+    }
+
+    #[test]
+    fn kills_the_whole_tree_at_the_deadline() {
+        let d = tempfile::tempdir().unwrap();
+        // The grandchild would outlive a kill of the worker alone.
+        let steps = format!("init;spawn;wait:{};sleep:60000", at(d.path(), "gc"));
         let start = Instant::now();
-        let out = run(c, Duration::from_millis(300), &AtomicBool::new(false)).unwrap();
+        let out = run(
+            helper(&steps, &grandchild(d.path(), 5000)),
+            Duration::from_secs(3),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(matches!(out, Outcome::TimedOut), "{out:?}");
-        assert!(start.elapsed() < Duration::from_secs(4));
-        std::thread::sleep(Duration::from_millis(200));
-        let left = Command::new("pgrep").args(["-f", "sleep 987653"]).output().unwrap();
-        assert!(!left.status.success(), "grandchild survived");
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(
+            d.path().join("gc").exists(),
+            "the grandchild did not start before the deadline"
+        );
+        std::thread::sleep(Duration::from_millis(5500));
+        assert!(!d.path().join("survived").exists(), "grandchild survived");
     }
 
     #[test]
     fn returns_the_exit_status() {
-        let mut c = Command::new("sh");
-        c.args(["-c", "exit 3"]);
-        let out = run(c, Duration::from_secs(5), &AtomicBool::new(false)).unwrap();
+        let out = run(
+            helper("init;exit:3", ""),
+            Duration::from_secs(20),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(matches!(out, Outcome::Exited(s) if s.code() == Some(3)), "{out:?}");
-    }
-
-    /// A shell worker of the handshake: `pre` before `w`, `mid` between `w`
-    /// and the grant read, then `touch <dir>/started` and `post` on `g` only.
-    /// The pipes open through `/dev/fd/N`: dash rejects `>&N` for N above 9,
-    /// and parallel tests push the pipe fds past 9.
-    fn worker(dir: &std::path::Path, pre: &str, mid: &str, post: &str) -> Command {
-        let mut c = Command::new("sh");
-        c.args([
-            "-c",
-            &format!(
-                "{pre}; printf w >\"/dev/fd/$GIRAPH_PHASE_FD\"; {mid}; \
-                 a=$(dd bs=1 count=1 <\"/dev/fd/$GIRAPH_GRANT_FD\" 2>/dev/null); \
-                 [ \"$a\" = g ] || exit 9; touch '{}/started'; {post}",
-                dir.display()
-            ),
-        ]);
-        c
     }
 
     /// Codex round 4 race: the request is sent before the deadline, and the
@@ -290,52 +359,66 @@ mod tests {
     /// write runs to its end; nothing kills it before the write deadline.
     #[test]
     fn granted_write_runs_across_the_deadline() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = worker(dir.path(), "true", "sleep 0.6", "sleep 0.3; exit 0");
-        // Deadline 0.4 s, write deadline 1.2 s: the write ends at about 0.9 s.
-        let out = run(c, Duration::from_millis(400), &AtomicBool::new(false)).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        // The worker exits inside its section, as a git write that ends the
+        // worker would: a `c` before the exit would race the deadline check.
+        let mut c = helper(
+            &format!("init;write;touch:{};sleep:500;exit:0", at(d.path(), "started")),
+            "",
+        );
+        // Deadline 3 s (room for a slow start of the worker under Wine),
+        // write deadline 9 s: the grant is read after 3.5 s, the write ends
+        // 0.5 s later.
+        c.env("GIRAPH_PAUSE_IN_WRITE_MS", "3500");
+        let out = run(c, Duration::from_secs(3), &AtomicBool::new(false)).unwrap();
         assert!(matches!(out, Outcome::Exited(s) if s.success()), "{out:?}");
-        assert!(dir.path().join("started").exists());
+        assert!(d.path().join("started").exists());
     }
 
     /// Cancel pending while the request is in flight: no grant, no git, in
     /// every order of the request and the supervisor's first read.
     #[test]
     fn cancel_during_a_request_starts_no_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = worker(dir.path(), "true", "sleep 0.2", "sleep 5");
-        let out = run(c, Duration::from_secs(5), &AtomicBool::new(true)).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut c = helper(&format!("init;write;touch:{};sleep:5000", at(d.path(), "started")), "");
+        c.env("GIRAPH_PAUSE_IN_WRITE_MS", "200");
+        let out = run(c, Duration::from_secs(20), &AtomicBool::new(true)).unwrap();
         assert!(matches!(out, Outcome::Cancelled), "{out:?}");
         std::thread::sleep(Duration::from_millis(400));
-        assert!(!dir.path().join("started").exists(), "write started after cancel");
+        assert!(!d.path().join("started").exists(), "write started after cancel");
     }
 
     /// Codex round 5: cancel set after the supervisor reads the request and
     /// before it decides. The decision reads the flag then: `n`, no git.
     #[test]
     fn cancel_between_request_and_decision_refuses() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = worker(dir.path(), "true", "true", "sleep 5");
+        let d = tempfile::tempdir().unwrap();
+        let c = helper(&format!("init;write;touch:{};sleep:5000", at(d.path(), "started")), "");
         let cancel = AtomicBool::new(false);
-        let out = run_with(c, Duration::from_secs(5), &cancel, || {
+        let out = run_with(c, Duration::from_secs(20), &cancel, || {
             cancel.store(true, Ordering::SeqCst)
         })
         .unwrap();
         assert!(matches!(out, Outcome::Cancelled), "{out:?}");
         std::thread::sleep(Duration::from_millis(200));
-        assert!(!dir.path().join("started").exists(), "write started after cancel");
+        assert!(!d.path().join("started").exists(), "write started after cancel");
     }
 
-    /// Codex round 5: the leader exits and leaves a descendant in its group.
-    /// `run` ends the group before it returns.
+    /// Codex round 5: the leader exits and leaves a descendant in its tree.
+    /// `run` ends the tree before it returns.
     #[test]
-    fn leader_exit_ends_the_group() {
-        let mut c = Command::new("sh");
-        c.args(["-c", "sleep 987655 & exit 0"]);
+    fn leader_exit_ends_the_tree() {
+        let d = tempfile::tempdir().unwrap();
+        let steps = format!("init;spawn;wait:{};exit:0", at(d.path(), "gc"));
         let start = Instant::now();
-        let out = run(c, Duration::from_secs(60), &AtomicBool::new(false)).unwrap();
+        let out = run(
+            helper(&steps, &grandchild(d.path(), 3000)),
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(matches!(out, Outcome::Exited(s) if s.success()), "{out:?}");
-        // No open section: the group ends at once. The bound is far below the
+        // No open section: the tree ends at once. The bound is far below the
         // 60 s deadline, so a supervisor that waits it out fails, while a
         // slow, loaded machine does not.
         assert!(
@@ -343,10 +426,8 @@ mod tests {
             "run took {:?}",
             start.elapsed()
         );
-        std::thread::sleep(Duration::from_millis(200));
-        let left = Command::new("pgrep").args(["-f", "sleep 987655"]).output().unwrap();
-        let _ = Command::new("pkill").args(["-f", "sleep 987655"]).status();
-        assert!(!left.status.success(), "descendant outlived the leader");
+        std::thread::sleep(Duration::from_millis(3500));
+        assert!(!d.path().join("survived").exists(), "descendant outlived the leader");
     }
 
     /// D10 after a leader exit: a granted section whose git outlives the
@@ -354,36 +435,30 @@ mod tests {
     /// at once.
     #[test]
     fn leader_exit_respects_an_open_section() {
-        let dir = tempfile::tempdir().unwrap();
-        let post = format!("(sleep 0.5; touch '{}/done') & exit 0", dir.path().display());
-        let c = worker(dir.path(), "true", "true", &post);
-        // Deadline 0.3 s, write deadline 0.9 s.
-        let out = run(c, Duration::from_millis(300), &AtomicBool::new(false)).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let child = format!("sleep:500;touch:{}", at(d.path(), "done"));
+        // Deadline 5 s (room for a slow start), write deadline 15 s.
+        let out = run(
+            helper("init;write;spawn;exit:0", &child),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(matches!(out, Outcome::Exited(_) | Outcome::WriteTimedOut), "{out:?}");
         assert!(
-            dir.path().join("done").exists(),
+            d.path().join("done").exists(),
             "run returned before the open section ended"
         );
     }
 
-    /// D4, F-02: a worker whose link variables name no open pipes refuses
-    /// every write. The test binary runs itself as that worker.
+    /// D4, F-02: a worker whose link variables name no open link refuses
+    /// every write.
     #[test]
     fn a_worker_whose_link_does_not_open_fails_closed() {
-        if std::env::var_os("GIRAPH_TEST_FAIL_CLOSED").is_some() {
-            assert!(begin_write().is_err());
-            assert!(begin_write().is_err(), "a second write after a refusal");
-            return;
-        }
-        let st = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "supervise::tests::a_worker_whose_link_does_not_open_fails_closed",
-            ])
-            .env("GIRAPH_TEST_FAIL_CLOSED", "1")
+        let st = helper("init;deny;deny", "")
             .env("GIRAPH_PHASE_FD", "1000")
             .env("GIRAPH_GRANT_FD", "1001")
-            .stdout(std::process::Stdio::null())
+            .env("GIRAPH_LINK", r"\\.\pipe\giraph-no-such-link")
             .status()
             .unwrap();
         assert!(st.success(), "the worker wrote with no link");
@@ -391,19 +466,18 @@ mod tests {
         assert!(begin_on(None).is_ok());
     }
 
-    /// The guard ends the group on an early exit path (here: a panic).
+    /// The guard ends the tree on an early exit path (here: a panic).
     #[test]
-    fn drop_ends_the_group_on_panic() {
+    fn drop_ends_the_tree_on_panic() {
+        let d = tempfile::tempdir().unwrap();
+        let steps = format!("spawn;wait:{};sleep:60000", at(d.path(), "gc"));
         let r = std::panic::catch_unwind(|| {
-            let mut c = Command::new("sh");
-            c.args(["-c", "sleep 987654 & wait"]);
-            let _g = WorkerTree::spawn(c).unwrap();
-            std::thread::sleep(Duration::from_millis(200));
+            let _g = WorkerTree::spawn(helper(&steps, &grandchild(d.path(), 3000))).unwrap();
+            wait_for(&d.path().join("gc"));
             panic!("supervisor bug");
         });
         assert!(r.is_err());
-        std::thread::sleep(Duration::from_millis(200));
-        let left = Command::new("pgrep").args(["-f", "sleep 987654"]).output().unwrap();
-        assert!(!left.status.success(), "group survived a panic");
+        std::thread::sleep(Duration::from_millis(3500));
+        assert!(!d.path().join("survived").exists(), "tree survived a panic");
     }
 }

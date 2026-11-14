@@ -246,11 +246,11 @@ mod tests {
     fn parse_each_scheme() {
         assert_eq!(StoreUrl::parse("memory:"), Ok(StoreUrl::Memory));
         assert_eq!(StoreUrl::parse("sqlite:"), Ok(StoreUrl::Sqlite { dir: None }));
+        // An absolute path of this platform (design D8).
+        let abs = if cfg!(windows) { r"C:\x\y" } else { "/x/y" };
         assert_eq!(
-            StoreUrl::parse("sqlite:/x/y"),
-            Ok(StoreUrl::Sqlite {
-                dir: Some("/x/y".into())
-            })
+            StoreUrl::parse(&format!("sqlite:{abs}")),
+            Ok(StoreUrl::Sqlite { dir: Some(abs.into()) })
         );
         assert!(StoreUrl::parse("sqlite:rel").is_err());
         assert!(matches!(

@@ -80,6 +80,10 @@ mod tests {
     /// The open handle keeps the old bytes; a new open reads the new bytes.
     /// Unix-runnable; Windows rename-while-open is checked by hand (7.4).
     #[test]
+    #[cfg_attr(
+        wine,
+        ignore = "Wine refuses the rename of an open file (review F-19); task 7.4 checks Windows"
+    )]
     fn replace_while_a_reader_holds_the_file_open() {
         use std::io::Read;
         let t = tempfile::TempDir::new().unwrap();

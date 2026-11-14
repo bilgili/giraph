@@ -17,14 +17,6 @@ These paths exist only on `develop`:
 - `.gitlab-ci.yml`
 - `docs/superpowers/`
 
-Before you update `main`, check the name `giraph` on public PyPI. The README on `main` tells people to install with uv. Another person can register the free name and attack a person who uses the wrong uv option (setup step 10). This command must print `200`:
-
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' https://pypi.org/pypi/giraph/json
-```
-
-The project page on PyPI must name the owner of `root/giraph`. Do not update `main` until both are true.
-
 To update `main`, merge `develop` into `main` and remove the development paths in the merge commit:
 
 ```bash
@@ -107,7 +99,7 @@ GitLab is the Community Edition at `gitlab.example.com`. It has no pull mirror, 
    ```
 
    Run both commands in the GitLab container: `ssh root@192.0.2.10 'pct exec 107 -- gitlab-rails runner "<command>"'`. GitLab keeps the old value in a cache for about one minute. After that, a read of a package that the project does not hold must answer 404, not 302.
-10. Register the name `giraph` on public PyPI. This stops another person from registering it.
+10. Do not publish giraph to public PyPI. The wheels go only to the PyPI registry of `root/giraph`. The name `giraph` on public PyPI stays free, so another person can register it there. The rule of the README, `--default-index` and never `--index`, makes uv read only this registry. Keep that rule in every install command.
 11. Create a deploy token for users in `root/giraph` (Settings, Repository, Deploy tokens). Give it the scope `read_package_registry` only. Give the user name and the token to the people who install with uv.
 12. Protect the PyPI package `giraph` in `root/giraph` (Settings, Packages and registries, Protected packages). Set the package type PyPI, the name pattern `giraph`, and the minimum role for push Maintainer. Then only a job of a pipeline that a Maintainer or Owner starts can upload a wheel. This was done on 2026-11-14 (rule 2). Check it:
 

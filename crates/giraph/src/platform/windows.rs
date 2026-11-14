@@ -4,7 +4,7 @@
 //! TLC mutant (`openspec/changes/add-windows-target/*.cfg`) that shows the
 //! guard to be necessary (`review.md`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -13,15 +13,16 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Once, OnceLock, mpsc};
+use std::sync::{Arc, Once, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-    ERROR_SHARING_VIOLATION, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SHARING_VIOLATION, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    LocalFree, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_FILE_OBJECT,
@@ -37,16 +38,19 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileAttributeTagInfo, FileDispositionInfoEx, FileIdInfo,
-    GetFileInformationByHandleEx, MoveFileExW, PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
-    READ_CONTROL, SECURITY_IDENTIFICATION, SetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFullPathNameW, MoveFileExW, PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND,
+    PIPE_ACCESS_OUTBOUND, READ_CONTROL, SECURITY_IDENTIFICATION, SetFileInformationByHandle,
 };
-use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::Console::{
+    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
@@ -65,9 +69,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHUNGAPPTIMEOUT, SystemP
 const LINK: &str = "GIRAPH_LINK";
 /// Names the base of the readiness pipe of `watch --child` (D4, D6).
 const READY: &str = "GIRAPH_READY";
-/// How long [`Link::accept`] waits for the child to open its pipes. A worker
-/// opens them first thing ([`crate::supervise::worker_init`]).
-const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+/// Every variable of the supervisor link. The git runner removes them, so no
+/// git child (and no giraph that a git child starts) takes the link of its
+/// worker (MINOR 1 of the pre-merge review).
+pub const LINK_ENV: &[&str] = &[LINK, READY];
+/// Extra arguments of every git child (D2): the job of a cycle ends at the
+/// end of the cycle, and with it an fsmonitor daemon that `git status`
+/// starts. So no git child starts one.
+pub const GIT_ARGS: &[&str] = &["-c", "core.fsmonitor=false"];
+/// How long [`StopServer::bind`] retries a name whose instances a watcher
+/// that exits still holds (D5).
+const BIND_RETRY: Duration = Duration::from_secs(2);
+/// How long [`WorkerTree::terminate`] waits for the members of a terminated
+/// job to go.
+const TERMINATE_WAIT: Duration = Duration::from_secs(10);
 /// `IsReparseTagNameSurrogate`: a symbolic link or a junction (D7).
 const NAME_SURROGATE: u32 = 0x2000_0000;
 /// `S-1-5-18`, `NT AUTHORITY\SYSTEM`, as a binary SID.
@@ -91,8 +106,74 @@ fn owned(h: HANDLE) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(h) })
 }
 
+/// NUL-terminated wide text (a pipe name, an SDDL string). A file path goes
+/// through [`wide_path`].
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// A file path for a raw Win32 call, built the way the standard library
+/// builds one (`maybe_verbatim`): a short absolute drive path or UNC path
+/// as it is; else `GetFullPathNameW` normalizes it and adds the `\\?\`
+/// (or `\\?\UNC\`) prefix, so a path longer than `MAX_PATH` works.
+fn wide_path(p: &Path) -> io::Result<Vec<u16>> {
+    const LEGACY_MAX_PATH: usize = 248;
+    let (sep, alt, q, colon, dot) = (
+        u16::from(b'\\'),
+        u16::from(b'/'),
+        u16::from(b'?'),
+        u16::from(b':'),
+        u16::from(b'.'),
+    );
+    let verbatim = [sep, sep, q, sep];
+    let unc: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    let path = wide(p);
+    if path[..path.len() - 1].contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a path with a NUL"));
+    }
+    if path.starts_with(&verbatim) || path.starts_with(&[sep, q, q, sep]) || path == [0] {
+        return Ok(path);
+    }
+    let is_sep = |c: u16| c == sep || c == alt;
+    if path.len() < LEGACY_MAX_PATH {
+        match path.as_slice() {
+            [d, c, 0] if *c == colon && !is_sep(*d) => return Ok(path),
+            [d, c, s, ..] if *c == colon && !is_sep(*d) && is_sep(*s) => return Ok(path),
+            [a, b, ..] if is_sep(*a) && is_sep(*b) => return Ok(path),
+            _ => {}
+        }
+    }
+    let mut buf = vec![0u16; 512];
+    let n = loop {
+        // SAFETY: `path` is NUL-terminated; `buf` holds `buf.len()` units.
+        let n = unsafe { GetFullPathNameW(path.as_ptr(), buf.len() as u32, buf.as_mut_ptr(), null_mut()) } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n < buf.len() {
+            break n;
+        }
+        buf.resize(n, 0);
+    };
+    let abs = &buf[..n];
+    let mut out = Vec::with_capacity(n + 8);
+    match abs {
+        [a, b, d, c, ..] if *a == sep && *b == sep && *d == dot && *c == sep => {
+            out.extend_from_slice(&verbatim);
+            out.extend_from_slice(&abs[4..]);
+        }
+        [a, b, d, c, ..] if *a == sep && *b == sep && *d == q && *c == sep => out.extend_from_slice(abs),
+        [a, b, ..] if *a == sep && *b == sep => {
+            out.extend_from_slice(&unc);
+            out.extend_from_slice(&abs[2..]);
+        }
+        _ => {
+            out.extend_from_slice(&verbatim);
+            out.extend_from_slice(abs);
+        }
+    }
+    out.push(0);
+    Ok(out)
 }
 
 fn is_os(e: &io::Error, code: u32) -> bool {
@@ -266,35 +347,25 @@ pub struct WorkerTree {
 
 impl WorkerTree {
     /// Spawns `cmd` as a supervised worker in a job of its own (D2).
-    pub fn spawn(cmd: Command) -> io::Result<WorkerTree> {
-        WorkerTree::start(cmd, false)
+    pub fn spawn(mut cmd: Command) -> io::Result<WorkerTree> {
+        WorkerTree::start(&mut cmd, 0)
     }
 
-    /// D2 steps 1 to 4; `breakaway` adds `CREATE_BREAKAWAY_FROM_JOB` and its
-    /// fallback (D6).
-    fn start(mut cmd: Command, breakaway: bool) -> io::Result<WorkerTree> {
+    /// D2 steps 1 to 4, with the creation flags `extra` (D6, D15:
+    /// `CREATE_BREAKAWAY_FROM_JOB`).
+    fn start(cmd: &mut Command, extra: u32) -> io::Result<WorkerTree> {
         // m-tree-inherit: unnamed, with no SECURITY_ATTRIBUTES, so the handle
         // is not inheritable and no member keeps the job open.
         // SAFETY: plain call; the handle is owned below.
         let job = owned(unsafe { CreateJobObjectW(null(), null()) })?;
         // m-nokill, m-tree-nokill: the kernel ends the tree when the last
         // job handle closes, so when the supervisor dies.
-        set_kill_on_close(&job, true)?;
+        set_limits(&job, true)?;
         // m-tree-plainspawn: suspended, so the child starts nothing before
         // the assign. m-sharedconsole: CREATE_NO_WINDOW gives the tree a
         // hidden console of its own (F-03).
         let flags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
-        let extra = if breakaway { CREATE_BREAKAWAY_FROM_JOB } else { 0 };
-        let mut child = match cmd.creation_flags(flags | extra).spawn() {
-            Err(e) if breakaway && is_os(&e, ERROR_ACCESS_DENIED) => {
-                eprintln!(
-                    "giraph: warning: the job of this terminal does not allow breakaway; \
-                     the watcher ends when that job ends (for example when the terminal closes)"
-                );
-                cmd.creation_flags(flags).spawn()?
-            }
-            r => r?,
-        };
+        let mut child = cmd.creation_flags(flags | extra).spawn()?;
         // SAFETY: two valid handles that this function owns.
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
             let e = io::Error::last_os_error();
@@ -339,19 +410,23 @@ impl WorkerTree {
     }
 
     /// Leaves the tree running and gives up ownership (a started daemon).
-    pub fn release(mut self) -> Child {
-        if let Some(job) = self.job.take() {
-            // m-tree-release: clear kill-on-close before the handle closes,
-            // or the close ends the daemon. A job of this process always
-            // takes the call; if it ever fails, the daemon ends with the job.
-            let _ = set_kill_on_close(&job, false);
+    /// m-tree-release: it clears kill-on-close before the job handle closes,
+    /// or the close ends the daemon. When the clear fails, the value keeps
+    /// the tree, its `Drop` ends it, and the error goes to the caller: no
+    /// caller reports a started daemon that the job would end later.
+    pub fn release(mut self) -> io::Result<Child> {
+        if let Some(job) = &self.job {
+            set_limits(job, false)?;
         }
-        self.child.take().expect("tree not ended")
+        drop(self.job.take());
+        Ok(self.child.take().expect("tree not ended"))
     }
 
-    /// Ends the tree: `TerminateJobObject`, then the wait for the leader.
-    /// No grace on Windows (D2, F-03): no console event reaches the hidden
-    /// console of the tree, and the grace carries no safety property.
+    /// Ends the tree: `TerminateJobObject`, a wait of at most
+    /// [`TERMINATE_WAIT`] until no member is alive (`NoOrphan`), then the
+    /// wait for the leader. No grace on Windows (D2, F-03): no console event
+    /// reaches the hidden console of the tree, and the grace carries no
+    /// safety property.
     pub fn terminate(&mut self, _grace: Duration) -> io::Result<Option<ExitStatus>> {
         let Some(mut child) = self.child.take() else {
             return Ok(None);
@@ -359,6 +434,10 @@ impl WorkerTree {
         if let Some(job) = &self.job {
             // SAFETY: a valid job handle that this value owns.
             check(unsafe { TerminateJobObject(job.as_raw_handle(), 1) })?;
+            let end = Instant::now() + TERMINATE_WAIT;
+            while self.alive() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         child.wait().map(Some)
     }
@@ -366,15 +445,20 @@ impl WorkerTree {
 
 impl Drop for WorkerTree {
     fn drop(&mut self) {
-        let _ = self.terminate(crate::supervise::GRACE);
+        let _ = self.terminate(super::GRACE);
     }
 }
 
-fn set_kill_on_close(job: &OwnedHandle, on: bool) -> io::Result<()> {
+/// The limits of a job of giraph: `JOB_OBJECT_LIMIT_BREAKAWAY_OK`, so a
+/// detached housekeeping child can leave the tree (D15), and kill-on-close
+/// when `kill_on_close`. No git child asks for a breakaway, so the tree
+/// rule holds for every other member.
+fn set_limits(job: &OwnedHandle, kill_on_close: bool) -> io::Result<()> {
     // SAFETY: plain data.
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    if on {
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    if kill_on_close {
+        info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     }
     // SAFETY: `info` is a valid buffer of its size.
     check(unsafe {
@@ -496,7 +580,10 @@ fn open_client(name: &OsStr, read: bool, write: bool) -> io::Result<File> {
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(name)?;
     if security(&f)?.owner != own_sid() {
-        return Err(io::Error::other("the pipe belongs to another user"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the pipe belongs to another user",
+        ));
     }
     Ok(f)
 }
@@ -538,26 +625,32 @@ impl Link {
 
     /// After the spawn of `child`: waits until the child opens each pipe and
     /// checks that the client is the child pid (the open handle of the child
-    /// pins the pid). A pipe that the child does not open before it exits or
-    /// within [`CONNECT_LIMIT`], or that another process opened, is closed:
-    /// the inbound side then reads end-of-file and no grant pipe is returned,
-    /// and the worker fails closed (F-02).
-    pub fn accept(self, child: &WorkerTree) -> io::Result<(File, Option<File>)> {
-        let until = Instant::now() + CONNECT_LIMIT;
-        if !child_connected(&self.inbound, child, until) {
+    /// pins the pid). The wait ends at the leader exit, at `end` (the
+    /// deadline of the caller; `None`: no deadline), or at `cancel`. A pipe
+    /// that the child does not open by then, or that another process opened,
+    /// is closed: the inbound side then reads end-of-file and no grant pipe
+    /// is returned, and the worker fails closed (F-02).
+    pub fn accept(
+        self,
+        child: &WorkerTree,
+        end: Option<Instant>,
+        cancel: &AtomicBool,
+    ) -> io::Result<(File, Option<File>)> {
+        if !child_connected(&self.inbound, child, end, cancel) {
             let (r, _) = io::pipe()?;
             return Ok((File::from(OwnedHandle::from(r)), None));
         }
-        let grant = self.grant.filter(|g| child_connected(g, child, until));
+        let grant = self.grant.filter(|g| child_connected(g, child, end, cancel));
         Ok((File::from(self.inbound), grant.map(File::from)))
     }
 }
 
 /// Whether the child of `tree` is the client of the server pipe `h`. A
-/// thread waits in `ConnectNamedPipe`; when the leader exits or the limit
-/// passes first, `CancelSynchronousIo` ends that wait, so no thread and no
-/// handle leaks (F-21). The client pid is read only after the connect.
-fn child_connected(h: &OwnedHandle, tree: &WorkerTree, until: Instant) -> bool {
+/// thread waits in `ConnectNamedPipe`; when the leader exits, `end` passes,
+/// or `cancel` is set first, `CancelSynchronousIo` ends that wait, so no
+/// thread and no handle leaks (F-21). The client pid is read only after the
+/// connect.
+fn child_connected(h: &OwnedHandle, tree: &WorkerTree, end: Option<Instant>, cancel: &AtomicBool) -> bool {
     let raw = h.as_raw_handle() as usize;
     let (tx, rx) = mpsc::channel();
     let t = std::thread::spawn(move || {
@@ -571,7 +664,11 @@ fn child_connected(h: &OwnedHandle, tree: &WorkerTree, until: Instant) -> bool {
         match rx.recv_timeout(Duration::from_millis(5)) {
             Ok(ok) => connected = Some(ok),
             Err(mpsc::RecvTimeoutError::Disconnected) => connected = Some(false),
-            Err(mpsc::RecvTimeoutError::Timeout) if tree.leader_exited() || Instant::now() >= until => {
+            Err(mpsc::RecvTimeoutError::Timeout)
+                if tree.leader_exited()
+                    || cancel.load(Ordering::SeqCst)
+                    || end.is_some_and(|e| Instant::now() >= e) =>
+            {
                 // Repeated until the thread reports: a cancel that comes
                 // before the thread enters the wait finds no I/O.
                 // SAFETY: the handle of a thread that is not yet joined.
@@ -613,8 +710,52 @@ pub fn ready_from_env() -> Option<File> {
 /// and out of the job of the caller (D6, F-05: no `DETACHED_PROCESS`). When
 /// the job of the caller denies the breakaway, it spawns without it and
 /// prints a warning. The tree ends the child unless it is released.
-pub fn detach(cmd: Command) -> io::Result<WorkerTree> {
-    WorkerTree::start(cmd, true)
+pub fn detach(mut cmd: Command) -> io::Result<WorkerTree> {
+    match WorkerTree::start(&mut cmd, CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if is_os(&e, ERROR_ACCESS_DENIED) => {
+            eprintln!(
+                "giraph: warning: the job of this terminal does not allow breakaway; \
+                 the watcher ends when that job ends (for example when the terminal closes)"
+            );
+            WorkerTree::start(&mut cmd, 0)
+        }
+        r => r,
+    }
+}
+
+/// Starts the housekeeping command `cmd` (`git gc --auto`) detached and
+/// returns at once (D15). Git for Windows cannot daemonize, so the child
+/// leaves the worker tree here: a job of its own out of the job of the
+/// caller, released. Its standard handles are null, and the standard
+/// handles of this process stop being inheritable, so the child holds no
+/// pipe of the caller (a client that reads the stderr of git to its end).
+/// When the job of the caller denies the breakaway, the command runs here
+/// to its end, inside the write section of the caller.
+pub fn spawn_housekeeping(mut cmd: Command) -> io::Result<()> {
+    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: plain calls; a missing handle is skipped. The standard
+        // library duplicates a standard handle for each child that inherits
+        // it, so later spawns keep their stdio.
+        unsafe {
+            let h = GetStdHandle(id);
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    match WorkerTree::start(&mut cmd, CREATE_BREAKAWAY_FROM_JOB) {
+        Ok(tree) => tree.release().map(drop),
+        Err(e) if is_os(&e, ERROR_ACCESS_DENIED) => {
+            let st = cmd.creation_flags(CREATE_NO_WINDOW).status()?;
+            if st.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("{cmd:?}: {st}")))
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// `\\.\pipe\giraph-watch-<32 hex>`: the one derivation of the stop channel
@@ -644,51 +785,101 @@ fn client_is_me(h: &OwnedHandle) -> bool {
 }
 
 /// The server side of the stop channel (D5): a named pipe whose name the
-/// state directory gives. One instance always listens while the server
-/// runs.
+/// state directory gives, served by a thread of its own. One instance
+/// always listens while the server runs. Dropping the value closes the
+/// channel: it cancels the accept thread and waits for its end, and the
+/// thread closes the listening instance. The caller drops it before it
+/// releases `watch.lock` (`stop.tla`, `m-stop-unlock-first.cfg`).
 pub struct StopServer {
-    name: String,
-    next: RefCell<OwnedHandle>,
+    closed: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl StopServer {
     /// Creates the first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a
-    /// name that another process holds fails the start (D5).
-    pub fn bind(state_dir: &Path) -> io::Result<StopServer> {
+    /// name that another process holds fails the start (D5). The caller
+    /// holds `watch.lock`, so `ERROR_ACCESS_DENIED` can also be a watcher
+    /// that exits and a client that still holds an instance: the create is
+    /// retried for at most [`BIND_RETRY`]. A thread accepts the connections
+    /// and gives each one whose client runs as this user to `on_peer`.
+    pub fn bind(state_dir: &Path, on_peer: impl FnMut(VerifiedPeer) + Send + 'static) -> io::Result<StopServer> {
         let name = stop_channel_name(state_dir)?;
-        let first = pipe(
-            &name,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_UNLIMITED_INSTANCES,
-        )?;
+        let until = Instant::now() + BIND_RETRY;
+        let first = loop {
+            match pipe(
+                &name,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_UNLIMITED_INSTANCES,
+            ) {
+                Err(e) if is_os(&e, ERROR_ACCESS_DENIED) && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                r => break r?,
+            }
+        };
+        let closed = Arc::new(AtomicBool::new(false));
+        let c = closed.clone();
+        let mut l = Listener { name, next: first };
+        let thread = std::thread::spawn(move || super::serve_stop(&c, || l.accept(&c), on_peer));
         Ok(StopServer {
-            name,
-            next: RefCell::new(first),
+            closed,
+            thread: Some(thread),
         })
     }
+}
 
+impl Drop for StopServer {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let Some(t) = self.thread.take() else { return };
+        // Repeated until the thread ends: a cancel that comes before the
+        // thread enters `ConnectNamedPipe` finds no I/O. The thread blocks in
+        // no other call: `on_peer` reads with a timeout.
+        while !t.is_finished() {
+            // SAFETY: the handle of a thread that is not yet joined.
+            unsafe { CancelSynchronousIo(t.as_raw_handle()) };
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = t.join();
+    }
+}
+
+/// The listening instance of a stop channel, owned by its accept thread.
+struct Listener {
+    name: String,
+    next: OwnedHandle,
+}
+
+impl Listener {
     /// The next connection whose client runs as this user; a connection of
-    /// another user is closed.
-    pub fn accept(&self) -> io::Result<VerifiedPeer> {
+    /// another user is closed. Fails at a failed connect (after the next
+    /// instance listens) and when `closed` is set.
+    fn accept(&mut self, closed: &AtomicBool) -> io::Result<VerifiedPeer> {
         loop {
-            let h = self.next.borrow().as_raw_handle();
             // SAFETY: a valid pipe instance; synchronous, no OVERLAPPED.
-            let connected = unsafe { ConnectNamedPipe(h, null_mut()) } != 0
-                || is_os(&io::Error::last_os_error(), ERROR_PIPE_CONNECTED);
+            let ok = unsafe { ConnectNamedPipe(self.next.as_raw_handle(), null_mut()) } != 0;
+            let err = (!ok).then(io::Error::last_os_error);
+            if closed.load(Ordering::SeqCst) {
+                return Err(io::Error::other("the stop channel is closed"));
+            }
             // m-stop-lapse, m-stop-lapse-squat: the next instance listens
             // before this one is served, so the name never lapses (F-12).
-            let s = self
-                .next
-                .replace(pipe(&self.name, PIPE_ACCESS_DUPLEX, PIPE_UNLIMITED_INSTANCES)?);
-            if connected && client_is_me(&s) {
+            let s = std::mem::replace(
+                &mut self.next,
+                pipe(&self.name, PIPE_ACCESS_DUPLEX, PIPE_UNLIMITED_INSTANCES)?,
+            );
+            if let Some(e) = err.filter(|e| !is_os(e, ERROR_PIPE_CONNECTED)) {
+                return Err(e);
+            }
+            if client_is_me(&s) {
                 return Ok(VerifiedPeer::new(File::from(s)));
             }
         }
     }
-
-    /// A named pipe has no file to remove (D5).
-    pub fn remove(_state_dir: &Path) {}
 }
+
+/// A named pipe has no file, so a killed watcher leaves nothing (D5).
+pub fn remove_stale_stop_channel(_state_dir: &Path) {}
 
 /// A connection of the stop channel whose peer runs as this user.
 pub struct VerifiedPeer {
@@ -762,7 +953,10 @@ impl Write for VerifiedPeer {
 pub enum StopClient {
     Live(VerifiedPeer),
     NotLive,
-    /// The open itself failed, or another user owns the pipe; never "live".
+    /// Another user owns the pipe, or its DACL denies this user; never
+    /// "live", and never retried.
+    OtherUser,
+    /// The open itself failed; never "live".
     Error(String),
 }
 
@@ -784,6 +978,7 @@ impl StopClient {
         match res {
             Ok(f) => StopClient::Live(VerifiedPeer::new(f)),
             Err(e) if e.kind() == io::ErrorKind::NotFound || is_os(&e, ERROR_PIPE_BUSY) => StopClient::NotLive,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => StopClient::OtherUser,
             Err(e) => StopClient::Error(format!("{name}: {e}")),
         }
     }
@@ -797,7 +992,7 @@ impl StopClient {
 pub fn private_dir(d: &Path) -> io::Result<PathBuf> {
     let sa = private_sa();
     // SAFETY: a valid path and attributes.
-    if unsafe { CreateDirectoryW(wide(d).as_ptr(), &sa) } == 0 {
+    if unsafe { CreateDirectoryW(wide_path(d)?.as_ptr(), &sa) } == 0 {
         let e = io::Error::last_os_error();
         if !is_os(&e, ERROR_ALREADY_EXISTS) {
             return Err(e);
@@ -879,12 +1074,13 @@ pub fn file_id_nofollow(p: &Path) -> io::Result<FileId> {
 /// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`: fails when `to` exists.
 pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     // SAFETY: two valid NUL-terminated paths.
-    check(unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) })
+    check(unsafe { MoveFileExW(wide_path(from)?.as_ptr(), wide_path(to)?.as_ptr(), 0) })
 }
 
 /// Deletes the file at `p` (the link itself for a link), with POSIX delete
 /// semantics, so the name goes at once also while another handle is open;
-/// `DeleteFileW` where the file system has no POSIX delete (D14, F-20).
+/// `DeleteFileW` only where the file system has no POSIX delete
+/// (`ERROR_INVALID_PARAMETER` or `ERROR_NOT_SUPPORTED`; D14, F-20).
 pub fn unlink(p: &Path) -> io::Result<()> {
     let f = match OpenOptions::new()
         .access_mode(DELETE)
@@ -903,20 +1099,22 @@ pub fn unlink(p: &Path) -> io::Result<()> {
         Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     };
     // SAFETY: `info` is a valid buffer of its size; the handle has DELETE.
-    let posix = unsafe {
+    let posix = check(unsafe {
         SetFileInformationByHandle(
             f.as_raw_handle(),
             FileDispositionInfoEx,
             (&raw const info).cast(),
             size_of_val(&info) as u32,
         )
-    } != 0;
+    });
     drop(f);
-    if posix {
-        return Ok(());
+    match posix {
+        Err(e) if is_os(&e, ERROR_INVALID_PARAMETER) || is_os(&e, ERROR_NOT_SUPPORTED) => {
+            // SAFETY: a valid NUL-terminated path.
+            check(unsafe { DeleteFileW(wide_path(p)?.as_ptr()) })
+        }
+        r => r,
     }
-    // SAFETY: a valid NUL-terminated path.
-    check(unsafe { DeleteFileW(wide(p).as_ptr()) })
 }
 
 /// Hooks run through the `sh` of Git for Windows, which needs no mode (D11).
@@ -989,9 +1187,52 @@ mod tests {
         );
         let t = WorkerTree::spawn(helper(&steps, "")).unwrap();
         wait_for(&d.path().join("up"));
-        let mut c = t.release();
+        let mut c = t.release().unwrap();
         wait_for(&d.path().join("alive"));
         assert!(c.wait().unwrap().success());
+    }
+
+    /// MINOR 6: a clear of kill-on-close that fails is an error, and the
+    /// tree still ends (here the job handle has no right to set limits).
+    #[test]
+    fn a_failed_release_is_an_error_and_ends_the_tree() {
+        use windows_sys::Win32::Foundation::DuplicateHandle;
+        /// `JOB_OBJECT_QUERY`.
+        const QUERY: u32 = 4;
+        let d = tempfile::tempdir().unwrap();
+        let mut t = tree_with_grandchild(d.path());
+        let mut h = null_mut();
+        // SAFETY: valid handles of this process and a valid out pointer.
+        check(unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                t.job.as_ref().unwrap().as_raw_handle(),
+                GetCurrentProcess(),
+                &mut h,
+                QUERY,
+                0,
+                0,
+            )
+        })
+        .unwrap();
+        t.job = Some(owned(h).unwrap());
+        assert!(t.release().is_err(), "release without the clear succeeded");
+        std::thread::sleep(Duration::from_millis(3500));
+        assert!(
+            !d.path().join("survived").exists(),
+            "the tree outlived a failed release"
+        );
+    }
+
+    /// D15: the housekeeping command runs on after the call returns.
+    #[test]
+    fn spawn_housekeeping_returns_before_the_child_exits() {
+        let d = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        spawn_housekeeping(helper(&format!("sleep:3000;touch:{}", at(d.path(), "done")), "")).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "waited for the child");
+        assert!(!d.path().join("done").exists());
+        wait_for(&d.path().join("done"));
     }
 
     /// D4: a refusal closes the grant pipe, and the worker reads end-of-file
@@ -1001,7 +1242,7 @@ mod tests {
         let mut cmd = helper("init;deny;deny", "");
         let link = Link::worker(&mut cmd).unwrap();
         let mut t = WorkerTree::spawn(cmd).unwrap();
-        let (_phase, grant) = link.accept(&t).unwrap();
+        let (_phase, grant) = link.accept(&t, None, &AtomicBool::new(false)).unwrap();
         assert!(grant.is_some(), "the child did not open its link");
         drop(grant);
         let end = Instant::now() + Duration::from_secs(30);
@@ -1025,7 +1266,7 @@ mod tests {
         // SAFETY: a valid path and descriptor.
         let ok = unsafe {
             SetFileSecurityW(
-                wide(p).as_ptr(),
+                wide_path(p).unwrap().as_ptr(),
                 DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                 sd,
             )
@@ -1091,26 +1332,49 @@ mod tests {
             PIPE_UNLIMITED_INSTANCES,
         )
         .unwrap();
-        assert!(StopServer::bind(d.path()).is_err(), "bind on a squatted name");
+        assert!(StopServer::bind(d.path(), drop).is_err(), "bind on a squatted name");
         drop(squat);
-        assert!(StopServer::bind(d.path()).is_ok());
+        assert!(StopServer::bind(d.path(), drop).is_ok());
     }
 
+    /// M3: `bind` waits while an instance of a watcher that exits is still
+    /// open.
     #[test]
-    fn stop_channel_round_trips() {
+    #[cfg_attr(wine, ignore = "Wine ignores FILE_FLAG_FIRST_PIPE_INSTANCE")]
+    fn bind_retries_while_an_old_instance_closes() {
+        let d = tempfile::tempdir().unwrap();
+        let old = pipe(
+            &stop_channel_name(d.path()).unwrap(),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_UNLIMITED_INSTANCES,
+        )
+        .unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(old);
+        });
+        let start = Instant::now();
+        let server = StopServer::bind(d.path(), drop);
+        t.join().unwrap();
+        assert!(server.is_ok(), "bind gave up while the old instance closed");
+        assert!(start.elapsed() >= Duration::from_millis(400), "bind did not wait");
+    }
+
+    /// D5, M3: a round trip, and a dropped server is closed at once.
+    #[test]
+    fn stop_channel_round_trips_and_closes_on_drop() {
         let d = tempfile::tempdir().unwrap();
         assert!(
             matches!(StopClient::connect(d.path()), StopClient::NotLive),
             "no server"
         );
-        let server = StopServer::bind(d.path()).unwrap();
-        let t = std::thread::spawn(move || {
-            let mut p = server.accept().unwrap();
+        let server = StopServer::bind(d.path(), |mut p: VerifiedPeer| {
             p.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             let mut line = String::new();
             BufReader::new(&mut p).read_line(&mut line).unwrap();
             writeln!(p, "ok {}", line.trim()).unwrap();
-        });
+        })
+        .unwrap();
         let StopClient::Live(mut c) = StopClient::connect(d.path()) else {
             panic!("the server is not live")
         };
@@ -1119,7 +1383,12 @@ mod tests {
         let mut reply = String::new();
         BufReader::new(&mut c).read_line(&mut reply).unwrap();
         assert_eq!(reply.trim(), "ok stop");
-        t.join().unwrap();
+        drop(c);
+        drop(server);
+        assert!(
+            matches!(StopClient::connect(d.path()), StopClient::NotLive),
+            "the channel outlived its server"
+        );
     }
 
     /// F-21: a child that exits without opening its link ends the connect
@@ -1130,8 +1399,9 @@ mod tests {
         let link = Link::worker(&mut cmd).unwrap();
         let t = WorkerTree::spawn(cmd).unwrap();
         let start = Instant::now();
-        let (mut phase, grant) = link.accept(&t).unwrap();
-        assert!(start.elapsed() < CONNECT_LIMIT, "waited for the limit");
+        let end = start + Duration::from_secs(60);
+        let (mut phase, grant) = link.accept(&t, Some(end), &AtomicBool::new(false)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(30), "waited for the deadline");
         assert!(grant.is_none());
         assert_eq!(phase.read(&mut [0u8; 1]).unwrap(), 0);
     }
@@ -1153,6 +1423,41 @@ mod tests {
         unlink(&b).unwrap();
         assert!(!b.exists());
         assert_eq!(unlink(&b).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    /// MINOR 2: a cancel ends the connect wait of a child that never opens
+    /// its link.
+    #[test]
+    fn accept_returns_at_a_cancel() {
+        let mut cmd = helper("sleep:60000", "");
+        let link = Link::worker(&mut cmd).unwrap();
+        let t = WorkerTree::spawn(cmd).unwrap();
+        let start = Instant::now();
+        let (_, grant) = link.accept(&t, None, &AtomicBool::new(true)).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the cancel did not end the wait"
+        );
+        assert!(grant.is_none());
+    }
+
+    /// MINOR 8: raw path calls work past `MAX_PATH`.
+    #[test]
+    fn long_paths_work() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = d.path().to_path_buf();
+        for c in ['a', 'b', 'c'] {
+            p = private_dir(&p.join(c.to_string().repeat(100))).unwrap();
+        }
+        assert!(p.as_os_str().len() > 300);
+        assert!(wide_path(&p).unwrap().starts_with(&wide(r"\\?\")[..4]));
+        let short = d.path().join("x");
+        assert_eq!(wide_path(&short).unwrap(), wide(&short));
+        let (a, b) = (p.join("a"), p.join("b"));
+        std::fs::write(&a, "x").unwrap();
+        rename_noreplace(&a, &b).unwrap();
+        unlink(&b).unwrap();
+        assert!(!b.exists());
     }
 
     #[test]

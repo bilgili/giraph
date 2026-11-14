@@ -8,13 +8,13 @@ Scope: `design.md` D1 to D13, the spec deltas, and the Unix code that the design
 |---|---|
 | `design.tla` | The write handshake of `supervise.tla` with the D4 reader thread, the D4 transport (duplex or two one-way pipes, synchronous or overlapped I/O), the link open by name, the D2 kill-on-close at a supervisor death, and the D3 console events. |
 | `tree.tla` | The D2 spawn order (job, suspended spawn, assign, resume), a supervisor death at every step, the hook flow, and the D6 detach flow with `release()`. |
-| `stop.tla` | The D5 stop channel: a predictable pipe name, a squatter of another user, a slow client, and the probe with the 100 ms busy wait. |
+| `stop.tla` | The D5 stop channel: a predictable pipe name, a squatter of another user, a slow client, the probe with the 100 ms busy wait, and (pre-merge review M3) `watch.lock` with two watchers that run one after the other. |
 
 D9 (`watch.pid`) has no TLA+ model. Reason: `watch.pid` is for messages only, and no code path acts on its content.
 
 ## TLC results
 
-All runs are in `design.tlc.log`. "Distinct" is the number of distinct states. A violation run stops at the first counter-example, so its count is partial.
+All runs are in `design.tlc.log`. "Distinct" is the number of distinct states. A violation run stops at the first counter-example, so its count is partial. A row marked "M3" is a run of `stop.tla` after the pre-merge review added `watch.lock`. The four `stop` rows above them are the runs of the earlier model.
 
 | Config | Module | Result | Distinct |
 |---|---|---|---|
@@ -40,6 +40,12 @@ All runs are in `design.tlc.log`. "Distinct" is the number of distinct states. A
 | `m-stop-nosid.cfg` (no SID check by the client) | stop | `NoFalseLive` violated | 8 |
 | `m-stop-lapse.cfg` (next instance after serve) | stop | `NoFalseNotLive` violated | 16 |
 | `m-stop-lapse-squat.cfg` | stop | `StopChannelKept` violated | 23 |
+| `stop.cfg` (M3: with `watch.lock`, close before unlock, bind retry) | stop | pass | 74 |
+| `m-stop-nosid.cfg` (M3 model) | stop | `NoFalseLive` violated | 5 |
+| `m-stop-lapse.cfg` (M3 model) | stop | `NoFalseNotLive` violated | 29 |
+| `m-stop-lapse-squat.cfg` (M3 model) | stop | `StopChannelKept` violated | 28 |
+| `m-stop-unlock-first.cfg` (M3: unlock before close) | stop | `NoFalseLive` violated | 18 |
+| `m-stop-noretry.cfg` (M3: no bind retry) | stop | `NoSpuriousRefusal` violated | 41 |
 
 Guards that the mutants show to be necessary:
 
@@ -52,6 +58,8 @@ Guards that the mutants show to be necessary:
 - The clear of kill-on-close before `release()` closes the handle (`m-tree-release`).
 - The client SID check of the stop channel (`m-stop-nosid`).
 - The next pipe instance before the daemon serves a connection (`m-stop-lapse`, `m-stop-lapse-squat`).
+- The close of the stop channel before the release of `watch.lock` (`m-stop-unlock-first`, pre-merge review M3).
+- The retry of the bind while an instance of a watcher that exits is still open (`m-stop-noretry`, pre-merge review M3).
 
 Guard that is not necessary: the D4 closed flag (`m-noclosed` passes). The refusal causes (cancel, the deadline, the leader exit) never reset, so a later request is refused again without the flag.
 

@@ -11,8 +11,10 @@
 //!   only (add-windows-target D9). The holder writes it after it takes the
 //!   lock; a stale one is harmless, because no code path signals it.
 //! - The stop channel ([`platform::StopServer`], on Unix the socket
-//!   `watch.sock`) is bound only after the signal handlers and the cleanup
-//!   guard are active. `--stop` connects ([`platform::StopClient`]), which
+//!   `watch.sock`) is bound only after the signal handlers are active. The
+//!   server value owns the channel: its drop closes it, on every exit path,
+//!   before the drop of the lock file (D5, `stop.tla`). `--stop` connects
+//!   ([`platform::StopClient`]), which
 //!   checks that the peer runs as this user, sends `stop`, and reads one
 //!   reply line: `ok` or `error <why>` for the `WORKING.jsonl` cleanup. The
 //!   daemon checks the peer user the same way.
@@ -95,23 +97,13 @@ impl Ready {
     }
 }
 
-/// Removes the stop channel of the state directory on every exit path of
-/// the daemon (also a panic).
-struct SockGuard(PathBuf);
-
-impl Drop for SockGuard {
-    fn drop(&mut self) {
-        StopServer::remove(&self.0);
-    }
-}
-
 /// The watcher process body (`watch` in the foreground, or `watch --child`
-/// when `child`). Order: instance lock, `watch.pid`, signal handlers,
-/// cleanup guard, stop channel, `ready`. On SIGTERM, SIGINT, SIGHUP, or a
-/// `stop` request it cancels a running cycle, deletes `WORKING.jsonl` under
-/// the graph lock, removes the stop channel, replies to each stopper with
-/// the result, and returns.
-/// The lock file stays; the kernel drops the lock at exit.
+/// when `child`). Order: instance lock, `watch.pid`, signal handlers, stop
+/// channel, `ready`. On SIGTERM, SIGINT, SIGHUP, or a `stop` request it
+/// cancels a running cycle, deletes `WORKING.jsonl` under the graph lock,
+/// closes the stop channel, replies to each stopper with the result, and
+/// returns. The lock file stays; the lock goes with `f`, after the stop
+/// channel (also on an early return or a panic: `server` drops first).
 pub fn serve(repo: &GraphRepo, exe: &Path, child: bool) -> Result<()> {
     let mut ready = Ready::new(child);
     let res = serve_ready(repo, exe, &mut ready);
@@ -141,25 +133,22 @@ fn serve_ready(repo: &GraphRepo, exe: &Path, ready: &mut Ready) -> Result<()> {
         std::thread::sleep(Duration::from_millis(ms));
     }
     let stop = supervise::cancel_on_signals();
-    let guard = SockGuard(dir.clone());
-    let server = StopServer::bind(&dir)?;
     let stoppers: Arc<Mutex<Vec<VerifiedPeer>>> = Arc::default();
-    {
+    let on_peer = {
         let stoppers = stoppers.clone();
-        std::thread::spawn(move || {
-            loop {
-                let Ok(mut s) = server.accept() else { continue };
-                let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
-                let mut line = String::new();
-                if BufReader::new(&mut s).take(64).read_line(&mut line).is_ok() && line.trim() == "stop" {
-                    if let Ok(mut v) = stoppers.lock() {
-                        v.push(s);
-                    }
-                    stop.store(true, Ordering::SeqCst);
+        move |mut s: VerifiedPeer| {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+            let mut line = String::new();
+            if BufReader::new(&mut s).take(64).read_line(&mut line).is_ok() && line.trim() == "stop" {
+                if let Ok(mut v) = stoppers.lock() {
+                    v.push(s);
                 }
+                stop.store(true, Ordering::SeqCst);
             }
-        });
-    }
+        }
+    };
+    // Declared after `f`, so it drops first on every path (D5).
+    let server = StopServer::bind(&dir, on_peer)?;
     let drain = if cfg!(feature = "embed") {
         let (top, exe) = (worktree_top(repo)?, exe.to_owned());
         Some(std::thread::spawn(move || drain_loop(&top, &dir, &exe, stop)))
@@ -182,7 +171,9 @@ fn serve_ready(repo: &GraphRepo, exe: &Path, ready: &mut Ready) -> Result<()> {
         Ok(()) => "ok".to_owned(),
         Err(e) => format!("error deleting WORKING.jsonl: {e}"),
     };
-    drop(guard);
+    // Close before the replies and the unlock: no probe reaches this
+    // watcher once a stopper may see it gone (`stop.tla`).
+    drop(server);
     for mut s in stoppers.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default() {
         let _ = writeln!(s, "{reply}");
     }
@@ -267,9 +258,14 @@ pub fn detach(repo: &GraphRepo, exe: &Path) -> Result<u32> {
     let link = Link::ready(&mut cmd)?;
     // The tree ends the child unless the start succeeds.
     let tree = platform::detach(cmd)?;
-    let (reader, _) = link.accept(&tree)?;
-    match read_line_within(reader, START_TIMEOUT).as_deref().map(str::trim) {
-        Some("ready") => Ok(tree.release().id()),
+    let end = Instant::now() + START_TIMEOUT;
+    let (reader, _) = link.accept(&tree, Some(end), &AtomicBool::new(false))?;
+    match read_line_within(reader, end.saturating_duration_since(Instant::now()))
+        .as_deref()
+        .map(str::trim)
+    {
+        // A failed release ends the tree: no started watcher is reported.
+        Some("ready") => Ok(tree.release()?.id()),
         Some(l) if l.starts_with("error ") => {
             Err(format!("{}; see {}", l.trim_start_matches("error "), log_path.display()).into())
         }
@@ -305,12 +301,14 @@ pub fn stop(repo: &GraphRepo) -> Result<String> {
         return no_watcher(repo, &dir);
     }
     // The holder binds the stop channel after its handlers; allow for that
-    // window. A peer of another user is never sent `stop`.
+    // window. A peer of another user is never sent `stop`, and not waited
+    // for: it does not go away.
     let start = Instant::now();
     let mut s = loop {
         let why = match StopClient::connect(&dir) {
             StopClient::Live(s) => break s,
             StopClient::NotLive => "not live".to_owned(),
+            StopClient::OtherUser => return Err("the stop channel is served by another user; nothing sent".into()),
             StopClient::Error(e) => e,
         };
         if hold(&f)? {
@@ -364,7 +362,7 @@ fn hold(f: &File) -> Result<bool> {
 
 /// Cleanup with the instance lock held: no watcher runs.
 fn no_watcher(repo: &GraphRepo, dir: &Path) -> Result<String> {
-    StopServer::remove(dir);
+    platform::remove_stale_stop_channel(dir);
     delete_working(repo).map_err(|e| format!("no watcher running, but WORKING.jsonl is not deleted: {e}"))?;
     Ok("no watcher running".into())
 }

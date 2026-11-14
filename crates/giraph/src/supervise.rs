@@ -32,10 +32,13 @@
 //! deadline can leave a git lock file; giraph never removes it (D10).
 //! Model: `supervise.tla`.
 //!
-//! Fail closed (add-windows-target D4, F-02): a process whose environment
-//! names a link is a supervised worker. When that link does not open, every
-//! [`begin_write`] fails and starts nothing. Only a process with no such
-//! variable treats `begin_write` as a no-op.
+//! Fail closed (add-windows-target D4, F-02): a process that calls
+//! [`worker_init`] while its environment names a link is a supervised
+//! worker. When that link does not open, every [`begin_write`] fails and
+//! starts nothing. Only [`worker_init`] reads the environment: a process
+//! that never calls it (a giraph that a git child starts) treats
+//! `begin_write` as a no-op, and the git runner removes the link variables
+//! from every git child ([`platform::LINK_ENV`]).
 //!
 //! Signals (Codex M1): [`cancel_on_signals`] turns SIGINT, SIGTERM, and
 //! SIGHUP into the cancel flag, so a signalled supervisor ends its worker
@@ -52,13 +55,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-pub use crate::platform::cancel_on_signals;
 use crate::platform::{self, Link, WorkerTree};
+pub use crate::platform::{GRACE, cancel_on_signals};
 
 /// Default hard deadline of one hook run or one watcher cycle.
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(20);
-/// Time between SIGTERM and SIGKILL to a worker group (Codex M2).
-pub const GRACE: Duration = Duration::from_secs(2);
 /// The write deadline is this many times the deadline (60 s by default).
 pub const WRITE_FACTOR: u32 = 3;
 
@@ -123,13 +124,20 @@ fn run_with(mut cmd: Command, deadline: Duration, cancel: &AtomicBool, on_reques
     let end = Instant::now().checked_add(deadline);
     let write_limit = deadline * WRITE_FACTOR;
     let mut g = WorkerTree::spawn(cmd)?;
-    let (phase, grant) = link.accept(&g)?;
+    // The connect wait ends at the leader exit, the deadline, or a cancel;
+    // the loop below then decides with no link.
+    let (phase, grant) = link.accept(&g, end, cancel)?;
     let phase = read_bytes(phase);
     // `None` is the closed state: no later request can be granted.
     let mut grant = grant;
     let mut writing_since: Option<Instant> = None;
     loop {
-        // Probe first, drain second: a `c` sent just before the exit is read.
+        // Probe first, drain second, so a byte that reached the channel
+        // before the exit is read in this pass. A byte can still be in the
+        // pipe and not yet in the channel (the reader thread moves it). That
+        // is benign: a late `w` of a dead leader is refused (`exited`), and
+        // a late `c` only leaves `writing_since` set, which delays the
+        // return while `alive()` is true and never past the write deadline.
         // The leader stays unreaped, so the tree stays ours (Codex round 5).
         let exited = g.leader_exited();
         // `Empty` or `Disconnected` (end-of-file): nothing more to read now.
@@ -185,8 +193,8 @@ static PHASE: OnceLock<Option<io::Result<(File, File)>>> = OnceLock::new();
 
 /// Worker side, first thing in a supervised worker: takes the link from the
 /// environment, then watches the supervisor
-/// ([`platform::watch_supervisor`]). A no-op for a process that no
-/// supervisor started.
+/// ([`platform::watch_supervisor`]). The one place that decides
+/// "supervised". A no-op for a process that no supervisor started.
 pub fn worker_init() {
     PHASE.get_or_init(platform::link_from_env);
     platform::watch_supervisor();
@@ -199,9 +207,9 @@ pub struct Writing(Option<&'static File>);
 /// (see the module note): asks the supervisor and blocks for its answer.
 /// Fails, and starts nothing, unless the supervisor grants it, also when
 /// the link of a supervised worker did not open. A no-op outside a
-/// supervised worker.
+/// supervised worker, and in a process that never called [`worker_init`].
 pub fn begin_write() -> io::Result<Writing> {
-    begin_on(PHASE.get_or_init(platform::link_from_env).as_ref())
+    begin_on(PHASE.get().and_then(Option::as_ref))
 }
 
 /// [`begin_write`] over `link`, the link of this process.
@@ -282,8 +290,9 @@ pub(crate) mod tests {
     /// The worker of the self-exec tests. Steps: `init` ([`worker_init`]),
     /// `sleep:<ms>`, `touch:<path>`, `wait:<path>`, `write` (a granted
     /// [`begin_write`], else exit 9), `end` (closes the section), `deny` (a
-    /// refused `begin_write`), `spawn` (the `child` steps, not waited for),
-    /// `exit:<code>` (no destructors, so no `c`).
+    /// refused `begin_write`), `free` (a `begin_write` that is a no-op),
+    /// `spawn` (the `child` steps, not waited for), `exit:<code>` (no
+    /// destructors, so no `c`).
     #[test]
     #[ignore = "the worker of the self-exec tests; runs only through `helper`"]
     fn worker_helper() {
@@ -302,6 +311,10 @@ pub(crate) mod tests {
                 },
                 "end" => section = None,
                 "deny" => assert!(begin_write().is_err(), "a write was granted"),
+                "free" => assert!(
+                    matches!(begin_write(), Ok(Writing(None))),
+                    "begin_write was not a no-op"
+                ),
                 "spawn" => drop(
                     helper(&std::env::var(CHILD_STEPS).unwrap(), "")
                         .stderr(Stdio::null())
@@ -464,6 +477,19 @@ pub(crate) mod tests {
         assert!(st.success(), "the worker wrote with no link");
         // No link variable: not a supervised worker, so a no-op.
         assert!(begin_on(None).is_ok());
+    }
+
+    /// MINOR 1: a process that inherited the link variables but never called
+    /// [`worker_init`] (a giraph that a git child starts) is not a worker.
+    #[test]
+    fn begin_write_without_worker_init_is_a_no_op() {
+        let st = helper("free;free", "")
+            .env("GIRAPH_PHASE_FD", "1000")
+            .env("GIRAPH_GRANT_FD", "1001")
+            .env("GIRAPH_LINK", r"\\.\pipe\giraph-no-such-link")
+            .status()
+            .unwrap();
+        assert!(st.success(), "begin_write read the environment");
     }
 
     /// The guard ends the tree on an early exit path (here: a panic).

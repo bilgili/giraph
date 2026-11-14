@@ -1685,3 +1685,431 @@ State 5: <Squat line 49, col 10 to line 50, col 47 of module stop>
 The depth of the complete state graph search is 8.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 3).
 Finished in 00s at (2026-11-14 20:33:12)
+
+===== pre-merge review M3: stop.tla with watch.lock (two watchers, close before unlock, bind retry); 2026-11-14 22:36
+===== sany stop.tla
+
+****** SANY2 Version 2.1 created 24 February 2014
+
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/stop.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module stop
+
+===== tlc stop.tla -config stop.cfg
+\* D5 with the review fixes: SID check on both sides, next instance before serving, close before unlock, bind retry (M3). Squatter of another user present. Expected: no error.
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 56 and seed 1758464976401879525 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 10833] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/stop.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module stop
+Starting... (2026-11-14 22:36:36)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-14 22:36:36.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.7E-16
+192 states generated, 74 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 12.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 2).
+Finished in 00s at (2026-11-14 22:36:36)
+
+===== tlc stop.tla -config m-stop-nosid.cfg
+\* Mutant: the client does not check the user of the server. Expected: NoFalseLive violated (a squatter answers Live).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 14 and seed 7374024527327204354 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 11859] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/stop.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module stop
+Starting... (2026-11-14 22:36:36)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-14 22:36:36.
+Error: Invariant NoFalseLive is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ holder = "none"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "off", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 2: <Squat line 75, col 10 to line 76, col 64 of module stop>
+/\ holder = "none"
+/\ owner = "other"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "off", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 3: <Probe line 111, col 5 to line 116, col 55 of module stop>
+/\ holder = "none"
+/\ owner = "other"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = TRUE
+/\ pc = [w1 |-> "off", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+6 states generated, 5 distinct states found, 2 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 3 (minimum is 3, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 22:36:36)
+
+===== tlc stop.tla -config m-stop-lapse.cfg
+\* Mutant: the daemon creates its next instance only after the served one closes. Expected: NoFalseNotLive violated (busy pipe, the 100 ms wait ends: NotLive).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 106 and seed -6643735252806670974 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 12865] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/stop.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module stop
+Starting... (2026-11-14 22:36:37)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-14 22:36:37.
+Error: Invariant NoFalseNotLive is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ holder = "none"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "off", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 2: <Lock line 57, col 12 to line 59, col 59 of module stop>
+/\ holder = "w1"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "locked", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 3: <Bind line 63, col 12 to line 65, col 56 of module stop>
+/\ holder = "w1"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 1
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 4: <Hold line 79, col 9 to line 81, col 63 of module stop>
+/\ holder = "w1"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 1
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 5: <Free line 84, col 9 to line 86, col 60 of module stop>
+/\ holder = "w1"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 6: <Probe line 111, col 5 to line 116, col 55 of module stop>
+/\ holder = "w1"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = TRUE
+/\ pw = FALSE
+
+46 states generated, 29 distinct states found, 11 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 22:36:37)
+
+===== tlc stop.tla -config m-stop-lapse-squat.cfg
+\* Mutant: as m-stop-lapse. Expected: StopChannelKept violated (the name lapses and another user takes it while the watcher runs).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 59 and seed 782951687351954368 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 13886] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/stop.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module stop
+Starting... (2026-11-14 22:36:37)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-14 22:36:37.
+Error: Invariant StopChannelKept is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ holder = "none"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "off", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 2: <Lock line 57, col 12 to line 59, col 59 of module stop>
+/\ holder = "w1"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "locked", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 3: <Bind line 63, col 12 to line 65, col 56 of module stop>
+/\ holder = "w1"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 1
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 4: <Hold line 79, col 9 to line 81, col 63 of module stop>
+/\ holder = "w1"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 1
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 5: <Free line 84, col 9 to line 86, col 60 of module stop>
+/\ holder = "w1"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 6: <Squat line 75, col 10 to line 76, col 64 of module stop>
+/\ holder = "w1"
+/\ owner = "other"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+45 states generated, 28 distinct states found, 10 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 22:36:37)
+
+===== tlc stop.tla -config m-stop-unlock-first.cfg
+\* Mutant (pre-merge review M3): the watcher releases watch.lock before it closes its stop channel. Expected: NoFalseLive violated (a probe answers Live from a watcher that no longer holds watch.lock).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 57 and seed 2716639753727015550 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 14897] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/stop.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module stop
+Starting... (2026-11-14 22:36:38)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-14 22:36:38.
+Error: Invariant NoFalseLive is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ holder = "none"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "off", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 2: <Lock line 57, col 12 to line 59, col 59 of module stop>
+/\ holder = "w1"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "locked", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 3: <Bind line 63, col 12 to line 65, col 56 of module stop>
+/\ holder = "w1"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 1
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 4: <Unlock line 104, col 5 to line 107, col 59 of module stop>
+/\ holder = "none"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 1
+/\ fpos = FALSE
+/\ pc = [w1 |-> "unlocked", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 5: <Probe line 111, col 5 to line 116, col 55 of module stop>
+/\ holder = "none"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 1
+/\ fpos = TRUE
+/\ pc = [w1 |-> "unlocked", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+33 states generated, 18 distinct states found, 5 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 1 (minimum is 1, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-11-14 22:36:38)
+
+===== tlc stop.tla -config m-stop-noretry.cfg
+\* Mutant (pre-merge review M3): bind fails at once on ERROR_ACCESS_DENIED. Expected: NoSpuriousRefusal violated (a client still holds an instance of the watcher that exits, and the next start fails).
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 72 and seed 4342719261954763860 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 15887] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/windows-port/openspec/changes/add-windows-target/stop.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module stop
+Starting... (2026-11-14 22:36:38)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-14 22:36:39.
+Error: Invariant NoSpuriousRefusal is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ holder = "none"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "off", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 2: <Lock line 57, col 12 to line 59, col 59 of module stop>
+/\ holder = "w1"
+/\ owner = "none"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "locked", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 3: <Bind line 63, col 12 to line 65, col 56 of module stop>
+/\ holder = "w1"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 0
+/\ nl = 1
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 4: <Hold line 79, col 9 to line 81, col 63 of module stop>
+/\ holder = "w1"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 1
+/\ nl = 1
+/\ fpos = FALSE
+/\ pc = [w1 |-> "live", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 5: <Close line 96, col 5 to line 100, col 56 of module stop>
+/\ holder = "w1"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 1
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "closed", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 6: <Unlock line 104, col 5 to line 107, col 59 of module stop>
+/\ holder = "none"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 1
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "gone", w2 |-> "off"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 7: <Lock line 57, col 12 to line 59, col 59 of module stop>
+/\ holder = "w2"
+/\ owner = "w1"
+/\ refused = FALSE
+/\ nb = 1
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "gone", w2 |-> "locked"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+State 8: <Refuse line 68, col 14 to line 72, col 50 of module stop>
+/\ holder = "none"
+/\ owner = "w1"
+/\ refused = TRUE
+/\ nb = 1
+/\ nl = 0
+/\ fpos = FALSE
+/\ pc = [w1 |-> "gone", w2 |-> "gone"]
+/\ fneg = FALSE
+/\ pw = FALSE
+
+92 states generated, 41 distinct states found, 8 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 2).
+Finished in 00s at (2026-11-14 22:36:39)

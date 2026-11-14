@@ -47,6 +47,12 @@
 - [x] 6.3 `publish.sh` and `test-publish.sh`: three archives.
 - [x] 6.4 `.gitlab-ci.yml`: the `.windows` template and the jobs `clippy-windows`, `test-windows`, `build-windows` (D13).
 
+## 6b. Pre-merge review fixes
+
+- [x] 6b.1 M1: `platform::spawn_housekeeping` for `git gc --auto` (D15).
+- [x] 6b.2 M3: the drop of `StopServer` closes the stop channel before the release of `watch.lock`; `bind` retries `ERROR_ACCESS_DENIED` for 2 s; `stop.tla` models the lock (D5).
+- [x] 6b.3 MINOR 1 to 12: the fail-closed rule in `worker_init` only, the link variables removed from git children, the connect wait bound, `GRACE` in `platform`, the D1 notes, `OtherUser`, the `release()` error, the terminate poll, `wide_path`, the `unlink` fallback, the accept backoff, `GIT_ARGS`, and the reader comment.
+
 ## 7. Docs and verification
 
 - [x] 7.1 `README.md`, `docs/release.md`, `docs/cli.md`: Windows install and limits.
@@ -65,4 +71,6 @@
   - A console close during a hook: the hook log line is written before the process ends.
   - `watch -d` from a job without breakaway prints the warning.
   - The cycle workers of a released daemon run in their own nested jobs.
+  - A hook with `git gc --auto` due returns at once, and the gc runs on outside the job of the hook (D15).
+  - A second watcher starts within 2 s after `watch --stop` (D5, bind retry).
 - [ ] 7.5 `openspec validate add-windows-target`.

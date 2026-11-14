@@ -6,7 +6,7 @@ The supervisor protocol is in `supervise.rs` and its TLA+ (Temporal Logic of Act
 
 The self-hosted GitLab has two runners: `linux-runner` (Linux, Docker) and `mac-runner` (macOS, shell). There is no Windows runner. The owner chose the image `messense/cargo-xwin` for the Windows build. That image has `rustup`, `cargo-xwin`, `clang`, `llvm`, and `winehq-staging`.
 
-A reference "F-NN" in this document names a finding of the design review in `review.md`. The review models are `design.tla` (the write handshake), `tree.tla` (the worker tree), and `stop.tla` (the stop channel). `design.tlc.log` holds every TLC run.
+A reference "F-NN" in this document names a finding of the design review in `review.md`. A reference "M1", "M3", or "MINOR n" names a finding of the pre-merge review of the implementation. The review models are `design.tla` (the write handshake), `tree.tla` (the worker tree), and `stop.tla` (the stop channel). `design.tlc.log` holds every TLC run.
 
 ## Goals / Non-Goals
 
@@ -15,7 +15,7 @@ A reference "F-NN" in this document names a finding of the design review in `rev
 - The supervisor, the watcher lifecycle, and the state directory keep their safety properties on Windows, with the exceptions that this document names.
 - The same source commit and the same giraph version give the same delta bytes on all three targets.
 - One module owns every platform difference. The callers have no `cfg` branches.
-- The Unix behaviour does not change, except the pid file (D9), the fail-closed link (D4), and the lock before the drain read (D9).
+- The Unix behaviour does not change, except the pid file (D9), the fail-closed link (D4), the lock before the drain read (D9), and the two changes that D1 names.
 
 **Non-Goals:**
 - `aarch64-pc-windows-msvc` and `x86_64-pc-windows-gnu`.
@@ -34,13 +34,19 @@ The new module `crates/giraph/src/platform/` has `mod.rs`, `unix.rs`, and `windo
 | item | Unix | Windows |
 |---|---|---|
 | `WorkerTree` | process group (`process_group(0)`, `kill(-pgid)`, `waitid(WNOWAIT)`) | Job Object (D2) |
+| `WorkerTree::release() -> io::Result<Child>` | gives up the group | clears kill-on-close; an error ends the tree (D2) |
+| `GRACE` | the time between `SIGTERM` and `SIGKILL` | not used (D2) |
 | `cancel_on_signals()` | `SIGINT`, `SIGTERM`, `SIGHUP` | console control events (D3) |
-| `Link::create() -> (env, Link)`, `Link::accept(child) -> (Reader, GrantWriter)` | two pipes, inherited descriptors | two one-way named pipes, opened by name (D4) |
+| `Link::create() -> (env, Link)`, `Link::accept(child, end, cancel) -> (Reader, GrantWriter)` | two pipes, inherited descriptors | two one-way named pipes, opened by name (D4) |
 | `link_from_env()` (worker side) | `GIRAPH_PHASE_FD`, `GIRAPH_GRANT_FD` | `GIRAPH_LINK` |
-| `StopServer::bind(state_dir)`, `accept() -> VerifiedPeer` | Unix domain socket `watch.sock`, `chdir`, peer uid | named pipe, client impersonation (D5) |
-| `StopClient::connect(state_dir) -> Live(conn) \| NotLive \| Error` | socket connect, peer uid | pipe open, owner SID of the pipe (D5) |
+| `LINK_ENV` | the link variables, `GIRAPH_READY_FD`, `GIRAPH_SUPERVISOR_PID` | `GIRAPH_LINK`, `GIRAPH_READY` (D4) |
+| `GIT_ARGS` | none | `-c core.fsmonitor=false` (D2) |
+| `StopServer::bind(state_dir, on_peer)`, `Drop` closes the channel | Unix domain socket `watch.sock`, `chdir`, peer uid | named pipe, client impersonation (D5) |
+| `StopClient::connect(state_dir) -> Live(conn) \| NotLive \| OtherUser \| Error` | socket connect, peer uid | pipe open, owner SID of the pipe (D5) |
+| `remove_stale_stop_channel(state_dir)` | removes `watch.sock` | no-op (D5) |
 | `stop_channel_name(state_dir)` | not used | blake3 of `canonical(state_dir)` (F-16) |
 | `detach(cmd)` | `setsid` | hidden console, new group, breakaway (D6) |
+| `spawn_housekeeping(cmd)` | runs `cmd` to its end; git detaches itself | a released tree out of the job of the caller (D15) |
 | `private_dir(d)`, `open_private(p, opts)` | mode 0700, owner uid, `O_NOFOLLOW` | protected DACL, owner SID, name-surrogate check (D7) |
 | `check_owned_file(p)` | regular file, owner uid | regular file, no name surrogate, owner user or `Administrators` (D7) |
 | `file_id(&File)`, `file_id_nofollow(&Path)` | `(dev, ino)` | `(volume serial, 128-bit file id)` from `FileIdInfo` (F-11) |
@@ -50,11 +56,16 @@ The new module `crates/giraph/src/platform/` has `mod.rs`, `unix.rs`, and `windo
 | `set_executable(p)` | mode 0755 | no-op |
 | `canonical(p)` | `fs::canonicalize` | `dunce::canonicalize` (D8) |
 
-The callers (`supervise`, `watch::daemon`, `watch::probe`, `state`, `store::sqlite`, `install`, `embed`) use only this API. The peer check is inside `StopServer` and `StopClient`, so no caller can skip it. `libc` becomes a `cfg(unix)` dependency, and `windows-sys` 0.61 becomes a `cfg(windows)` dependency, so a stray platform call in a caller fails to compile on the other platform. `read_exact_at` in `embed/queue.rs` becomes `seek` and `read_exact`, which work on both systems.
+The callers (`supervise`, `watch::daemon`, `watch::probe`, `state`, `store::sqlite`, `install`, `embed`) use only this API. `platform` does not depend on its callers (MINOR 3): it owns `GRACE`, and `supervise` re-exports it. Only the Windows tests use the self-exec worker of `supervise::tests`, because that worker must call `worker_init` and `begin_write`. The peer check is inside `StopServer` and `StopClient`, so no caller can skip it. `libc` becomes a `cfg(unix)` dependency, and `windows-sys` 0.61 becomes a `cfg(windows)` dependency, so a stray platform call in a caller fails to compile on the other platform. `read_exact_at` in `embed/queue.rs` becomes `seek` and `read_exact`, which work on both systems.
 
 Discarded alternative: `#[cfg]` branches in each caller. Seven modules would each own a part of the platform rule, and a review must read all of them to check one property.
 
 `now_ms()` goes. `std::time::Instant` is monotonic on all targets and gives the same comparisons.
+
+The port makes two changes on Unix (MINOR 4). The code keeps both:
+
+- On macOS, `Instant` reads `CLOCK_UPTIME_RAW`, which does not count the time that the machine sleeps. The clock of `now_ms()` counted it. A deadline and a write deadline thus count awake time only. A hook that a sleep interrupts runs longer in wall time, and the supervisor does not kill it during the sleep.
+- `state::open` now opens every file with `O_NONBLOCK` (through `open_private`). A FIFO at the path then cannot block the open. A regular file ignores the flag.
 
 ### D2. The worker tree on Windows: a Job Object
 
@@ -75,9 +86,13 @@ The other operations:
 
 - `leader_exited()`: `Child::try_wait()`. On Windows, `try_wait` does not close the process handle, and the open handle keeps the pid from reuse. This is the `WNOWAIT` rule of Unix.
 - `alive()`: `QueryInformationJobObject(JobObjectBasicAccountingInformation).ActiveProcesses > 0`. An exited leader does not count.
-- `terminate(grace)`: `TerminateJobObject`, then wait for the leader handle. There is no first event and no grace period on Windows (F-03): `GenerateConsoleCtrlEvent` cannot reach another console. The grace carries no safety property. Outside a section only git commands that take no lock run, and a section is never killed before the write deadline (D10 of `add-giraph-v1`).
-- `release()` (a started daemon, D6): clear the kill-on-close limit with `SetInformationJobObject`, then close the job handle. The daemon keeps running (`tree-detach.cfg`; `m-tree-release.cfg` shows that the clear is necessary).
+- `terminate(grace)`: `TerminateJobObject`, then a wait of at most 10 seconds until `alive()` is false, then the wait for the leader handle (MINOR 7). `TerminateJobObject` returns before every member has ended, so the poll keeps `NoOrphan` when `run` returns. There is no first event and no grace period on Windows (F-03): `GenerateConsoleCtrlEvent` cannot reach another console. The grace carries no safety property. Outside a section only git commands that take no lock run, and a section is never killed before the write deadline (D10 of `add-giraph-v1`).
+- `release()` (a started daemon, D6): clear the kill-on-close limit with `SetInformationJobObject`, then close the job handle. The daemon keeps running (`tree-detach.cfg`; `m-tree-release.cfg` shows that the clear is necessary). When the clear fails, `release()` returns the error, and the drop of the tree ends the daemon (MINOR 6). `watch -d` then reports an error, not a started watcher.
 - `Drop`: `terminate`, as on Unix.
+
+Every job of giraph also has the limit `JOB_OBJECT_LIMIT_BREAKAWAY_OK`. Only a process that asks for `CREATE_BREAKAWAY_FROM_JOB` leaves the job. Only `spawn_housekeeping` (D15) asks for it inside a tree, and no git child asks for it, so the tree rule holds for every other member.
+
+A cycle of the watcher runs `git status`. With `core.fsmonitor` set, git can start an fsmonitor daemon. That daemon is a member of the job of the cycle, and the end of the cycle kills it. The next cycle then starts it again. The git runner (`repo::git`) therefore passes `platform::GIT_ARGS`: `-c core.fsmonitor=false` on Windows, and no argument on Unix (MINOR 11).
 
 The kill-on-close limit replaces the parent poll of `worker_init` on Windows. When the supervisor dies for any reason, the kernel closes its handles, and the close of the last job handle kills every member. The job handle is not inheritable, so no member holds a copy that keeps the job open (`m-tree-inherit.cfg`, `m-tree-nokill.cfg`). `worker_init` on Windows starts no watchdog thread.
 
@@ -105,13 +120,13 @@ The transport changes in three ways:
 
 1. **Platform-neutral reader.** The supervisor starts one thread that reads the inbound stream (`w`, `c`) and sends each byte into an `mpsc` channel. The thread ends at end-of-file or at an error, and that drops the sender. The loop of `run` reads with `try_recv` and treats `Disconnected` as end-of-file. This removes `O_NONBLOCK` and `poll`. The readiness line of `watch -d` uses the same `Link` with only the inbound pipe and `recv_timeout` (F-08).
 2. **Windows transport: two one-way named pipes (F-01).** `Link::create()` makes `\\.\pipe\giraph-<pid>-<128-bit random hex>-in` (`PIPE_ACCESS_INBOUND`) and `…-out` (`PIPE_ACCESS_OUTBOUND`), in byte mode, with `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, one instance, a non-inheritable handle, and the DACL of D7. The environment variable `GIRAPH_LINK` gives the base name to the worker. The worker opens both by name in `worker_init`. The reader thread owns the inbound pipe, and the main thread owns the outbound pipe. `Link::accept` checks with `GetNamedPipeClientProcessId` that the client of each pipe is the child pid. The child handle pins the pid, so the check is sound.
-3. **Fail closed (F-02).** When `GIRAPH_LINK` is set (or `GIRAPH_PHASE_FD` on Unix), the worker is a supervised worker. If its link does not open (an impostor, a pid mismatch, an open error, or a descriptor that is not a pipe), every `begin_write` fails and starts nothing. Only a process with no such variable treats `begin_write` as a no-op. This rule applies on Unix too (`m-failopen.cfg`, `m-failopen-lock.cfg`).
+3. **Fail closed (F-02).** When a process calls `worker_init` and `GIRAPH_LINK` is set (or `GIRAPH_PHASE_FD` on Unix), the process is a supervised worker. If its link does not open (an impostor, a pid mismatch, an open error, or a descriptor that is not a pipe), every `begin_write` fails and starts nothing. This rule applies on Unix too (`m-failopen.cfg`, `m-failopen-lock.cfg`). Only `worker_init` reads the environment (MINOR 1). `begin_write` reads only the result of `worker_init`, so a process that never calls `worker_init` treats `begin_write` as a no-op. The git runner `repo::git` also removes every variable of `platform::LINK_ENV` from each git child, as it removes the `GIT_*` variables. A giraph that a git child starts thus never sees the link of its worker.
 
 No pipe handle crosses the spawn on Windows. `std::process::Command` spawns with `bInheritHandles = TRUE`, and its lock protects only its own stdio handles. An inheritable pipe handle could leak into a second child that another thread spawns at the same time (the watcher spawns cycle children and drain children from two threads). A leaked write end keeps the end-of-file away, and a leaked grant end lets a second process read a grant.
 
 One duplex pipe on a synchronous handle deadlocks (F-01, `m-syncio.cfg`): Windows serializes all I/O on a handle without `FILE_FLAG_OVERLAPPED`, so the `WriteFile` of `g` waits behind the blocked `ReadFile` of the reader thread. Two one-way pipes avoid this and keep the Unix end-of-file semantics, so `supervise.rs` has no transport case and no closed flag. The models show that no grant follows a refusal in either transport, and that a closed flag is not necessary (`m-noclosed.cfg`): the refusal causes never reset.
 
-The reader thread waits for the connection of the worker. If the worker never connects (it exits first, or `Link::accept` rejects an impostor), `run` calls `CancelSynchronousIo` on the reader thread before it returns, so the watcher leaks no thread and no pipe handle (F-21).
+The reader thread waits for the connection of the worker. If the worker never connects (it exits first, or `Link::accept` rejects an impostor), `run` calls `CancelSynchronousIo` on the reader thread before it returns, so the watcher leaks no thread and no pipe handle (F-21). The wait ends at the first of these events: the exit of the leader, the deadline of the caller, or the cancel flag (MINOR 2). `run` passes its deadline and its cancel flag, and `watch -d` passes the end of its start timeout. No fixed limit applies.
 
 Discarded alternative: one duplex pipe with `FILE_FLAG_OVERLAPPED` (`design-duplex.cfg` passes). It needs hand-written overlapped I/O, because `std::fs::File` does not support overlapped handles.
 
@@ -132,7 +147,20 @@ The Windows client (F-13):
 - It reads the owner SID of the pipe object with `GetSecurityInfo` on its handle and compares it with its own user SID. The pipe namespace is global, so this check is the only guard against a squatter of another user (`m-stop-nosid.cfg`).
 - `ERROR_FILE_NOT_FOUND` means `NotLive`. `ERROR_PIPE_BUSY` means that all instances are connected, so the client waits with `WaitNamedPipeW` for at most 100 milliseconds. A wait that ends with no free instance is `NotLive`.
 
-A named pipe has no file, so the stale socket file and its removal do not exist on Windows. `StopServer` owns the removal on Unix.
+A named pipe has no file, so the stale socket file and its removal do not exist on Windows. On Unix, `remove_stale_stop_channel(state_dir)` removes the socket file that a killed watcher left. `--stop` calls it only while it holds `watch.lock`.
+
+The value `StopServer` owns the channel (M3). `bind(state_dir, on_peer)` starts the accept thread, and the thread gives each verified peer to `on_peer`. The drop of the value closes the channel:
+
+- Unix: the drop unlinks `watch.sock`, so no client connects after the drop. The accept thread stays blocked on the unlinked socket until the process exits. No client can reach that socket.
+- Windows: the drop sets a closed flag and calls `CancelSynchronousIo` on the accept thread until the thread ends. The thread then closes its listening instance. The accept thread blocks in no other call, because `on_peer` reads with a timeout.
+
+The daemon declares the server after the lock file, so the server drops first on every path, also on an early return and on a panic. The normal exit drops the server before the replies to the stoppers and before the release of the lock. A probe thus answers `Live` only while a process holds `watch.lock` and is past `bind` and before the close (`stop.cfg`; `m-stop-unlock-first.cfg` shows that the order is necessary).
+
+On Windows, a client can still hold an instance of a watcher that exits. The name then exists, and `FILE_FLAG_FIRST_PIPE_INSTANCE` fails with `ERROR_ACCESS_DENIED`. The caller of `bind` holds `watch.lock`, so `bind` retries this error for at most 2 seconds (`m-stop-noretry.cfg` shows that the retry is necessary). A squatter of another user still fails the start after the retry.
+
+The accept loop is shared by both systems (`platform::serve_stop`). After a failed `accept`, the loop waits, and each wait doubles from 10 milliseconds to 1 second (MINOR 10). A lasting error thus cannot make the loop spin.
+
+`StopClient::connect` returns `OtherUser` when the peer runs as another user, or when the DACL of the pipe denies this user. `--stop` then returns at once with "the stop channel is served by another user; nothing sent", with no retry (MINOR 5). The probe reports it as an error.
 
 Discarded alternatives:
 - `AF_UNIX` on Windows 10: the Rust standard library has no Windows `UnixStream`, Wine does not support it, and Windows gives no peer credentials for it.
@@ -215,7 +243,23 @@ Wine has no Git for Windows, so CI runs no integration test on Windows. Wine als
 
 ### D14. Delete of an open file
 
-On Windows, `DeleteFileW` leaves the name in place while another handle is open, unless the file system uses POSIX delete semantics, and SQLite opens its files without `FILE_SHARE_DELETE` (F-20). `platform::unlink(p)` on Windows opens the path with `DELETE` and `FILE_FLAG_OPEN_REPARSE_POINT` and sets `FileDispositionInfoEx` with `FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`, with `DeleteFileW` as the fallback. `store/sqlite.rs` (`remove_files`), `Working::remove`, and the embed queue use it. A sharing violation on a slot file gives the error "the slot is open in another process".
+On Windows, `DeleteFileW` leaves the name in place while another handle is open, unless the file system uses POSIX delete semantics, and SQLite opens its files without `FILE_SHARE_DELETE` (F-20). `platform::unlink(p)` on Windows opens the path with `DELETE` and `FILE_FLAG_OPEN_REPARSE_POINT` and sets `FileDispositionInfoEx` with `FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`, with `DeleteFileW` as the fallback. `store/sqlite.rs` (`remove_files`), `Working::remove`, and the embed queue use it. A sharing violation on a slot file gives the error "the slot is open in another process". The fallback to `DeleteFileW` occurs only when `FileDispositionInfoEx` fails with `ERROR_INVALID_PARAMETER` or `ERROR_NOT_SUPPORTED`, the errors of a file system with no POSIX delete (MINOR 9). Every other error goes to the caller.
+
+The raw Win32 calls with a path (`CreateDirectoryW`, `MoveFileExW`, and `DeleteFileW`) get the path from one helper, `wide_path` (MINOR 8). The helper builds the path the way the standard library does. A short absolute drive path or UNC (Universal Naming Convention) path stays as it is. Any other path goes through `GetFullPathNameW` and gets the `\\?\` prefix (or `\\?\UNC\`), so a path longer than `MAX_PATH` works. The other files open through `std::fs::OpenOptions`, which applies the same rule.
+
+### D15. Housekeeping outside the worker tree
+
+`git gc --auto` on Unix checks the repository, runs a short part in the foreground, and then daemonizes. The daemon calls `setsid`, so it leaves the worker group and the write section. Git for Windows cannot daemonize. Inside a hook, `git gc --auto` would run in the foreground, inside the job of the hook and inside a granted write section. It would then hold `git commit`, and the write deadline could kill it and leave `gc.pid` or a lock file (M1).
+
+`platform::spawn_housekeeping(cmd)` owns "detached housekeeping":
+
+- Unix: it runs `cmd` to its end, as before. Git detaches itself.
+- Windows: it spawns `cmd` as a `WorkerTree` with `CREATE_BREAKAWAY_FROM_JOB` and `CREATE_NO_WINDOW`, calls `release()`, and returns at once. The standard handles of the child are null. The function also clears the inherit flag of the three standard handles of the process, so the child holds no pipe of the caller. A client that reads the stderr of git to its end thus does not wait for the gc.
+- Windows, when the job of the caller denies the breakaway: the command runs to its end, as before this decision.
+
+`gc_auto` calls `spawn_housekeeping` inside `begin_write`, on both systems. On Unix the section covers the foreground part, which takes lock files. On Windows the section covers only the spawn. The long part runs outside the section on both systems, so Windows matches Unix. The section also keeps the refusal rule: after a cancel or the deadline, no gc starts.
+
+Discarded alternative: no write section for the gc on Windows. The caller would then need a `cfg` branch, and a gc could start after a refusal.
 
 ## Risks / Trade-offs
 

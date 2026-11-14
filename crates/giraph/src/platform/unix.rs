@@ -9,7 +9,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,12 @@ const GRANT_FD: &str = "GIRAPH_GRANT_FD";
 const READY_FD: &str = "GIRAPH_READY_FD";
 /// The stop socket, relative to the state directory.
 const SOCK: &str = "watch.sock";
+/// Every variable of the supervisor link. The git runner removes them, so no
+/// git child (and no giraph that a git child starts) takes the link of its
+/// worker (MINOR 1 of the pre-merge review).
+pub const LINK_ENV: &[&str] = &[SUPERVISOR_PID, PHASE_FD, GRANT_FD, READY_FD];
+/// Extra arguments of every git child (D2): none on Unix.
+pub const GIT_ARGS: &[&str] = &[];
 
 fn euid() -> libc::uid_t {
     // SAFETY: `geteuid` cannot fail.
@@ -91,8 +98,9 @@ impl WorkerTree {
     }
 
     /// Leaves the group running and gives up ownership (a started daemon).
-    pub fn release(mut self) -> Child {
-        self.child.take().expect("group not reaped")
+    /// Never fails on Unix; the `Result` is the Windows contract.
+    pub fn release(mut self) -> io::Result<Child> {
+        Ok(self.child.take().expect("group not reaped"))
     }
 
     /// Ends the group: SIGTERM, up to `grace` for every member to exit (the
@@ -128,7 +136,7 @@ impl WorkerTree {
 
 impl Drop for WorkerTree {
     fn drop(&mut self) {
-        let _ = self.terminate(crate::supervise::GRACE);
+        let _ = self.terminate(super::GRACE);
     }
 }
 
@@ -229,8 +237,14 @@ impl Link {
 
     /// After the spawn of `child`: closes the ends of the child and returns
     /// the read end of the inbound pipe and, for a worker, the write end of
-    /// the grant pipe.
-    pub fn accept(self, _child: &WorkerTree) -> io::Result<(File, Option<File>)> {
+    /// the grant pipe. The child inherits its ends, so nothing waits here:
+    /// `end` and `cancel` bound the connect wait of Windows only.
+    pub fn accept(
+        self,
+        _child: &WorkerTree,
+        _end: Option<Instant>,
+        _cancel: &AtomicBool,
+    ) -> io::Result<(File, Option<File>)> {
         let Link { inbound: (r, w), grant } = self;
         drop(w);
         let grant = grant.map(|(gr, gw)| {
@@ -325,37 +339,63 @@ fn peer_uid(s: &UnixStream) -> io::Result<libc::uid_t> {
 }
 
 /// The server side of the stop channel (D5): the Unix domain socket
-/// `watch.sock` in the state directory.
-pub struct StopServer(UnixListener);
+/// `watch.sock` in the state directory, served by a thread of its own.
+/// Dropping the value closes the channel: it unlinks the socket, so no
+/// client connects after the drop. The caller drops it before it releases
+/// `watch.lock` (`stop.tla`, `m-stop-unlock-first.cfg`).
+pub struct StopServer {
+    sock: PathBuf,
+    closed: Arc<AtomicBool>,
+}
 
 impl StopServer {
     /// `chdir` into `state_dir`, then binds `watch.sock` by its relative
     /// path, so a deep path cannot pass the `sun_path` limit. The caller
     /// holds `watch.lock`, so no live watcher owns a socket file there: a
     /// stale one goes first. The state directory has mode 0700, so only this
-    /// user reaches the socket.
-    pub fn bind(state_dir: &Path) -> io::Result<StopServer> {
+    /// user reaches the socket. A thread accepts the connections and gives
+    /// each one whose peer runs as this user to `on_peer`.
+    pub fn bind(state_dir: &Path, on_peer: impl FnMut(VerifiedPeer) + Send + 'static) -> io::Result<StopServer> {
         std::env::set_current_dir(state_dir)?;
         let _ = fs::remove_file(SOCK);
-        UnixListener::bind(SOCK).map(StopServer)
+        let listener = UnixListener::bind(SOCK)?;
+        let closed = Arc::new(AtomicBool::new(false));
+        let c = closed.clone();
+        // ponytail: not joined. No portable call wakes a blocked `accept`;
+        // after the unlink no client reaches the socket, and the thread ends
+        // with the process. Upgrade: a self-pipe and `poll`, if a caller ever
+        // binds a second server in one process.
+        std::thread::spawn(move || super::serve_stop(&c, || accept(&listener), on_peer));
+        Ok(StopServer {
+            sock: state_dir.join(SOCK),
+            closed,
+        })
     }
+}
 
-    /// The next connection whose peer runs as this user; a connection of
-    /// another user is closed.
-    pub fn accept(&self) -> io::Result<VerifiedPeer> {
-        loop {
-            let (s, _) = self.0.accept()?;
-            if peer_uid(&s).is_ok_and(|u| u == euid()) {
-                return Ok(VerifiedPeer(s));
-            }
+/// The next connection on `l` whose peer runs as this user; a connection of
+/// another user is closed.
+fn accept(l: &UnixListener) -> io::Result<VerifiedPeer> {
+    loop {
+        let (s, _) = l.accept()?;
+        if peer_uid(&s).is_ok_and(|u| u == euid()) {
+            return Ok(VerifiedPeer(s));
         }
     }
+}
 
-    /// Removes the stop channel of `state_dir` (the socket file). The caller
-    /// is the watcher at its exit, or holds `watch.lock`.
-    pub fn remove(state_dir: &Path) {
-        let _ = fs::remove_file(state_dir.join(SOCK));
+impl Drop for StopServer {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = fs::remove_file(&self.sock);
     }
+}
+
+/// Removes the socket file that a killed watcher left in `state_dir`. The
+/// caller holds `watch.lock`, so no live watcher owns it. A stale socket
+/// already reads `NotLive`; this keeps the state directory clean.
+pub fn remove_stale_stop_channel(state_dir: &Path) {
+    let _ = fs::remove_file(state_dir.join(SOCK));
 }
 
 /// A connection of the stop channel whose peer runs as this user.
@@ -388,8 +428,9 @@ impl Write for VerifiedPeer {
 pub enum StopClient {
     Live(VerifiedPeer),
     NotLive,
-    /// The connect itself failed, or the peer runs as another user; never
-    /// "live".
+    /// The peer runs as another user; never "live", and never retried.
+    OtherUser,
+    /// The connect itself failed; never "live".
     Error(String),
 }
 
@@ -414,7 +455,7 @@ impl StopClient {
         match connect(&dir, state_dir) {
             Ok(s) => match peer_uid(&s) {
                 Ok(uid) if uid == euid() => StopClient::Live(VerifiedPeer(s)),
-                Ok(_) => StopClient::Error(format!("{SOCK} peer runs as another user")),
+                Ok(_) => StopClient::OtherUser,
                 Err(e) => StopClient::Error(format!("{SOCK} peer: {e}")),
             },
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED)) => StopClient::NotLive,
@@ -579,6 +620,19 @@ pub fn peak_rss() -> u64 {
     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
     u.ru_maxrss.max(0) as u64 * 1024
+}
+
+/// Runs the housekeeping command `cmd` (`git gc --auto`) to its end. Git
+/// daemonizes the long part itself, out of the worker group (D15).
+pub fn spawn_housekeeping(mut cmd: Command) -> io::Result<()> {
+    let out = cmd.stdin(Stdio::null()).output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "{cmd:?}: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
 }
 
 /// Mode 0755 (a hook file).

@@ -21,6 +21,7 @@ pub fn probe(state_dir: &Path) -> Probe {
     match StopClient::connect(state_dir) {
         StopClient::Live(_) => Probe::Live,
         StopClient::NotLive => Probe::NotLive,
+        StopClient::OtherUser => Probe::Error("the stop channel is served by another user".into()),
         StopClient::Error(e) => Probe::Error(e),
     }
 }

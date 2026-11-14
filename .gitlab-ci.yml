@@ -88,9 +88,8 @@ variables:
     WINEDLLOVERRIDES: mscoree,mshtml=
   before_script:
     - apt-get update -qq
-    # No python3 here: the image has it through libglib2.0-dev. wheel.py and the uv of
-    # smoke-wheel.sh need it, so a later image without it fails build-windows at wheel.py.
-    - apt-get install -y -qq --no-install-recommends git curl jq file ca-certificates >/dev/null
+    # python3 is explicit here: wheel.py and the uv of smoke-wheel.sh need it.
+    - apt-get install -y -qq --no-install-recommends git curl jq file python3 ca-certificates >/dev/null
     # Reads rust-toolchain.toml.
     - rustup toolchain install --no-self-update
     - rustup target add x86_64-pc-windows-msvc

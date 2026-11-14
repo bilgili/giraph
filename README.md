@@ -116,7 +116,7 @@ Run `giraph install`, `giraph init`, and `giraph watch` only from a `uv tool ins
 
 The Linux package needs glibc (the GNU C library) 2.39 or newer (Ubuntu 24.04 or newer, Debian 13 or newer). The macOS package needs macOS 14 or newer. On macOS, a browser download has a quarantine flag. Remove the flag with `xattr -d com.apple.quarantine giraph`. `docs/release.md` has the details.
 
-**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. The package needs Windows 10 version 1803 or newer, because `tar.exe` comes with version 1803. It needs no Visual C++ redistributable. The uv install of the section "With uv" is the first way on Windows. To install from the package instead, run these steps in PowerShell:
+**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. The package needs Windows 10 version 1803 or newer, because `tar.exe` comes with version 1803. It needs no Visual C++ redistributable. Use the uv install of the section "With uv". You can also install from the package. To do so, run these steps in PowerShell:
 
 1. Download the archive and `SHA256SUMS` from the release page.
 2. Compute the checksum: `Get-FileHash -Algorithm SHA256 giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. In `cmd.exe`, run `certutil -hashfile <archive> SHA256` instead. Compare the result with the line for the archive in `SHA256SUMS`.

@@ -81,7 +81,7 @@ def parse_archive(path):
 
 def binary(triple):
     """The executable of the package, at .data/scripts/<binary> in the wheel."""
-    return "giraph.exe" if triple == "x86_64-pc-windows-msvc" else "giraph"
+    return "giraph.exe" if "-windows-" in triple else "giraph"
 
 
 def read_archive(path, stem, exe):

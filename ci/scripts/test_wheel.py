@@ -74,6 +74,13 @@ class Version(unittest.TestCase):
                 wheel.pep440(v)
 
 
+class Binary(unittest.TestCase):
+    def test_windows_predicate(self):
+        self.assertEqual(wheel.binary("x86_64-pc-windows-msvc"), "giraph.exe")
+        self.assertEqual(wheel.binary("aarch64-pc-windows-msvc"), "giraph.exe")
+        self.assertEqual(wheel.binary("x86_64-unknown-linux-gnu"), "giraph")
+
+
 class Names(unittest.TestCase):
     def test_names(self):
         self.assertEqual(wheel.wheel_name("1.2.0", "x86_64-unknown-linux-gnu"),
@@ -186,8 +193,15 @@ class Build(Base):
         self.refused(a)
 
 
-@unittest.skipUnless(shutil.which("uv"), "uv is not on PATH; the scripts job of CI has the pinned uv")
+@unittest.skipUnless(
+    shutil.which("uv") or os.environ.get("CI"), "uv is not on PATH; the scripts job of CI has the pinned uv"
+)
 class UvPlatform(Base):
+    def setUp(self):
+        super().setUp()
+        if not shutil.which("uv"):  # only reached when CI is set: fail, do not skip
+            self.fail("uv is not on PATH in CI")
+
     """uv installs the Windows wheel as a tool for Windows, and refuses it for Linux (add-windows-wheel, D2)."""
 
     def install(self, whl, platform):

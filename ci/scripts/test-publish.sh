@@ -23,10 +23,10 @@ PROJECT=7
 VERSION=1.0.0
 TAG=v1.0.0
 FILES='[]'
-# The wheel count of wheel.py. Every fault position below derives from it (add-windows-wheel D4):
+# The suite asserts three targets (add-windows-wheel D4). The fault positions below hold that count:
 # request 10 + nw is the last wheel upload, 11 + nw the index re-read, 12 + nw the tag re-read.
 nw=$(python3 -I "$here/wheel.py" triples | wc -l | tr -d ' ')
-[ "$nw" -gt 0 ] || { echo "wheel.py triples gave no target" >&2; exit 1; }
+[ "$nw" -eq 3 ] || { echo "wheel.py triples gave $nw targets, not 3: update the fixed positions of this suite" >&2; exit 1; }
 WHL=$(for _ in $(seq "$nw"); do printf 'whl '; done)
 WHL=${WHL% }
 PUTS="put put put put put put put"
@@ -386,6 +386,15 @@ c_release_without_wheels() { # step 3: a missing wheel, a foreign file, another 
   seed "$wmac" "$(dsha "$wmac")" "$wlin" "$OTHERSHA"; : >"$log"; run
   fails_without_writes "holds $wlin with the SHA-256 $OTHERSHA"
 }
+c_release_last_wheel_missing() { # step 3: the release exists, and only the last wheel is missing
+  start; mkdist; my_release; seed "$wmac" "$(dsha "$wmac")" "$wlin" "$(dsha "$wlin")"; run
+  fails_without_writes "does not hold all wheels of this pipeline"; calls_are "tag rel idx"
+}
+c_last_wheel_lost_at_4c() { # step 4c: the last upload answers 201 but stores nothing
+  start; mkdist; ctl "$(jq -nc --argjson n "$nw" '{knobs: {pypi_upload_fail: {at: $n, status: 201}}}')"; run
+  fails; no_create; says "does not hold ${wall[nw-1]} of this run after step 4b"
+  calls_are "tag rel idx $PUTS $WHL idx"
+}
 c_create_409_wheels_missing() { # the re-read after 409 needs the wheels too: they go after step 5 (request 12 + nw)
   start; mkdist
   ctl "$(jq -nc --arg t "$TAG" --arg c "$SHA" --argjson n $((12 + nw)) '{knobs: {pypi_clear_after: $n, create_race: {tag_name: $t, commit: {id: $c}, description: "built from \($c)\n\nnotes"}}}')"
@@ -496,6 +505,8 @@ t file-of-version-without-digest c_file_of_version_without_digest
 t sdist-of-the-version c_sdist_of_version
 t wheel-deleted-during-run c_wheel_deleted_during_run
 t release-exists-without-the-wheels c_release_without_wheels
+t release-exists-last-wheel-missing c_release_last_wheel_missing
+t last-wheel-lost-at-step-4c c_last_wheel_lost_at_4c
 t create-409-wheels-missing c_create_409_wheels_missing
 t index-302-not-followed c_index_302_not_followed
 t index-500 c_index_500

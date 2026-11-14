@@ -1,6 +1,6 @@
 # Release packages
 
-This document describes how the self-hosted GitLab builds the giraph packages and creates the GitLab release. It also describes how to cut a release. The OpenSpec changes `add-release-packaging`, `gitlab-release-pipeline`, `publish-gitlab-release`, `add-windows-target`, and `publish-uv-wheels` hold the design.
+This document describes how the self-hosted GitLab builds the giraph packages and creates the GitLab release. It also describes how to cut a release. The OpenSpec changes `add-release-packaging`, `gitlab-release-pipeline`, `publish-gitlab-release`, `add-windows-target`, and `publish-uv-wheels`, and `add-windows-wheel` hold the design.
 
 The GitLab pipeline in `.gitlab-ci.yml` runs the version check, the gate, the three builds with their smoke tests, and `ci/scripts/publish.sh`. Each build also makes a wheel. A push of a tag runs all of them. A push to the default branch `develop` runs the same jobs without the publish job. A pipeline that a person starts by hand is the dry run. It also runs the same jobs without the publish job.
 
@@ -151,6 +151,7 @@ A GitLab release is not immutable. A maintainer can change the release and the f
 
 1. Set the new version in `[workspace.package]` of `Cargo.toml`. Run `cargo check` to update `Cargo.lock`.
 2. Add the section `## [X.Y.Z] - <date>` to `CHANGELOG.md`. The publish job copies this section into the release notes. The job fails when the section is missing. A tag with a suffix (`v0.2.0-rc.1`) needs its own section, for example `## [0.2.0-rc.1]`. The only allowed suffixes are `-alpha.N`, `-beta.N`, and `-rc.N`. The version job maps the version to PEP 440, and it fails for any other suffix. The first release with wheels must be a final version. uv installs a pre-release only when no final version exists or when the person asks for it.
+   Also replace the phrase "the first release after 1.0.1" in the section "With uv" of `README.md` with the real version number of this release.
 3. Commit `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` to `develop`.
 4. Push `develop` to `gitlab`.
 5. Wait for the pipeline of the push. It must pass.
@@ -198,7 +199,7 @@ tar -xzf giraph-<version>-<target>.tar.gz
 
 Put the `giraph` binary on `PATH`.
 
-On Windows, `tar.exe` of Windows 10 extracts the archive. Check the checksum with `certutil -hashfile <archive> SHA256` or `Get-FileHash -Algorithm SHA256 <archive>`. Put `giraph.exe` on `PATH`. The uv install of the README, section "With uv", is the first way on Windows. The archive is the second way.
+On Windows, `tar.exe` of Windows 10 extracts the archive. Check the checksum with `certutil -hashfile <archive> SHA256` or `Get-FileHash -Algorithm SHA256 <archive>`. Put `giraph.exe` on `PATH`. Use the uv install of the README, section "With uv". You can also install from the archive.
 
 On macOS, a browser adds a quarantine flag to the download. The package is not signed, so macOS blocks the binary. Remove the flag:
 

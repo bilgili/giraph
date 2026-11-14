@@ -10,7 +10,7 @@
 
 ## 3. Pipeline and docs
 
-- [x] 3.1 `publish.sh` takes the targets from `wheel.py triples` and loops over the indexes of its wheel list. Change "both wheels" to "all wheels" (design D1, D4). `test-publish.sh` expects three wheels, derives each fault position from the wheel count, and replaces the stray Windows wheel case with "Missing Windows wheel" and "Windows wheel missing from the registry".
+- [x] 3.1 `publish.sh` takes the targets from `wheel.py triples` and loops over the indexes of its wheel list. Change "both wheels" to "all wheels" (design D1, D4). `test-publish.sh` expects three wheels, asserts three targets and keeps fixed fault positions, and replaces the stray Windows wheel case with "Missing Windows wheel" and "Windows wheel missing from the registry".
 - [x] 3.2 `.gitlab-ci.yml`: the wheel steps in `build-windows`, with `!reference [.uv-linux, before_script]`; the pinned uv in `scripts`; the comment that the image has `python3`; the header comment (design D3).
 - [x] 3.3 `README.md`, `docs/release.md`, `CHANGELOG.md`: the uv install on Windows, the PowerShell form of the credentials, `uv tool update-shell`, the first version with a Windows wheel, the ARM64 note, and the lock of a running exe. Remove the text "no Windows wheel" and "two wheels".
 

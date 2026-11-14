@@ -52,13 +52,14 @@ pep=$(python3 -I "$here/wheel.py" pep440 "$VERSION") || fail "wheel.py pep440 $V
 [[ "$pep" =~ $re_pep ]] || fail "wheel.py pep440 $VERSION gave '$pep'"
 triples=$(python3 -I "$here/wheel.py" triples) || fail "wheel.py triples failed"
 archives=() wheels=()
-for t in $triples; do
+while IFS= read -r t; do
   [[ "$t" =~ ^[0-9a-z_]+(-[0-9a-z_]+)+$ ]] || fail "wheel.py triples gave '$t'"
   archives+=("giraph-$VERSION-$t.tar.gz")
   w=$(python3 -I "$here/wheel.py" name "$VERSION" "$t") || fail "wheel.py name $VERSION $t failed"
   [[ "$w" =~ $re_file && "$w" == "giraph-$pep-py3-none-"*.whl ]] || fail "wheel.py name $VERSION $t gave '$w'"
   wheels+=("$w")
-done
+done <<<"$triples"
+[ "$(printf '%s\n' "${wheels[@]}" | LC_ALL=C sort -u | wc -l | tr -d ' ')" -eq "${#wheels[@]}" ] || fail "wheel.py triples gave a duplicate target"
 [ "${#wheels[@]}" -gt 0 ] || fail "wheel.py triples gave no target"
 want=$({
   for a in "${archives[@]}"; do echo "$a"; echo "$a.sha256"; done
@@ -231,7 +232,7 @@ for i in "${!wheels[@]}"; do
   if has_wheel "$i"; then present[i]=1; log "the PyPI registry holds ${wheels[i]} of this run; no upload"; fi
 done
 
-log "4. upload the seven files"
+log "4. upload the $((${#archives[@]} * 2 + 1)) files"
 for f in $files; do
   src="$dist/$f"
   [ "$f" != SHA256SUMS ] || src="$tmp/SHA256SUMS"

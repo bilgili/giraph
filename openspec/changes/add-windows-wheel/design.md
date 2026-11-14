@@ -68,7 +68,7 @@ Discarded alternatives:
 
 The job `build-windows` composes its `before_script` as `build-linux` does: `!reference [.windows, before_script]`, then `!reference [.uv-linux, before_script]`. It does not use `extends` for `.uv-linux`, because GitLab replaces the array `before_script` on `extends`, and the `rustup` steps of `.windows` then do not run. The job runs `wheel.py build` on its archive, then `smoke-wheel.sh`. The job keeps its `.package` artifacts, which already include `dist-out/*.whl`.
 
-The apt line of `.windows` does not install `python3`. The image has `python3` through `libglib2.0-dev`, and a comment says so. When a later image drops `python3`, the call of `wheel.py` fails the job.
+The apt line of `.windows` installs `python3`. This makes the dependency explicit: `wheel.py` and the uv of `smoke-wheel.sh` need it, and the image no longer has to supply it.
 
 The `scripts` job also composes `!reference [.uv-linux, before_script]`, so the negative uv case of `test_wheel.py` runs (D2).
 
@@ -103,7 +103,7 @@ The model check with `NTargets = 3` gives these results. All runs use `-workers 
 
 Every invariant holds with three wheels, and every mutant still fails. A partial upload of one wheel of three and the skip on a re-run are reachable and safe. A third wheel adds no new state transition, so the protocol needs no new guard. `design.tlc.log` holds the output of every run. `review.md` has the commands and the witness traces.
 
-`test-publish.sh` derives each fault position from the wheel count `nw`. The last wheel upload is the request `10 + nw`. The second read of the tag (step 5) is the request `12 + nw`. The last wheel is the wheel upload `nw`. Thus each case still tests the step that its name gives.
+`test-publish.sh` asserts that `wheel.py triples` gives three targets, and it fails with a clear message otherwise. The fault positions stay fixed for three wheels. The last wheel upload is the request `10 + nw`. The second read of the tag (step 5) is the request `12 + nw`. The last wheel is the wheel upload `nw`. Thus each case still tests the step that its name gives.
 
 ## Risks / Trade-offs
 

@@ -450,33 +450,6 @@ mod loader {
         dynamic: bool,
     }
 
-    /// The peak memory of this process, in bytes. On macOS `ru_maxrss` leaves
-    /// out compressed pages, so it reads low; the lifetime peak footprint
-    /// counts them.
-    #[cfg(target_os = "macos")]
-    fn peak_rss() -> u64 {
-        // SAFETY: `proc_pid_rusage` writes a `rusage_info_v4` into the zeroed
-        // struct it gets.
-        let mut u: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-        let rc = unsafe {
-            libc::proc_pid_rusage(
-                libc::getpid(),
-                libc::RUSAGE_INFO_V4,
-                (&raw mut u).cast::<libc::rusage_info_t>(),
-            )
-        };
-        if rc == 0 { u.ri_lifetime_max_phys_footprint } else { 0 }
-    }
-
-    /// The peak resident memory of this process, in bytes.
-    #[cfg(not(target_os = "macos"))]
-    fn peak_rss() -> u64 {
-        // SAFETY: `getrusage` writes into the zeroed struct it gets.
-        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
-        u.ru_maxrss.max(0) as u64 * 1024
-    }
-
     /// Reads `file` of the model repository (download on first use, then the
     /// Hugging Face cache) and adds its name and bytes to `files`.
     fn read(repo: &hf_hub::api::sync::ApiRepo, files: &mut blake3::Hasher, file: &str) -> Result<Vec<u8>, String> {
@@ -562,7 +535,7 @@ mod loader {
                 dims: info.dim,
                 fp,
                 arch,
-                call_budget: max_memory.saturating_sub(peak_rss()),
+                call_budget: max_memory.saturating_sub(crate::platform::peak_rss()),
                 dynamic: quantization == QuantizationMode::Dynamic || precision == Precision::Int8,
             })
         }

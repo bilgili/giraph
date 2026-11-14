@@ -6,7 +6,7 @@
 //! - `model`: the model resolver (D12), `model_fp` (D9), the embed text
 //!   (D10), and, with the feature `embed`, the `fastembed` loader (D14).
 //! - `queue`: the queue files, the append, the drain protocol, and `pending`
-//!   (D6, D7). Standard library and `libc` only.
+//!   (D6, D7). Standard library and [`crate::platform`] only.
 //! - `config`: the vector store URL resolver (D12).
 //! - `run` (feature `embed`): the embed step and `giraph embed`.
 //!

@@ -145,7 +145,7 @@ fn ac14_detach_lock_second_start_fails_stop_removes_working() {
     let e = Env::new();
     let (src, graph) = source(&e);
     let d = Daemon::start(&e, &src, &[]);
-    let pidfile = src.join(".git/giraph/watch.lock");
+    let pidfile = src.join(".git/giraph/watch.pid");
     assert_eq!(fs::read_to_string(&pidfile).unwrap().trim(), d.pid.to_string());
     assert!(alive(d.pid));
 
@@ -161,7 +161,10 @@ fn ac14_detach_lock_second_start_fails_stop_removes_working() {
     let out = d.stop();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("stopped watcher (pid {})", d.pid)));
-    assert!(pidfile.exists(), "the instance lock file is permanent");
+    assert!(
+        src.join(".git/giraph/watch.lock").exists(),
+        "the instance lock file is permanent"
+    );
     assert!(!graph.join("deltas/WORKING.jsonl").exists(), "WORKING deleted on stop");
     assert!(wait_until(WAIT, || !alive(d.pid)));
     let out = d.stop();
@@ -209,14 +212,14 @@ fn stop_with_stale_lock_file_signals_nothing() {
     let bystander = KillOnDrop(Command::new("sleep").arg("30").spawn().unwrap());
     let pid = bystander.0.id();
     common::state_dir(&src);
-    fs::write(src.join(".git/giraph/watch.lock"), format!("{pid}\n")).unwrap();
+    fs::write(src.join(".git/giraph/watch.pid"), format!("{pid}\n")).unwrap();
     fs::write(graph.join("deltas/WORKING.jsonl"), "stale").unwrap();
 
     let out = e.giraph(&src, &["watch", "--stop"], &[]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains("no watcher running"));
     std::thread::sleep(Duration::from_millis(200));
-    assert!(alive(pid), "a process named by a stale lock file was signalled");
+    assert!(alive(pid), "a process named by a stale pid file was signalled");
     assert!(!graph.join("deltas/WORKING.jsonl").exists());
 }
 

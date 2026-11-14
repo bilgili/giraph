@@ -65,7 +65,7 @@ impl Working {
 
     /// Deletes the file; an absent file is not an error.
     pub(crate) fn remove(&self) -> Result<()> {
-        match std::fs::remove_file(&self.path) {
+        match crate::platform::unlink(&self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }

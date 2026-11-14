@@ -1,5 +1,6 @@
 //! Queue from `sync` to the drain (add-embedding-store D6, D7). Standard
-//! library and `libc` only. `design.tla` of the change models this protocol.
+//! library and [`crate::platform`] only. `design.tla` of the change models
+//! this protocol.
 //!
 //! Files in the state directory ([`state::dir`]: mode 0700, every open with
 //! `O_NOFOLLOW` and `O_CLOEXEC`, new files mode 0600):
@@ -11,14 +12,12 @@
 //!
 //! A line is a 40-character graph commit id and a newline.
 
-use std::ffi::CString;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::platform;
 use crate::repo::valid_sha;
 use crate::state;
 
@@ -33,11 +32,11 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// Opens of `embed.queue` per line before [`append`] gives up (D7 step 3).
 const TRIES: u32 = 3;
 
-/// Whether `path` names the inode of `f`. An `lstat` error, `ENOENT`
+/// Whether `path` names the file of `f`. An `lstat` error, `ENOENT`
 /// included, is a mismatch (finding E6).
 fn same_inode(f: &File, path: &Path) -> io::Result<bool> {
-    let m = f.metadata()?;
-    Ok(fs::symlink_metadata(path).is_ok_and(|p| p.dev() == m.dev() && p.ino() == m.ino()))
+    let id = platform::file_id(f)?;
+    Ok(platform::file_id_nofollow(path).is_ok_and(|p| p == id))
 }
 
 fn lock_within(f: &File, wait: Duration) -> io::Result<()> {
@@ -82,7 +81,8 @@ pub fn append(dir: &Path, graph_commit: &str) -> io::Result<()> {
         let mut line = Vec::with_capacity(42);
         let mut last = [0u8];
         if len > 0 {
-            f.read_exact_at(&mut last, len - 1)?;
+            (&f).seek(SeekFrom::Start(len - 1))?;
+            (&f).read_exact(&mut last)?;
             if last[0] != b'\n' {
                 // A short write left a partial line (finding E8).
                 line.push(b'\n');
@@ -136,36 +136,6 @@ pub enum Drained {
     Done { embedded: usize, skipped: usize },
 }
 
-/// `rename(from, to)` that fails when `to` exists (finding E7).
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
-    let (from, to) = (c(from)?, c(to)?);
-    // SAFETY: two valid NUL-terminated paths.
-    #[cfg(target_os = "macos")]
-    let r = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    // SAFETY: two valid NUL-terminated paths, relative to the cwd.
-    #[cfg(target_os = "linux")]
-    let r = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let r: libc::c_int = {
-        let _ = (from, to);
-        return Err(io::Error::new(ErrorKind::Unsupported, "no rename without replace here"));
-    };
-    if r == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 /// D7 drain step 3: renames `embed.queue` to `embed.queue.draining` under
 /// the `flock` of `embed.queue`. `Ok(false)` when `embed.queue` is absent.
 /// Any other failure changes nothing.
@@ -183,7 +153,8 @@ fn seal(dir: &Path) -> io::Result<bool> {
             "{QUEUE} changed during the seal; nothing renamed"
         )));
     }
-    rename_noreplace(&q, &dir.join(DRAINING)).map_err(|e| io::Error::other(format!("seal of {QUEUE}: {e}")))?;
+    platform::rename_noreplace(&q, &dir.join(DRAINING))
+        .map_err(|e| io::Error::other(format!("seal of {QUEUE}: {e}")))?;
     Ok(true)
 }
 
@@ -219,8 +190,11 @@ pub fn drain(dir: &Path, step: &mut impl EmbedCommit) -> io::Result<Drained> {
             }
             Err(e) => return Err(e),
         }
-        // Step 4.
+        // Step 4. An appender that opened `embed.queue` before the seal can
+        // hold the lock of this file for its inode check: wait for it, so no
+        // read meets a mandatory lock (add-windows-target D9, F-15).
         let f = state::open(&sealed, OpenOptions::new().read(true))?;
+        f.lock()?;
         for line in BufReader::new(f).split(b'\n') {
             let line = line?;
             let s = String::from_utf8_lossy(&line);
@@ -244,7 +218,7 @@ pub fn drain(dir: &Path, step: &mut impl EmbedCommit) -> io::Result<Drained> {
             }
         }
         // Step 5.
-        fs::remove_file(&sealed)?;
+        platform::unlink(&sealed)?;
     }
 }
 

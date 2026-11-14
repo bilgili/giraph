@@ -8,7 +8,6 @@
 //! file is written, so a refusal leaves every hook untouched.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::repo::{Error, Result, common_dir, git, run_opt, toplevel};
@@ -98,7 +97,7 @@ pub fn install(source: &Path, gg_bin: &Path, force: bool) -> Result<Vec<String>>
             Plan::Skip => {}
             Plan::Create => {
                 fs::write(&path, format!("#!/bin/sh\n{}\n", hook_line(gg_bin, name)))?;
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+                crate::platform::set_executable(&path)?;
             }
             Plan::Append(mut text) => {
                 if !text.is_empty() && !text.ends_with('\n') {

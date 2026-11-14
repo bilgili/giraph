@@ -46,6 +46,7 @@ pub mod history;
 pub mod hook;
 pub mod init;
 pub mod install;
+pub mod platform;
 pub mod query;
 pub mod read;
 pub mod repo;

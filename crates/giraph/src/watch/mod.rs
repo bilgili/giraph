@@ -71,7 +71,7 @@ pub(crate) fn log(msg: &str) {
 /// Canonical top directory of the source worktree of `repo.source`.
 pub fn worktree_top(repo: &GraphRepo) -> Result<PathBuf> {
     let top = toplevel(&repo.source)?.ok_or("watch needs a worktree")?;
-    Ok(top.canonicalize()?)
+    Ok(crate::platform::canonical(&top)?)
 }
 
 /// Deletes `WORKING.jsonl` under the graph lock (watcher stop).
@@ -206,8 +206,10 @@ fn relevant(path: &Path, top: &Path, git_dir: &Path, common: &Path) -> bool {
 /// itself never holds the graph lock: each cycle is a supervised child.
 pub fn run(repo: &GraphRepo, exe: &Path, stop: &AtomicBool) -> Result<()> {
     let top = worktree_top(repo)?;
-    let git_dir = Path::new(&run_str(git(&top).args(["rev-parse", "--absolute-git-dir"]))?).canonicalize()?;
-    let common = common_dir(&top)?.canonicalize()?;
+    let git_dir = crate::platform::canonical(Path::new(&run_str(
+        git(&top).args(["rev-parse", "--absolute-git-dir"]),
+    )?))?;
+    let common = crate::platform::canonical(&common_dir(&top)?)?;
     let (tx, rx) = channel();
     let mut watcher = notify::recommended_watcher(tx)?;
     watcher.watch(&top, RecursiveMode::Recursive)?;

@@ -25,7 +25,6 @@ ort = { version = "=2.0.0-rc.15", default-features = false, optional = true }
 sqlite-vec = { version = "0.1.6", optional = true }
 libsqlite3-sys = { version = "0.37", default-features = false, optional = true }
 notify = "8.2.0"
-libc = "0.2.191"
 # Async index store and MCP server (add-mcp-query-server D15). Only `giraph mcp`
 # starts a runtime; hooks and the watcher stay synchronous.
 tokio = { version = "1.54", features = ["sync", "rt", "macros", "time", "io-util", "io-std"] }
@@ -34,6 +33,15 @@ tokio-stream = "0.1.19"
 rmcp = { version = "3.8", default-features = false, features = ["server"] }
 # SQLite index store (add-mcp-query-server D9); default, so `sqlite:` is the default store.
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"], optional = true }
+
+# The platform module (add-windows-target D1) is the only user of these.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+# Canonical paths without the verbatim prefix (D8).
+dunce = "1"
 
 # Test seams (GIRAPH_CRASH_AT, GIRAPH_WATCH_PAUSE_BEFORE_LOCK_MS,
 # GIRAPH_PAUSE_IN_WRITE_MS) are

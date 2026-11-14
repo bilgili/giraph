@@ -80,7 +80,7 @@ fn stop_during_startup_stops_cleanly() {
         .env("GIRAPH_WATCH_PAUSE_STARTUP_MS", "1500")
         .stderr(Stdio::null());
     let mut w = KillOnDrop(c.spawn().unwrap());
-    let pidfile = src.join(".git/giraph/watch.lock");
+    let pidfile = src.join(".git/giraph/watch.pid");
     assert!(wait_until(WAIT, || fs::read_to_string(&pidfile)
         .is_ok_and(|s| !s.trim().is_empty())));
     let out = e.giraph(&src, &["watch", "--stop"], &[]);
@@ -88,10 +88,13 @@ fn stop_during_startup_stops_cleanly() {
     assert!(wait_until(WAIT, || w.0.try_wait().unwrap().is_some()));
     let st = w.0.wait().unwrap();
     assert!(st.success(), "watcher ended with {st:?}, not a clean stop");
-    assert!(pidfile.exists(), "the instance lock file is permanent");
+    assert!(
+        src.join(".git/giraph/watch.lock").exists(),
+        "the instance lock file is permanent"
+    );
 }
 
-/// A lock file that names a live, unrelated process, and a stale socket file:
+/// A pid file that names a live, unrelated process, and a stale socket file:
 /// `--stop` finds no lock holder and signals nothing.
 #[test]
 fn stale_lock_file_and_socket_with_reused_pid_kill_nothing() {
@@ -100,7 +103,7 @@ fn stale_lock_file_and_socket_with_reused_pid_kill_nothing() {
     let mut bystander = KillOnDrop(Command::new("sleep").arg("31").spawn().unwrap());
     let pid = bystander.0.id();
     let dir = common::state_dir(&src);
-    fs::write(dir.join("watch.lock"), format!("{pid}\n")).unwrap();
+    fs::write(dir.join("watch.pid"), format!("{pid}\n")).unwrap();
     {
         // A socket file that no process serves any more.
         let _l = std::os::unix::net::UnixListener::bind(dir.join("watch.sock")).unwrap();
@@ -124,16 +127,22 @@ fn stale_lock_file_and_socket_with_reused_pid_kill_nothing() {
 }
 
 /// The instance lock is held by a process that is no watcher (here: this
-/// test) and the file names a bystander. `--stop` fails; nothing is signalled.
+/// test) and the pid file names a bystander. `--stop` fails; nothing is signalled.
 #[test]
 fn locked_instance_lock_without_stop_socket_signals_nothing() {
     let e = Env::new();
     let (src, _graph) = source(&e);
     let mut bystander = KillOnDrop(Command::new("sleep").arg("32").spawn().unwrap());
     let pid = bystander.0.id();
-    let pidfile = common::state_dir(&src).join("watch.lock");
+    let pidfile = common::state_dir(&src).join("watch.pid");
     fs::write(&pidfile, format!("{pid}\n")).unwrap();
-    let f = fs::OpenOptions::new().read(true).write(true).open(&pidfile).unwrap();
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(common::state_dir(&src).join("watch.lock"))
+        .unwrap();
     f.lock().unwrap();
     let out = e.giraph(&src, &["watch", "--stop"], &[]);
     assert!(

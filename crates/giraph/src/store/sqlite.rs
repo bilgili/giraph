@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -27,6 +26,7 @@ use sqlx::{QueryBuilder, Row, Transaction};
 use super::url::ConnectOptions;
 use super::{CORRUPT, IndexStore, ReadTxn, SCHEMA, SlotKey, SlotRev, WriteTxn};
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Records, Target};
+use crate::platform::{self, FileId};
 use crate::read::{Counts, Dir, Error, Field, GraphRead, Match, NodeQuery, Result, last_segment};
 
 /// Table names carry the schema version (D6); `SCHEMA` is 1.
@@ -624,9 +624,10 @@ struct Shared {
     closed: std::sync::atomic::AtomicBool,
 }
 
-/// The file of a slot marked corrupt (codex finding 5): its inode, and an
-/// open handle that pins it for as long as the mark is outstanding. Linux
-/// file systems reuse an inode number right after unlink, so without the pin
+/// The file of a slot marked corrupt (codex finding 5): its file id
+/// ([`platform::file_id`], the inode on Unix), and an open handle that pins
+/// it for as long as the mark is outstanding. Linux file systems reuse an
+/// inode number right after unlink, so without the pin
 /// the rebuilt file could get the same number, and a mark of the old file
 /// would replace it (codex finding 5, Linux). No file gets the number of a
 /// file that is still open, even after unlink.
@@ -640,14 +641,14 @@ struct Shared {
 /// bounded by the number of worktrees.
 #[derive(Clone)]
 struct Bad {
-    ino: u64,
+    id: FileId,
     pin: Arc<std::fs::File>,
 }
 
 /// The same mark, not only the same file: a newer mark has its own pin.
 impl PartialEq for Bad {
     fn eq(&self, other: &Self) -> bool {
-        self.ino == other.ino && Arc::ptr_eq(&self.pin, &other.pin)
+        self.id == other.id && Arc::ptr_eq(&self.pin, &other.pin)
     }
 }
 
@@ -655,10 +656,6 @@ pub struct SqliteStore(Arc<Shared>);
 
 /// How long an open waits for another process to finish its open or repair.
 const REPAIR_LOCK: std::time::Duration = std::time::Duration::from_secs(10);
-
-fn ino(path: &Path) -> Option<u64> {
-    std::fs::symlink_metadata(path).ok().map(|m| m.ino())
-}
 
 /// A worktree id as a file name: git ids are `[A-Za-z0-9._-]`; refuse any
 /// other name, and a leading `.`, so no id escapes the store directory.
@@ -686,14 +683,12 @@ fn side_files(db: &Path) -> [PathBuf; 3] {
 /// each of the three files must be absent or a regular file of this user
 /// (N10). The 0700 directory is the security boundary.
 pub(crate) fn check_files(db: &Path) -> Result<()> {
-    // SAFETY: `geteuid` cannot fail.
-    let me = unsafe { libc::geteuid() };
     for p in side_files(db) {
-        match std::fs::symlink_metadata(&p) {
+        match platform::check_owned_file(&p) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::Backend(format!("{}: {e}", p.display()))),
-            Ok(m) if m.is_file() && m.uid() == me => {}
-            Ok(_) => {
+            Ok(true) => {}
+            Ok(false) => {
                 return Err(Error::Backend(format!(
                     "{} is not a regular file of this user",
                     p.display()
@@ -706,7 +701,7 @@ pub(crate) fn check_files(db: &Path) -> Result<()> {
 
 fn remove_files(db: &Path) -> Result<()> {
     for p in side_files(db) {
-        match std::fs::remove_file(&p) {
+        match platform::unlink(&p) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(Error::Backend(format!("{}: {e}", p.display())));
             }
@@ -795,7 +790,7 @@ impl Shared {
         // WAL switch of a new or stale rollback-mode file needs an exclusive
         // lock, and two connections that both escalate from SHARED get an
         // immediate SQLITE_BUSY (deadlock check, no busy handler).
-        let p = self.open_slot(&path, bad.as_ref().map(|b| b.ino)).await?;
+        let p = self.open_slot(&path, bad.as_ref().map(|b| b.id)).await?;
         if let Some(b) = bad {
             let mut c = self.corrupt.lock().await;
             if c.get(worktree) == Some(&b) {
@@ -848,7 +843,7 @@ impl Shared {
     /// already created or rebuilt opens and is kept. `bad` is the inode found
     /// corrupt after open (finding 5): the file is replaced only while that
     /// inode is still in place.
-    async fn open_slot(&self, path: &Path, bad: Option<u64>) -> Result<Pools> {
+    async fn open_slot(&self, path: &Path, bad: Option<FileId>) -> Result<Pools> {
         let lock_path = {
             let mut p = path.as_os_str().to_owned();
             p.push(".lock");
@@ -876,7 +871,7 @@ impl Shared {
                 Err(std::fs::TryLockError::Error(e)) => return Err(Error::Backend(e.to_string())),
             }
         }
-        let replaced_meanwhile = bad.is_some_and(|b| ino(path) != Some(b));
+        let replaced_meanwhile = bad.is_some_and(|b| platform::file_id_nofollow(path).ok() != Some(b));
         if bad.is_none() || replaced_meanwhile {
             match self.try_open(path).await {
                 Ok(Some(p)) => return Ok(p),
@@ -971,13 +966,10 @@ impl SqliteStore {
     /// no marker, and `check_files` refuses a symlink on the next open.
     pub async fn mark_corrupt(&self, slot: &SlotKey) {
         let Ok(name) = file_name(&slot.worktree) else { return };
-        let bad = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.0.dir.join(name))
+        let bad = crate::state::open(&self.0.dir.join(name), std::fs::OpenOptions::new().read(true))
             .and_then(|f| {
                 Ok(Bad {
-                    ino: f.metadata()?.ino(),
+                    id: platform::file_id(&f)?,
                     pin: Arc::new(f),
                 })
             })

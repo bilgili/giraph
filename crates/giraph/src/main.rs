@@ -157,7 +157,7 @@ fn main() -> ExitCode {
     }
     let cwd = std::env::current_dir().expect("current directory");
     let exe = std::env::current_exe()
-        .and_then(|p| p.canonicalize())
+        .and_then(|p| giraph::platform::canonical(&p))
         .unwrap_or_else(|_| PathBuf::from("giraph"));
     let force = args.iter().any(|a| a == "--force");
     let res: Result<(), String> = match args.first().map(String::as_str) {

@@ -17,6 +17,14 @@ These paths exist only on `develop`:
 - `.gitlab-ci.yml`
 - `docs/superpowers/`
 
+Before you update `main`, check the name `giraph` on public PyPI. The README on `main` tells people to install with uv. Another person can register the free name and attack a person who uses the wrong uv option (setup step 10). This command must print `200`:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://pypi.org/pypi/giraph/json
+```
+
+The project page on PyPI must name the owner of `root/giraph`. Do not update `main` until both are true.
+
 To update `main`, merge `develop` into `main` and remove the development paths in the merge commit:
 
 ```bash

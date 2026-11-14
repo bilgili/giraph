@@ -25,5 +25,5 @@
 - [x] 5.3 A local `uv tool install` of a wheel from a release archive passes.
 - [x] 5.4 The rehearsal on a scratch project passes with the job token: index read, upload, a wrong `sha256_digest`, and package protection rules. Delete the scratch project.
 - [x] 5.5 `openspec validate publish-uv-wheels --strict` passes.
-- [ ] 5.6 Before the README reaches `main`: the name `giraph` is registered on public PyPI (D8).
+- [x] 5.6 Put the check of the PyPI name `giraph` (D8) into the procedure that updates `main` in `docs/release.md`. The owner registers the name before that update.
 - [x] 5.7 PyPI request forwarding is off for the instance and for the namespace `root` (D8).

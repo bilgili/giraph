@@ -17,7 +17,7 @@
 ## 4. Verification
 
 - [x] 4.1 `shellcheck`, `check-pins.sh`, `test-publish.sh`, `test_wheel.py`, and `openspec validate add-windows-wheel --strict` pass. A local run of `smoke-wheel.sh` on a fake Windows archive passes, and a wheel with the tag `win32` fails it.
-- [ ] 4.2 A dry-run pipeline passes on GitLab.
+- [x] 4.2 A dry-run pipeline passes on GitLab.
 - [ ] 4.3 The owner checks the Windows install in two stages:
   - [ ] 4.3a Before the merge, download the Windows wheel from the job `build-windows` of a dry-run pipeline. In PowerShell, run `uv tool install --offline --no-index --find-links <dir> giraph==<pep440>`, then `giraph --version`, then `giraph install` in a test repository.
   - [ ] 4.3b After the first release with the Windows wheel, or after an rc tag, run `uv tool install giraph --default-index giraph=<registry URL>` from the registry (with `giraph==<rc>` for an rc tag). Then run `uv tool upgrade giraph`.

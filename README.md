@@ -71,6 +71,27 @@ For Python and TypeScript, an import or a local definition decides if a call is 
 
 giraph runs on Linux (x86_64) and on macOS (Apple silicon). It needs `git` 2.31 or newer on `PATH`. Windows is not supported. On Windows, run the Linux package in WSL2 (Windows Subsystem for Linux).
 
+### With uv
+
+uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for each release target. The wheels hold the same binary as the archives. They exist for the same two targets and the same system minimums. The first release with wheels is the next final release after 1.0.0.
+
+```bash
+UV_INDEX_GIRAPH_USERNAME=<user> UV_INDEX_GIRAPH_PASSWORD=<token> \
+  uv tool install giraph --default-index giraph=https://gitlab.example.com/api/v4/projects/27/packages/pypi/simple
+```
+
+The project is private, so the registry needs a credential. Use a deploy token with the scope `read_package_registry`. A personal access token with the scope `read_api` also works, but it can read more.
+
+- Upgrade: `uv tool upgrade giraph`. uv remembers the index. uv stores no credential, so set the two variables again.
+- Remove: `uv tool uninstall giraph`.
+- Run the query server without an install: `uvx --default-index giraph=<same URL> giraph mcp`. Set the two variables for this command too.
+
+uv needs a Python to hold the tool. When the computer has no Python, uv downloads one.
+
+Always use `--default-index` for this registry. Never use `--index`. Never run a bare `uvx giraph`. These forms also read public PyPI, where another person can register the name `giraph`.
+
+Run `giraph install`, `giraph init`, and `giraph watch` only from a `uv tool install`. The git hooks keep the path of the binary. A `uvx` path lives in the uv cache, and `uv cache prune` deletes it.
+
 ### From a release package
 
 1. Download the archive for your system from the release page of the project `root/giraph` on `gitlab.example.com`. The archive name is `giraph-<version>-<target>.tar.gz`.

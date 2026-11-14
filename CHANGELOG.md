@@ -6,6 +6,10 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add one wheel for each release target. `uv tool install giraph --default-index giraph=<URL>` installs the release binary from the PyPI registry of the GitLab project. The wheels hold the same binary as the archives. They come with the next final release after 1.0.0. See the README, section "With uv", and `docs/release.md`.
+
 ## [1.0.0] - 2026-11-08
 
 This is the first release under the name giraph. It has the feature set of 0.13.0.

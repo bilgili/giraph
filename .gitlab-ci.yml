@@ -1,10 +1,13 @@
-# Release pipeline on the self-hosted GitLab (OpenSpec changes gitlab-release-pipeline and
-# publish-gitlab-release).
-# A tag push runs the version check, the gate, the three builds with their smoke tests, and
+# Release pipeline on the self-hosted GitLab (OpenSpec changes gitlab-release-pipeline,
+# publish-gitlab-release, add-windows-target, and publish-uv-wheels).
+# A tag push runs the version check, the gate, the three builds with their smoke tests (the
+# Linux and macOS builds also write a Python wheel and install it with uv; the Windows build
+# writes no wheel), and
 # ci/scripts/publish.sh, which creates the GitLab release. A push to the default branch
 # runs the same jobs without the publish job. A pipeline started in the web UI is the dry
 # run: it builds and tests everything and publishes nothing.
 # The scripts in ci/scripts own the logic; this file only calls them.
+# uv is pinned by version and SHA-256 digest (the .uv templates).
 # The publish job uses the job token of the pipeline. No other credential exists.
 
 workflow:
@@ -92,6 +95,26 @@ variables:
     - rustup target add x86_64-pc-windows-msvc
     - rustc --version
 
+# uv for the wheel smoke test (design D6): a pinned version and a checked digest, extracted
+# in the job directory.
+.uv-linux:
+  before_script:
+    - mkdir -p "$CI_PROJECT_DIR/.uv-bin"
+    - curl -fsSLo "$CI_PROJECT_DIR/.uv-bin/uv.tar.gz" https://github.com/astral-sh/uv/releases/download/0.11.26/uv-x86_64-unknown-linux-gnu.tar.gz
+    - echo "6426a73c3837e6e2483ee344cbc00f36394d179afcba6183cb77437e67db4af0  $CI_PROJECT_DIR/.uv-bin/uv.tar.gz" | sha256sum -c -
+    - tar -xzf "$CI_PROJECT_DIR/.uv-bin/uv.tar.gz" -C "$CI_PROJECT_DIR/.uv-bin" --strip-components=1
+    - export PATH="$CI_PROJECT_DIR/.uv-bin:$PATH"
+    - uv --version
+
+.uv-macos:
+  before_script:
+    - mkdir -p "$CI_PROJECT_DIR/.uv-bin"
+    - curl -fsSLo "$CI_PROJECT_DIR/.uv-bin/uv.tar.gz" https://github.com/astral-sh/uv/releases/download/0.11.26/uv-aarch64-apple-darwin.tar.gz
+    - echo "8f7fbf1708399b921857bce71e1d60f0d3ccf52a30caebc1c1a2f175dce13ab6  $CI_PROJECT_DIR/.uv-bin/uv.tar.gz" | sha256sum -c -
+    - tar -xzf "$CI_PROJECT_DIR/.uv-bin/uv.tar.gz" -C "$CI_PROJECT_DIR/.uv-bin" --strip-components=1
+    - export PATH="$CI_PROJECT_DIR/.uv-bin:$PATH"
+    - uv --version
+
 # macOS jobs: the project runner on the Mac (shell executor, protected refs only). A fresh
 # clone and a target directory inside it give a clean build (design D5).
 .macos:
@@ -121,6 +144,7 @@ variables:
     paths:
       - dist-out/*.tar.gz
       - dist-out/*.sha256
+      - dist-out/*.whl
     expire_in: 14 days
 
 # --------------------------------------------------------------------- check
@@ -143,6 +167,8 @@ version:
         [ "${CI_COMMIT_TAG#v}" = "$version" ] || { echo "tag '$CI_COMMIT_TAG' differs from the package version '$version'"; exit 1; }
         [[ $CI_COMMIT_TAG == *-* ]] && prerelease=true
       fi
+      # The wheel version map is the only owner of the PEP 440 form; this fails when there is none.
+      python3 -I ci/scripts/wheel.py pep440 "$version"
       printf 'VERSION=%s\nPRERELEASE=%s\n' "$version" "$prerelease" | tee version.env
   artifacts:
     reports:
@@ -169,6 +195,7 @@ scripts:
     - shellcheck -x ci/scripts/*.sh
     - ci/scripts/check-pins.sh
     - ci/scripts/test-publish.sh
+    - python3 -I ci/scripts/test_wheel.py
 
 clippy:
   stage: gate
@@ -223,21 +250,31 @@ build-linux:
   timeout: 90m
   variables:
     GIT_STRATEGY: clone
+  before_script:
+    - !reference [.linux-rust, before_script]
+    - !reference [.uv-linux, before_script]
   script:
     - !reference [.grammars, script]
     - !reference [.cargo-about, script]
     - archive=$(ci/scripts/package.sh dist-out)
     - ci/scripts/smoke.sh "$archive"
+    - wheel=$(python3 -I ci/scripts/wheel.py build "$archive" dist-out)
+    - ci/scripts/smoke-wheel.sh "$wheel" "$archive"
 
 build-macos:
   stage: build
   extends: [.macos, .package]
   timeout: 90m
+  before_script:
+    - !reference [.macos, before_script]
+    - !reference [.uv-macos, before_script]
   script:
     - !reference [.grammars, script]
     - !reference [.cargo-about, script]
     - archive=$(ci/scripts/package.sh dist-out)
     - ci/scripts/smoke.sh "$archive"
+    - wheel=$(python3 -I ci/scripts/wheel.py build "$archive" dist-out)
+    - ci/scripts/smoke-wheel.sh "$wheel" "$archive"
 
 build-windows:
   stage: build
@@ -252,6 +289,8 @@ build-windows:
     - !reference [.cargo-about, script]
     - archive=$(ci/scripts/package.sh dist-out)
     - ci/scripts/smoke.sh "$archive"
+    # No wheel and no uv: the Windows package is an archive only. The dist-out/*.whl path of
+    # .package matches nothing here, and GitLab only warns about it.
 
 # --------------------------------------------------------------------- publish
 

@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "gg-extract"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "blake3",
  "cc",
@@ -1315,14 +1315,14 @@ dependencies = [
 
 [[package]]
 name = "gg-simplecpp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "gg-toy-plugin"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "gg-extract",
  "linkme",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "giraph"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "blake3",
  "dunce",

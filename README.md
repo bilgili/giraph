@@ -21,7 +21,7 @@ An MCP (Model Context Protocol) server gives programs and agents queries over th
 - **Sharing.** `giraph push` and `giraph fetch` move a graph between clones. Each fetched tag passes a check first.
 - **Hooks and linked worktrees.** Four git hooks keep the graph current. Each linked worktree has its own state.
 - **Indexing without a graph repository.** `giraph index` prints the full delta of a tree and needs no graph repository.
-- **Packages for Linux, macOS, and Windows.** The release has a package for Linux x86_64, a package for macOS on Apple silicon, and a package for Windows 10 or newer on x86_64.
+- **Packages for Linux, macOS, and Windows.** The release has a package for Linux x86_64, a package for macOS on Apple silicon, and a package for Windows 10 or newer on x86_64. uv installs the Linux and macOS packages as wheels. Windows has no wheel.
 
 The full command-line reference is `docs/cli.md`. The list of changes is `CHANGELOG.md`.
 
@@ -71,6 +71,27 @@ For Python and TypeScript, an import or a local definition decides if a call is 
 
 giraph runs on Linux (x86_64), on macOS (Apple silicon), and on Windows 10 or newer (x86_64). It needs `git` 2.31 or newer on `PATH`. On Windows, install Git for Windows 2.31 or newer.
 
+### With uv
+
+uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for Linux x86_64 and one wheel for macOS on Apple silicon. Windows has no wheel, so install giraph on Windows from the release package. The wheels hold the same binary as the archives, and they have the same system minimums. The first release with wheels is 1.0.1.
+
+```bash
+UV_INDEX_GIRAPH_USERNAME=<user> UV_INDEX_GIRAPH_PASSWORD=<token> \
+  uv tool install giraph --default-index giraph=https://gitlab.example.com/api/v4/projects/27/packages/pypi/simple
+```
+
+The project is private, so the registry needs a credential. Use a deploy token with the scope `read_package_registry`. A personal access token with the scope `read_api` also works, but it can read more.
+
+- Upgrade: `uv tool upgrade giraph`. uv remembers the index. uv stores no credential, so set the two variables again.
+- Remove: `uv tool uninstall giraph`.
+- Run the query server without an install: `uvx --default-index giraph=<same URL> giraph mcp`. Set the two variables for this command too.
+
+uv needs a Python to hold the tool. When the computer has no Python, uv downloads one.
+
+Always use `--default-index` for this registry. Never use `--index`. Never run a bare `uvx giraph`. These forms also read public PyPI, where another person can register the name `giraph`.
+
+Run `giraph install`, `giraph init`, and `giraph watch` only from a `uv tool install`. The git hooks keep the path of the binary. A `uvx` path lives in the uv cache, and `uv cache prune` deletes it.
+
 ### From a release package
 
 1. Download the archive for your system from the release page of the project `root/giraph` on `gitlab.example.com`. The archive name is `giraph-<version>-<target>.tar.gz`.
@@ -80,7 +101,7 @@ giraph runs on Linux (x86_64), on macOS (Apple silicon), and on Windows 10 or ne
 
 The Linux package needs glibc (the GNU C library) 2.39 or newer (Ubuntu 24.04 or newer, Debian 13 or newer). The macOS package needs macOS 14 or newer. On macOS, a browser download has a quarantine flag. Remove the flag with `xattr -d com.apple.quarantine giraph`. `docs/release.md` has the details.
 
-**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. The package needs Windows 10 version 1803 or newer, because `tar.exe` comes with version 1803. It needs no Visual C++ redistributable. Run these steps in PowerShell:
+**Windows.** The package is `giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. The package needs Windows 10 version 1803 or newer, because `tar.exe` comes with version 1803. It needs no Visual C++ redistributable. Windows has no uv wheel, so `uv tool install giraph` does not work on Windows. Run these steps in PowerShell:
 
 1. Download the archive and `SHA256SUMS` from the release page.
 2. Compute the checksum: `Get-FileHash -Algorithm SHA256 giraph-<version>-x86_64-pc-windows-msvc.tar.gz`. In `cmd.exe`, run `certutil -hashfile <archive> SHA256` instead. Compare the result with the line for the archive in `SHA256SUMS`.

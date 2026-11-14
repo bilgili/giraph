@@ -11,13 +11,20 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.
-- The release now has seven files: three archives, three checksum files, and `SHA256SUMS`.
+- The GitLab release now has seven files: three archives, three checksum files, and `SHA256SUMS`.
+- The Windows package has no wheel. Install `giraph.exe` from the Windows archive. `uv tool install giraph` installs giraph on Linux and macOS only. The PyPI registry of the project holds two wheels for each version, one for Linux and one for macOS.
 
 ### Changed
 
 - **Breaking:** The watcher no longer writes its pid to `watch.lock`. It writes the pid to `watch.pid`. For a watcher of an older version, `giraph watch --stop` of this version prints `pid unknown`. The stop itself still works.
 - The stop channel is a local named pipe on Windows. On Unix it stays the socket `watch.sock`.
 - The supervisor link now fails closed on all platforms. A hook worker or watcher child that cannot open its link to the supervisor refuses every write section. It starts no git write.
+
+## [1.0.1] - 2026-11-14
+
+### Added
+
+- Add one wheel for each release target. `uv tool install giraph --default-index giraph=<URL>` installs the release binary from the PyPI registry of the GitLab project. The wheels hold the same binary as the archives. See the README, section "With uv", and `docs/release.md`.
 
 ## [1.0.0] - 2026-11-08
 
@@ -252,7 +259,8 @@ This is the first release.
 - Publish packages for Linux x86_64 and macOS Apple silicon. They have the default features only.
 - Add the README, `docs/mcp-server.md`, `docs/embedding-store.md`, and `docs/release.md`.
 
-[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v1.0.0...main
+[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v1.0.1...main
+[1.0.1]: https://gitlab.example.com/root/giraph/-/tags/v1.0.1
 [1.0.0]: https://gitlab.example.com/root/giraph/-/tags/v1.0.0
 
 The history before 1.0.0 is in the repository root/gitgraph.

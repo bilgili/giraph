@@ -16,10 +16,21 @@ pub const HOOKS: [&str; 4] = ["post-commit", "post-merge", "post-rewrite", "post
 
 /// The hook line (D13): absolute binary path, `PATH` fallback, `|| true`.
 pub fn hook_line(gg_bin: &Path, name: &str) -> String {
-    let quoted = gg_bin.display().to_string().replace('\'', r"'\''");
+    let shown = forward_slashes(&gg_bin.display().to_string(), std::path::MAIN_SEPARATOR);
+    let quoted = shown.replace('\'', r"'\''");
     format!(
         r#"GG='{quoted}'; [ -x "$GG" ] || GG=giraph; command -v "$GG" >/dev/null 2>&1 && "$GG" hook {name} "$@" || true"#
     )
+}
+
+/// The hook runs under sh, where `\` escapes. When the platform separator is
+/// `\` (Windows), write the path with `/` (D11).
+fn forward_slashes(path: &str, sep: char) -> String {
+    if sep == '\\' {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
 }
 
 /// True when the first line is a `#!` line for sh, bash, dash, or zsh,
@@ -133,4 +144,16 @@ fn hooks_dir(source: &Path, force: bool, notes: &mut Vec<String>) -> Result<Path
     };
     notes.push(format!("installing into core.hooksPath {} ({scope})", p.display()));
     Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forward_slashes;
+
+    #[test]
+    fn windows_path_uses_forward_slashes_in_the_hook() {
+        let got = forward_slashes(r"C:\Users\a\bin\giraph.exe", '\\');
+        assert_eq!(got, "C:/Users/a/bin/giraph.exe");
+        assert_eq!(forward_slashes("/usr/bin/giraph", '/'), "/usr/bin/giraph");
+    }
 }

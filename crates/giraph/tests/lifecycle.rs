@@ -2,6 +2,7 @@
 //! channel and state directory, supervisor signals, orphaned workers,
 //! graceful termination, write sections, and git lock files left by a kill.
 //! Every process a test starts stays in its temp dir and is killed on drop.
+#![cfg(unix)]
 
 mod common;
 

@@ -1,5 +1,6 @@
 //! AC-12 (amended in prd.json): `giraph init` on a repository with 100 commits writes exactly
 //! one root delta, creates only the `src/<HEAD>` tag, and installs the four hooks.
+#![cfg(unix)]
 
 mod common;
 

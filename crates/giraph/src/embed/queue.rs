@@ -226,7 +226,8 @@ pub fn drain(dir: &Path, step: &mut impl EmbedCommit) -> io::Result<Drained> {
 mod tests {
     use std::collections::BTreeSet;
     use std::fs;
-    use std::os::unix::fs::{DirBuilderExt, symlink};
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -236,7 +237,7 @@ mod tests {
     fn dir() -> (tempfile::TempDir, PathBuf) {
         let t = tempfile::TempDir::new().unwrap();
         let d = t.path().join("giraph");
-        fs::DirBuilder::new().mode(0o700).create(&d).unwrap();
+        fs::create_dir(&d).unwrap();
         (t, d)
     }
 
@@ -306,6 +307,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn append_refuses_bad_ids_and_a_symlink() {
         let (_t, d) = dir();
         assert!(append(&d, "HEAD").is_err());
@@ -464,6 +466,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn symlinked_sealed_file_is_refused() {
         let (_t, d) = dir();
         fs::write(d.join("real"), format!("{}\n", sha(0))).unwrap();

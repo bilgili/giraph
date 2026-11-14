@@ -1,6 +1,7 @@
 //! The server pipeline on real repositories (add-mcp-query-server D2–D4, D8,
 //! D13; tasks 6.2, 6.4, 6.5): view resolution, the slot advance, the working
 //! overlay, and the read-only rule. The MCP protocol layer is tested apart.
+#![cfg(unix)]
 
 mod common;
 

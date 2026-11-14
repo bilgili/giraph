@@ -1,6 +1,7 @@
 //! D10: the overlay serves the bytes `git add` would store. The oracle is
 //! `git hash-object --path=<p> <file>` (clean filters on) against the hash of
 //! the served bytes with `--no-filters`.
+#![cfg(unix)]
 
 mod common;
 

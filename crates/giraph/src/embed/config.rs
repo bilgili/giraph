@@ -29,7 +29,7 @@ impl VectorUrl {
         if let Some(rest) = s.strip_prefix("sqlite:") {
             return match rest {
                 "" => Ok(VectorUrl::Sqlite { path: None }),
-                p if p.starts_with('/') => Ok(VectorUrl::Sqlite { path: Some(p.into()) }),
+                p if std::path::Path::new(p).is_absolute() => Ok(VectorUrl::Sqlite { path: Some(p.into()) }),
                 _ => Err(format!("sqlite vector store path must be absolute: {s}")),
             };
         }

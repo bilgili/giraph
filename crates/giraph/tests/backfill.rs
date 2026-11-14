@@ -1,4 +1,5 @@
 //! Slice 10: `giraph backfill` (AC-13, amended in prd.json).
+#![cfg(unix)]
 
 mod common;
 

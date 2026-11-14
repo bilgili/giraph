@@ -3,6 +3,7 @@
 //! a temp `HOME`, `GIT_CONFIG_GLOBAL`, and `GIT_CONFIG_NOSYSTEM`, so real
 //! repositories and the real user config are never touched. Hooks are
 //! installed by `giraph init` with the built binary path.
+#![cfg(unix)]
 
 use std::collections::BTreeSet;
 use std::fs;

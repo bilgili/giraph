@@ -123,7 +123,7 @@ impl StoreUrl {
         if let Some(rest) = s.strip_prefix("sqlite:") {
             return match rest {
                 "" => Ok(StoreUrl::Sqlite { dir: None }),
-                p if p.starts_with('/') => Ok(StoreUrl::Sqlite { dir: Some(p.into()) }),
+                p if std::path::Path::new(p).is_absolute() => Ok(StoreUrl::Sqlite { dir: Some(p.into()) }),
                 _ => Err(format!("sqlite store path must be absolute: {s}")),
             };
         }
@@ -195,6 +195,13 @@ impl Default for ConnectOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlite_path_must_be_absolute() {
+        assert!(StoreUrl::parse("sqlite:relative/dir").is_err());
+        let abs = std::env::temp_dir();
+        assert!(StoreUrl::parse(&format!("sqlite:{}", abs.display())).is_ok());
+    }
 
     #[test]
     fn encoded_secret_keys_are_secret() {

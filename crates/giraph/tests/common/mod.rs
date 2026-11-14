@@ -224,8 +224,11 @@ impl Drop for KillOnDrop {
 /// The state directory `<src>/.git/giraph` with mode 0700, as giraph
 /// creates it (D16).
 pub fn state_dir(src: &Path) -> PathBuf {
-    use std::os::unix::fs::DirBuilderExt;
     let d = src.join(".git/giraph");
-    fs::DirBuilder::new().mode(0o700).recursive(true).create(&d).unwrap();
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&d).unwrap();
     d
 }

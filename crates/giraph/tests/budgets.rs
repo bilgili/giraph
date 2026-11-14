@@ -1,6 +1,7 @@
 //! B2 (Codex re-review): object sizes from git are untrusted. A source blob
 //! over the 1 MiB cap must not be allocated at its full size. A counting
 //! global allocator measures the peak heap while one blob is read.
+#![cfg(unix)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};

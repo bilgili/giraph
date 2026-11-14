@@ -1,6 +1,7 @@
 //! Task 8.6 measurements. Ignored by default; run with
 //! `cargo test --release --test measure -- --ignored --nocapture`.
 //! Temp repositories only; git runs with a temp `HOME` and global config.
+#![cfg(unix)]
 
 use std::fmt::Write as _;
 use std::fs;

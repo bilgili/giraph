@@ -71,3 +71,27 @@ impl Working {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Task 5.8: the watcher replaces the file while a reader holds it open.
+    /// The open handle keeps the old bytes; a new open reads the new bytes.
+    /// Unix-runnable; Windows rename-while-open is checked by hand (7.4).
+    #[test]
+    fn replace_while_a_reader_holds_the_file_open() {
+        use std::io::Read;
+        let t = tempfile::TempDir::new().unwrap();
+        let w = Working {
+            path: t.path().join("deltas").join("WORKING.jsonl"),
+        };
+        w.write_atomic(b"old\n").unwrap();
+        let mut held = std::fs::File::open(&w.path).unwrap();
+        w.write_atomic(b"new\n").unwrap();
+        let mut old = String::new();
+        held.read_to_string(&mut old).unwrap();
+        assert_eq!(old, "old\n");
+        assert_eq!(w.read().unwrap().unwrap().0, b"new\n");
+    }
+}

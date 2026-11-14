@@ -22,6 +22,14 @@ proptest! {
     }
 }
 
+/// Mode 0700 on Unix, as giraph creates the state directory; no-op elsewhere.
+fn private(dir: &std::path::Path) {
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
 fn sqlite_in(dir: &std::path::Path) -> SqliteStore {
     SqliteStore::open(&dir.join("index"), &ConnectOptions::default()).unwrap()
 }
@@ -110,6 +118,7 @@ fn crash_child() {
 
 /// N10: SQLite opens the side files itself, so a symbolic link is refused.
 #[test]
+#[cfg(unix)]
 fn sqlite_refuses_a_symbolic_link_side_file() {
     let tmp = tempfile::tempdir().unwrap();
     let store = sqlite_in(tmp.path());
@@ -127,7 +136,7 @@ fn sqlite_rebuilds_a_file_of_another_schema_version() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("index");
     std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    private(&dir);
     block_on(async {
         let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}/main.sqlite?mode=rwc", dir.display()))
             .await
@@ -183,7 +192,7 @@ fn sqlite_concurrent_repair_keeps_one_database() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("index");
     std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    private(&dir);
     block_on(async {
         let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}/main.sqlite?mode=rwc", dir.display()))
             .await
@@ -223,7 +232,7 @@ fn sqlite_concurrent_first_open_succeeds() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("index");
         std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        private(&dir);
         // A file of another schema version, in rollback mode.
         block_on(async {
             let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}/main.sqlite?mode=rwc", dir.display()))
@@ -361,6 +370,7 @@ fn sqlite_close_waits_and_refuses_new_opens() {
 /// not replace the rebuilt file. The mark pins the old file open, so
 /// `assert_ne!(new, old)` holds on file systems that reuse inode numbers.
 #[test]
+#[cfg(unix)]
 fn sqlite_rebuilds_a_slot_marked_corrupt_once() {
     use std::os::unix::fs::MetadataExt;
     let tmp = tempfile::tempdir().unwrap();

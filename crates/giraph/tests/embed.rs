@@ -2,6 +2,7 @@
 //! cycle (tasks 5.3, 5.4), the embed command (task 4.2), and the watcher
 //! drain loop (task 6.2). Every source uses the test model `test:8` (design
 //! note I4). A store is "down" when its `sqlite:` file cannot be created.
+#![cfg(unix)]
 #![cfg(feature = "embed")]
 
 mod common;

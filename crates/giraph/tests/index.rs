@@ -1,5 +1,6 @@
 //! Slice 2 acceptance: `giraph index` on Python fixture repositories
 //! (AC-1, AC-2, tree domain D15, key merge D2).
+#![cfg(unix)]
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;

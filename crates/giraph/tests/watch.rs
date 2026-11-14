@@ -1,6 +1,7 @@
 //! Slice 11: the watcher (AC-9, AC-14, finding F2, `--stop` with a stale
 //! pidfile). Every daemon a test starts is stopped by a Drop guard, with a
 //! SIGKILL fallback, so no watcher outlives the test run.
+#![cfg(unix)]
 
 mod common;
 

@@ -2,6 +2,7 @@
 //! Every repository lives in a temp dir. Fixture git commands and binary runs
 //! get a temp `HOME` and `GIT_CONFIG_GLOBAL`, so the real user config is never
 //! written. Library calls scrub `GIT_*` by design (D8); they only read config.
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

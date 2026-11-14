@@ -1,6 +1,7 @@
 //! Slice 13: `giraph push` and `giraph fetch` (AC-20, design D17).
 //! Two clones of one bare source remote, each with its own graph repository
 //! and one shared bare graph remote. All in a temp dir; no network.
+#![cfg(unix)]
 
 mod common;
 

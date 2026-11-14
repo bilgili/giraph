@@ -73,7 +73,7 @@ giraph runs on Linux (x86_64) and on macOS (Apple silicon). It needs `git` 2.31 
 
 ### With uv
 
-uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for each release target. The wheels hold the same binary as the archives. They exist for the same two targets and the same system minimums. The first release with wheels is the next final release after 1.0.0.
+uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for each release target. The wheels hold the same binary as the archives. They exist for the same two targets and the same system minimums. The first release with wheels is 1.0.1.
 
 ```bash
 UV_INDEX_GIRAPH_USERNAME=<user> UV_INDEX_GIRAPH_PASSWORD=<token> \

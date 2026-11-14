@@ -6,9 +6,11 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-14
+
 ### Added
 
-- Add one wheel for each release target. `uv tool install giraph --default-index giraph=<URL>` installs the release binary from the PyPI registry of the GitLab project. The wheels hold the same binary as the archives. They come with the next final release after 1.0.0. See the README, section "With uv", and `docs/release.md`.
+- Add one wheel for each release target. `uv tool install giraph --default-index giraph=<URL>` installs the release binary from the PyPI registry of the GitLab project. The wheels hold the same binary as the archives. See the README, section "With uv", and `docs/release.md`.
 
 ## [1.0.0] - 2026-11-08
 
@@ -243,7 +245,8 @@ This is the first release.
 - Publish packages for Linux x86_64 and macOS Apple silicon. They have the default features only.
 - Add the README, `docs/mcp-server.md`, `docs/embedding-store.md`, and `docs/release.md`.
 
-[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v1.0.0...main
+[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v1.0.1...main
+[1.0.1]: https://gitlab.example.com/root/giraph/-/tags/v1.0.1
 [1.0.0]: https://gitlab.example.com/root/giraph/-/tags/v1.0.0
 
 The history before 1.0.0 is in the repository root/gitgraph.

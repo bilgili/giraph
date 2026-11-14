@@ -172,6 +172,7 @@ A GitLab release is not immutable. A maintainer can change the release and the f
    - The commit in that line equals the commit of the tag. Run `git ls-remote gitlab "refs/tags/v0.1.0^{}"`.
    - The notes below the first line match the section of `CHANGELOG.md`.
 10. Download `SHA256SUMS` and the archives. The project is private, so sign in to the release page in a browser, or send the header `PRIVATE-TOKEN` with `curl`. Then run `sha256sum -c --ignore-missing SHA256SUMS`.
+11. For the first release with the Windows wheel, check the uv install on a Windows machine (OpenSpec change `add-windows-wheel`, task 4.3b). In PowerShell, run `uv tool install giraph --default-index giraph=<registry URL>`. Then run `giraph --version`. Then run `uv tool upgrade giraph`. Stop `giraph watch` and `giraph mcp` before the upgrade, because Windows locks a running program file.
 
 ## When a job fails
 

@@ -7,12 +7,13 @@
 //!   `PENDING` lists the pairs that the generic path cannot yield yet; a port
 //!   batch removes its pair when its special case lands. The test fails when a
 //!   listed pair starts to pass, so the list stays exact.
-//! - Every linked row equals its data row in `ALL_ROWS` or `FIRST_PARTY_ROWS`.
+//! - Every linked row equals its data row in `data_rows()`: `ALL_ROWS` with
+//!   the `PATCHED_ROWS` in place, then `FIRST_PARTY_ROWS`.
 
 use std::collections::BTreeMap;
 
 use gg_extract::{
-    ALL_ROWS, FIRST_PARTY_ROWS, Kind, LangSpec, LanguagePlugin, QnCtx, TablePlugin, kind_for_label, linked_rows,
+    ALL_ROWS, Kind, LangSpec, LanguagePlugin, PATCHED_ROWS, QnCtx, TablePlugin, data_rows, kind_for_label, linked_rows,
     registry,
 };
 
@@ -107,8 +108,9 @@ fn every_linked_row_parses_its_fixture_and_yields_function_and_class() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The data fields of a linked row equal the upstream row: a language module
-/// adds the grammar and hooks, never other row data.
+/// The data fields of a linked row equal its data row: a language module
+/// adds the grammar and hooks, never other row data (a data change is a
+/// patched row, `slang-first-class` D2).
 fn same_data(a: &LangSpec, b: &LangSpec) {
     assert_eq!(a.name, b.name);
     assert_eq!(a.extensions, b.extensions, "{}", a.name);
@@ -133,12 +135,10 @@ fn linked_rows_equal_upstream_rows_and_are_the_registered_plugins() {
     let linked = linked_rows();
     for row in &linked {
         assert!(row.grammar.is_some(), "{}: linked without a grammar", row.name);
-        let upstream = ALL_ROWS
-            .iter()
-            .chain(FIRST_PARTY_ROWS)
+        let data = data_rows()
             .find(|r| r.name == row.name)
-            .unwrap_or_else(|| panic!("{}: no upstream row", row.name));
-        same_data(upstream, row);
+            .unwrap_or_else(|| panic!("{}: no data row", row.name));
+        same_data(data, row);
     }
     let rows: Vec<&str> = linked.iter().map(|r| r.name).collect();
     let plugins: Vec<&str> = registry().plugins().iter().map(|p| p.name()).collect();
@@ -157,7 +157,7 @@ fn rows_have_unique_names_and_extensions() {
     assert!(ALL_ROWS.len() >= 160, "{} rows", ALL_ROWS.len());
     let mut names: BTreeMap<&str, usize> = BTreeMap::new();
     let mut exts: BTreeMap<&str, &str> = BTreeMap::new();
-    for r in ALL_ROWS.iter().chain(FIRST_PARTY_ROWS) {
+    for r in data_rows() {
         assert!(r.grammar.is_none(), "{}: a data row has a grammar", r.name);
         *names.entry(r.name).or_default() += 1;
         for e in r.extensions {
@@ -167,4 +167,15 @@ fn rows_have_unique_names_and_extensions() {
         }
     }
     assert!(names.values().all(|n| *n == 1), "{names:?}");
+    assert_eq!(exts.get("slangh"), Some(&"slang"));
+}
+
+/// Scenario "A patched row" (`slang-first-class` D2): the data row of `slang`
+/// is the patched row, in place of the upstream row.
+#[test]
+fn the_slang_data_row_is_the_patched_row() {
+    let slang = data_rows().find(|r| r.name == "slang").unwrap();
+    assert!(PATCHED_ROWS.iter().any(|p| std::ptr::eq(*p, slang)));
+    assert_eq!(slang.extensions, ["slang", "slangh"]);
+    assert_eq!(data_rows().count(), ALL_ROWS.len() + gg_extract::FIRST_PARTY_ROWS.len());
 }

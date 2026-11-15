@@ -208,6 +208,10 @@ pub struct FileFacts {
     pub py_namespace: PyNamespace,
     /// ES import and export bindings (TypeScript / TSX).
     pub es_namespace: Vec<EsNsFact>,
+    /// Module texts of the top-level Slang `import a.b;` statements, in
+    /// source order (`slang-first-class` D4, resolver input). An `#include`
+    /// and a string import are not module imports.
+    pub slang_modules: Vec<String>,
     /// `root.has_error()`; upstream `error_ranges` is dropped.
     pub parse_incomplete: bool,
 }

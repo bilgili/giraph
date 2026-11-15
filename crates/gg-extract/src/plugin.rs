@@ -234,13 +234,9 @@ impl Registry {
     }
 
     /// `lang_for_extension` is not `CBM_LANG_COUNT`: a key of a linked plugin or
-    /// of any upstream or first-party row, linked or not.
+    /// of any data row (`rows_first_party::data_rows`), linked or not.
     fn known_extension(&self, ext: &str) -> bool {
-        self.by_key.contains_key(ext)
-            || (crate::rows::ALL_ROWS
-                .iter()
-                .chain(crate::rows_first_party::FIRST_PARTY_ROWS))
-            .any(|r| r.extensions.contains(&ext))
+        self.by_key.contains_key(ext) || crate::rows_first_party::data_rows().any(|r| r.extensions.contains(&ext))
     }
 }
 

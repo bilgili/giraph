@@ -18,7 +18,7 @@ None.
 
 ### Modified Capabilities
 
-- `code-graph-engine`: the requirement "Slang declarations and imports" gets scenarios for calls in a type body.
+- `code-graph-engine`: a new requirement "Slang member lookup". The scenario "Call in a type body" of the requirement "Slang declarations and imports" changes: a call to a free function that no member hides gives a `CALLS` edge.
 
 ## Impact
 

@@ -83,9 +83,11 @@ Discarded: a Class node for each extension. Two nodes for `S` in one file collid
 A new hook `slang_imports` replaces the generic import path for Slang:
 - It runs `c_family::c_imports` for `#include`, unchanged.
 - It reads each `import_statement` that is a direct child of `translation_unit`. It pushes an import with the module text: the dotted identifiers without the keywords `__exported` and `import`. This fixes the current text `import cam_utils` for `__exported import cam_utils;`.
+- It also reads each conditional import: an import in a preprocessor conditional block (`#if`, `#ifdef`, `#elif`, `#else`) at the top level. `tree-sitter-slang 0.3.1` parses it as a `declaration` whose first token is `import` or `__exported`, or as a nested `import_statement`. The hook takes the node text without the keywords and the `;`. If the rest is a dotted identifier, the hook pushes a module import, as for a direct child. Else the hook sets `slang_scope_open`.
+- A conditional import joins the module imports of every branch. The D5 rule "exactly one module with exactly one definition" then applies over the union of all branches. The rule stays sound: a name that one branch module defines and no other visible module defines has that one target in every configuration that compiles the call.
 - It records the index of each module import in `FileFacts::imports` in `FileFacts::slang_modules: Vec<usize>`. The gate is a property of the import fact, not of its text, so `#include "b"` and `import b;` stay apart. `FileFacts` derives `Default`, so no other language changes. This follows the precedent of `es_namespace` and `py_namespace`.
 - `import "p/x.slang";` parses as `import_declaration`. It keeps its current generic import.
-- It sets `FileFacts::slang_scope_open` when the file has an `#include`, a string import, or an `import_statement` that is not a direct child of `translation_unit`. These bring names into the file that the resolver does not follow.
+- It sets `FileFacts::slang_scope_open` when the file has an `#include`, an `__include`, a string import, or an import that is not a top-level or conditional module import. These bring names into the file that the resolver does not follow.
 - It sets `FileFacts::slang_exports_open` when the file has an `__exported import`, an `#include` or an `__include`. These export names of other files through this file.
 
 ### D5. The resolver `slang`

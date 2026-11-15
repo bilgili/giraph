@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Slang declarations and imports
-The Slang plugin SHALL claim the extensions `slang` and `slangh`. A function definition in a `struct`, `class` or `interface` body SHALL be a Method under the QN of that type. A function in a `namespace` body SHALL have the QN of the namespace as its scope. Each Slang function definition SHALL have the parameter list as its signature. An `interface` SHALL give a definition with the label `Interface`. An `extension` SHALL give no definition, and each function in its body SHALL be a Method under the QN of the extended type name. The plugin SHALL read each top-level `import a.b;` and `__exported import a.b;` as a module import with the text `a.b`.
+The Slang plugin SHALL claim the extensions `slang` and `slangh`. A function definition in a `struct`, `class` or `interface` body SHALL be a Method under the QN of that type. A function in a `namespace` body SHALL have the QN of the namespace as its scope. Each Slang function definition SHALL have the parameter list as its signature. An `interface` SHALL give a definition with the label `Interface`. An `extension` SHALL give no definition, and each function in its body SHALL be a Method under the QN of the extended type name. The plugin SHALL read each top-level `import a.b;` and `__exported import a.b;`, also in a preprocessor conditional block, as a module import with the text `a.b`.
 
 #### Scenario: Struct method
 - **WHEN** `a.slang` holds `struct S { float eval(float x) { return x; } };`
@@ -40,6 +40,11 @@ The Slang plugin SHALL claim the extensions `slang` and `slangh`. A function def
 #### Scenario: Open scope or open exports
 - **WHEN** `a.slang` imports `d` and calls `f()`, `d.slang` defines `f`, and `a.slang` also holds `#include "c.slang"`, or `a.slang` also imports `b` and `b.slang` holds `__exported import c;`
 - **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Conditional import
+- **WHEN** `a.slang` holds `#if defined(X)`, `import b;`, `#else`, `import c;`, `#endif` and calls `f()` at the top level, `b.slang` defines `f`, and `c.slang` does not define `f`
+- **THEN** the graph has `IMPORTS` edges to the Modules of `b.slang` and `c.slang`, and a `CALLS` edge to the node id of `f` in `b.slang`
+- **AND** when `c.slang` also defines `f`, the call gives a `USAGE` edge
 
 #### Scenario: Include is not a module import
 - **WHEN** `a.slang` holds `#include "b.slang"` and `b.slang` exists

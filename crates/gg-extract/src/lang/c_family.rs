@@ -76,6 +76,12 @@ impl Lang {
     fn cpp(self) -> bool {
         matches!(self, Lang::Cpp | Lang::Cuda)
     }
+    /// The C++ namespace scope of a free function: C++, CUDA, and Slang,
+    /// whose grammar extends the C++ grammar (`slang-first-class` D1). Not
+    /// upstream.
+    fn cpp_scopes(self) -> bool {
+        matches!(self, Lang::Cpp | Lang::Cuda | Lang::Slang)
+    }
     /// `is_c_declarator_lang` (extract_defs.c:5576), `c_declarator_lang` (helpers.c:1153).
     fn declarator(self) -> bool {
         self != Lang::D
@@ -95,9 +101,11 @@ impl Lang {
         matches!(self, Lang::C | Lang::Cpp | Lang::Cuda | Lang::Objc)
     }
     /// `find_function_params` C branch (extract_defs.c:5510) and
-    /// `resolve_method_name` C branch (extract_defs.c:8621).
+    /// `resolve_method_name` C branch (extract_defs.c:8621). Slang is a
+    /// first-party addition (`slang-first-class` D1): its methods and
+    /// signatures take the C++ declarator rules.
     fn c_params(self) -> bool {
-        matches!(self, Lang::C | Lang::Cpp | Lang::Cuda | Lang::Glsl)
+        matches!(self, Lang::C | Lang::Cpp | Lang::Cuda | Lang::Glsl | Lang::Slang)
     }
     /// `extract_vars_mainstream` C case (extract_defs.c:9801).
     fn c_vars(self) -> bool {
@@ -584,6 +592,18 @@ pub(crate) fn def_hook<'t>(ctx: &mut ExtractCtx<'t>, s: &mut DefWalk<'t>, node: 
         }
         return Flow::Handled;
     }
+    // A Slang `extension S { .. }` gives no def; its functions are Methods of
+    // the extended type, as in a Rust `impl S` block (`slang-first-class`
+    // D3). It is also a namespace kind, so the unified walk opens the call
+    // scope `S` and a call scope QN equals the def QN.
+    if lang == Lang::Slang
+        && kind == "extension_specifier"
+        && let Some(class_qn) = compute_class_qn(ctx, node, &ctx.enclosing_class_qn)
+    {
+        extract_class_methods(ctx, node, &class_qn);
+        push_class_body_children(ctx, s, node, &Some(class_qn));
+        return Flow::Handled;
+    }
     if spec.hooks.namespace_kinds.contains(&kind) {
         return Flow::Generic;
     }
@@ -692,9 +712,9 @@ fn extract_func_def(ctx: &mut ExtractCtx, node: Node) {
         name = g;
     }
     let func = unwrap_template(lang, node);
-    // A free function in a C++ namespace is qualified by it (6952).
+    // A free function in a C++ (or Slang) namespace is qualified by it (6952).
     let qn = match &ctx.enclosing_class_qn {
-        Some(enc) if lang.cpp() => format!("{enc}.{name}"),
+        Some(enc) if lang.cpp_scopes() => format!("{enc}.{name}"),
         _ => fqn_compute(ctx.qn, ctx.path, Some(&name)),
     };
     let mut def = new_def(ctx, node, "Function", &name, qn);

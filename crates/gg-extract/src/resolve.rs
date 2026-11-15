@@ -1,5 +1,6 @@
 //! Resolver contract (design D5, D6) and the name-resolution core shared by
-//! the Python and TypeScript resolvers (slice 5).
+//! the Python and TypeScript resolvers (slice 5) and the Slang resolver
+//! (`slang-first-class`, which overrides the `Lang::lexical` step).
 //!
 //! # Design note
 //!
@@ -20,8 +21,8 @@
 //!
 //! Proof rule (D6): a name gives a target only when its binding chain ends
 //! at exactly one `NodeKey`. Bindings: the lexical function scopes of the
-//! call site (definitions nested in an enclosing Function, Method, or TS
-//! namespace), then the module scope (`Lang::scope`), then one member step
+//! call site (`Lang::lexical`; default: definitions nested in an enclosing
+//! Function, Method, or TS namespace), then the module scope (`Lang::scope`), then one member step
 //! for each further dotted segment (module attribute, or a definition nested
 //! in a class or namespace). No type inference: `self.x` and `obj.m` with an
 //! unbound receiver stay unproven.
@@ -102,6 +103,16 @@ pub(crate) trait Lang {
     fn attr(&mut self, m: &Mod, name: &str, depth: u32) -> Option<Val>;
     /// File of the module that import fact `i` of `file` names.
     fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String>;
+    /// `head` in the scopes that enclose a site, before the module scope
+    /// (`slang-first-class` D5). `Unbound` falls back to `scope`. Default:
+    /// the core step, the definitions nested in each enclosing Function,
+    /// Method, or namespace.
+    fn lexical(&mut self, file: &FileFacts, encl: &str, head: &str) -> Lookup {
+        match lexical(file, encl, head) {
+            Some(v) => Lookup::Bound(Some(v)),
+            None => Lookup::Unbound,
+        }
+    }
 }
 
 /// The definition with `qn` in `facts` when exactly one key has it (D6 "one
@@ -152,7 +163,7 @@ pub(crate) fn top_qn(facts: &FileFacts, name: &str) -> String {
     }
 }
 
-fn top_scope(facts: &FileFacts) -> &str {
+pub(crate) fn top_scope(facts: &FileFacts) -> &str {
     crate::plugin::def_scope(&facts.path, &facts.module_qn)
 }
 
@@ -205,9 +216,9 @@ fn member<L: Lang>(cx: &mut L, v: Val, seg: &str) -> Option<Val> {
 fn value<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str) -> Option<Resolved> {
     let mut segs = dotted.split('.');
     let head = segs.next().filter(|h| !h.is_empty())?;
-    let mut v = match lexical(file, encl, head) {
-        Some(v) => v,
-        None => match cx.scope(&file.path, head, 0) {
+    let mut v = match cx.lexical(file, encl, head) {
+        Lookup::Bound(v) => v?,
+        Lookup::Unbound => match cx.scope(&file.path, head, 0) {
             Lookup::Bound(v) => v?,
             Lookup::Unbound => return None,
         },

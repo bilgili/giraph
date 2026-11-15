@@ -28,10 +28,12 @@ static HOOKS: LangHooks = LangHooks {
 
 /// Slang imports (D4): `#include` through `c_family::c_imports`; each
 /// top-level `import a.b;` and `__exported import a.b;` as the module text
-/// `a.b`, also recorded in `FileFacts::slang_modules`; a string import
+/// `a.b`, its index recorded in `FileFacts::slang_modules`; a string import
 /// (`import "p.slang";`, an `import_declaration`) keeps the generic import.
+/// Then the open flags (`open_flags`).
 fn slang_imports(ctx: &mut ExtractCtx) {
     c_family::c_imports(ctx);
+    open_flags(ctx);
     let root = ctx.root;
     let mut c = root.walk();
     let kids: Vec<Node> = root.children(&mut c).collect();
@@ -46,7 +48,7 @@ fn slang_imports(ctx: &mut ExtractCtx) {
                     .collect::<Vec<_>>()
                     .join(".");
                 if !text.is_empty() {
-                    ctx.facts.slang_modules.push(text.clone());
+                    ctx.facts.slang_modules.push(ctx.facts.imports.len());
                     push_import(ctx, text);
                 }
             }
@@ -54,6 +56,42 @@ fn slang_imports(ctx: &mut ExtractCtx) {
             _ => {}
         }
     }
+}
+
+/// `slang_scope_open` and `slang_exports_open` (D4), over the whole tree.
+/// The grammar has no rule for an `import` in a preprocessor block or for
+/// `__include`: they parse as a `declaration` or `expression_statement`
+/// whose first token is the keyword, so the walk reads that token.
+fn open_flags(ctx: &mut ExtractCtx) {
+    let (mut scope, mut exports) = (false, false);
+    let mut stack = vec![(ctx.root, 0u32)];
+    while let Some((n, depth)) = stack.pop() {
+        match n.kind() {
+            "preproc_include" => (scope, exports) = (true, true),
+            "import_declaration" => scope = true,
+            "import_statement" => {
+                scope |= depth != 1;
+                let mut c = n.walk();
+                exports |= n.children(&mut c).any(|k| k.kind() == "__exported");
+            }
+            "declaration" | "expression_statement" => {
+                let mut leaf = n;
+                while let Some(k) = leaf.child(0) {
+                    leaf = k;
+                }
+                match &*node_text(leaf, ctx.src) {
+                    "import" => scope = true,
+                    "__exported" | "__include" => (scope, exports) = (true, true),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c).map(|k| (k, depth + 1)));
+    }
+    ctx.facts.slang_scope_open = scope;
+    ctx.facts.slang_exports_open = exports;
 }
 
 pub static SPEC: LangSpec = LangSpec {

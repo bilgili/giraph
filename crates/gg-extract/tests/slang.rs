@@ -115,7 +115,23 @@ fn import_texts_drop_the_keywords() {
     let f = facts("a.slang", "__exported import cam_utils;\nimport a.b;\n");
     let paths: Vec<&str> = f.imports.iter().map(|i| i.module_path.as_str()).collect();
     assert_eq!(paths, ["cam_utils", "a.b"]);
-    assert_eq!(f.slang_modules, ["cam_utils", "a.b"]);
+    assert_eq!(f.slang_modules, [0, 1], "indices into `imports`");
+    assert!(f.slang_exports_open, "`__exported import`");
+    assert!(!f.slang_scope_open);
+}
+
+#[test]
+fn open_scope_and_open_export_flags() {
+    let open = |src: &str| {
+        let f = facts("a.slang", src);
+        (f.slang_scope_open, f.slang_exports_open)
+    };
+    assert_eq!(open("import b;\n"), (false, false));
+    assert_eq!(open("#include \"c.slang\"\n"), (true, true));
+    assert_eq!(open("import \"c.slang\";\n"), (true, false));
+    assert_eq!(open("#if X\nimport b;\n#endif\n"), (true, false));
+    assert_eq!(open("__include c;\n"), (true, true));
+    assert_eq!(open("__exported import c;\n"), (false, true));
 }
 
 #[test]
@@ -177,4 +193,80 @@ fn include_is_not_a_module_import() {
         .expect("include import");
     assert!(res.imports[i].is_none(), "IMPORTS targets the name b.slang");
     assert!(a.slang_modules.is_empty());
+}
+
+/// Finding C2: the module gate is the import fact, not its text.
+#[test]
+fn include_and_import_of_one_text_stay_apart() {
+    let mut t = Tree::new(&[
+        ("a.slang", "#include \"b\"\nimport b;\nfloat main() { return 0.0; }\n"),
+        ("b.slang", "float f() { return 1.0; }\n"),
+    ]);
+    let (a, res) = t.resolve("a.slang");
+    assert_eq!(a.imports.len(), 2);
+    assert_eq!(a.slang_modules.len(), 1);
+    let imp = a.slang_modules[0];
+    let inc = 1 - imp;
+    assert_eq!(a.imports[inc].module_path, "b");
+    assert!(res.imports[inc].is_none(), "the include targets the name b");
+    assert_eq!(res.imports[imp].as_ref().map(|m| m.key.file.as_str()), Some("b.slang"));
+}
+
+/// Scenario "Call in a type body" (finding B1): a member of the own file
+/// wins; no member gives USAGE, never the imported free function.
+#[test]
+fn call_in_a_type_body() {
+    let mut t = Tree::new(&[
+        (
+            "a.slang",
+            "import b;\n\
+             struct S { float helper() { return 1.0; } float eval() { return helper(); } };\n\
+             struct T { float eval() { return helper(); } };\n\
+             struct U {};\n\
+             extension U { float k() { return 2.0; } float twice() { return k(); } }\n\
+             namespace N { float g() { return 3.0; } float h() { return g(); } }\n\
+             float top() { return helper(); }\n",
+        ),
+        (
+            "b.slang",
+            "float helper() { return 0.0; }\nfloat k() { return 0.0; }\nfloat g() { return 0.0; }\n",
+        ),
+    ]);
+    let (a, res) = t.resolve("a.slang");
+    let by_scope = |encl: &str| {
+        let i = a.calls.iter().position(|c| c.enclosing_func_qn == encl).expect(encl);
+        res.calls[i].as_ref().map(|r| format!("{}:{}", r.key.file, r.key.qn))
+    };
+    assert_eq!(by_scope("a.S.eval").as_deref(), Some("a.slang:a.S.helper"));
+    assert_eq!(by_scope("a.T.eval"), None, "USAGE: T has no member helper");
+    assert_eq!(by_scope("a.U.twice").as_deref(), Some("a.slang:a.U.k"));
+    assert_eq!(by_scope("a.N.h").as_deref(), Some("a.slang:a.N.g"));
+    assert_eq!(
+        by_scope("a.top").as_deref(),
+        Some("b.slang:b.helper"),
+        "top level: scope"
+    );
+}
+
+/// Scenario "Open scope or open exports" (finding C1).
+#[test]
+fn open_scope_or_open_exports() {
+    for (a, extra) in [
+        ("import d;\n#include \"c.slang\"\nfloat main() { return f(); }\n", None),
+        ("import d;\nimport \"c.slang\";\nfloat main() { return f(); }\n", None),
+        (
+            "import d;\nimport b;\nfloat main() { return f(); }\n",
+            Some(("b.slang", "__exported import c;\n")),
+        ),
+    ] {
+        let mut files = vec![
+            ("a.slang", a),
+            ("c.slang", "float f() { return 2.0; }\n"),
+            ("d.slang", "float f() { return 1.0; }\n"),
+        ];
+        files.extend(extra);
+        let mut t = Tree::new(&files);
+        let (af, res) = t.resolve("a.slang");
+        assert_eq!(call(&af, &res, "f"), None, "USAGE: {a}");
+    }
 }

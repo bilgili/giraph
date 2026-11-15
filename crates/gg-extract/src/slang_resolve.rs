@@ -3,27 +3,40 @@
 //! # Design note
 //!
 //! Owner: this module, for the proof of a Slang module import and of a call
-//! through the imported modules. Seam: the shared driver `resolve::run`; the
-//! resolver reads other files only through the `ModuleView`, so every probe,
-//! present or absent, is a dependency of the importing file.
+//! through the imported modules. Seam: the shared driver `resolve::run`, with
+//! the Slang `Lang::lexical` step; the resolver reads other files only
+//! through the `ModuleView`, so every probe, present or absent, is a
+//! dependency of the importing file.
 //!
 //! - [`module_file`] is the one owner of the probe order; `import_file` and
-//!   `scope` both call it. A module text that is not in
-//!   `FileFacts::slang_modules` (an `#include`, a string import) gives no
-//!   probe. `a.b` is `a/b.slang`, then the same path with each `_` changed
-//!   to `-`, in the directory of the importer, then in each parent directory
-//!   up to the tree top; the first file with facts wins.
+//!   `scope` both call it. Only an import whose index is in
+//!   `FileFacts::slang_modules` is a module import, so an `#include` or a
+//!   string import with the same text gives no probe. `a.b` is `a/b.slang`,
+//!   then the same path with each `_` changed to `-`, in the directory of the
+//!   importer, then in each parent directory up to the tree top; the first
+//!   file with facts wins.
 //! - Lookups are three-way per module: absent, one definition, more than one
-//!   (overloads). The file itself first, then the imported modules: one
-//!   module with one definition proves the name; an import with no file makes
-//!   every name not in the file unproven, as that module can define it.
+//!   (overloads).
+//! - `lexical`: a call in a type or namespace body proves only through a
+//!   member of its own file; no member is no proof (a base, an extension in
+//!   another file, or a reopened namespace can hold it). A call at the module
+//!   top falls to `scope`.
+//! - `scope`: the file itself first. Then no proof when the file has an open
+//!   scope, an import with no file, or an imported module with open exports
+//!   (`slang_scope_open`, `slang_exports_open`): those names come from files
+//!   the resolver does not follow. Else one module with one definition proves
+//!   the name.
 //!
 //! Discarded: a probe of every directory for a unique basename. The view has
 //! no listing, and a listing makes every file depend on every other file.
 //! Not followed (non-goals): `__exported` re-exports, string imports, `-I`
 //! search paths.
 
-use crate::resolve::{Lang, Lookup, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn};
+use std::sync::Arc;
+
+use crate::resolve::{
+    Lang, Lookup, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn, top_scope,
+};
 use crate::{FileFacts, Import, Kind, kind_for_label};
 
 pub(crate) struct SlangResolver;
@@ -51,18 +64,17 @@ struct Slang<'v, 'f> {
     file: &'f FileFacts,
 }
 
-/// A per-module lookup of a top-level name.
+/// A per-module lookup of a name.
 enum Found {
     Absent,
     One(Val),
     Many,
 }
 
-/// The top-level definition `name` of a file, three-way. `def_val` gives
-/// `None` both for no key and for two keys; a def of that QN tells them apart.
-fn find(facts: &FileFacts, name: &str) -> Found {
-    let qn = top_qn(facts, name);
-    match def_val(facts, &qn) {
+/// The definition `qn` of a file, three-way. `def_val` gives `None` both for
+/// no key and for two keys; a def of that QN tells them apart.
+fn find(facts: &FileFacts, qn: &str) -> Found {
+    match def_val(facts, qn) {
         Some(v) => Found::One(v),
         None if facts
             .defs
@@ -75,16 +87,13 @@ fn find(facts: &FileFacts, name: &str) -> Found {
     }
 }
 
-/// The file of the module `text` that `file` imports, or `None`. The one
-/// owner of the probe order (see the design note).
-fn module_file(view: &mut dyn ModuleView, file: &FileFacts, text: &str) -> Option<String> {
-    if !file.slang_modules.iter().any(|m| m == text) {
-        return None;
-    }
+/// The file of the module `text` imported from the directory `dir`, or
+/// `None`. The one owner of the probe order (see the design note).
+fn module_file(view: &mut dyn ModuleView, dir: &str, text: &str) -> Option<String> {
     let r = format!("{}.slang", text.replace('.', "/"));
     let r2 = r.replace('_', "-");
     let spellings: &[&String] = if r2 == r { &[&r] } else { &[&r, &r2] };
-    let mut dir = dir_of(&file.path);
+    let mut dir = dir;
     loop {
         for rel in spellings {
             let p = join(dir, rel);
@@ -104,28 +113,61 @@ impl Lang for Slang<'_, '_> {
         &mut *self.view
     }
 
-    /// `name` at the module scope of the importing file (D5 steps 1-3).
+    /// The QN prefixes of the call scope, innermost first: a Function or
+    /// Method continues outward; any other prefix is a type or namespace
+    /// scope, where only a member of this file proves `head`.
+    fn lexical(&mut self, file: &FileFacts, encl: &str, head: &str) -> Lookup {
+        let top = top_scope(file);
+        let mut scope = encl;
+        while scope.len() > top.len() && scope.starts_with(top) {
+            let func = file
+                .defs
+                .iter()
+                .any(|d| d.qn == scope && matches!(kind_for_label(&d.label), Some(Kind::Function | Kind::Method)));
+            if !func {
+                return match find(file, &format!("{scope}.{head}")) {
+                    Found::One(v) => Lookup::Bound(Some(v)),
+                    Found::Absent | Found::Many => Lookup::Bound(None),
+                };
+            }
+            let Some((outer, _)) = scope.rsplit_once('.') else {
+                break;
+            };
+            scope = outer;
+        }
+        Lookup::Unbound
+    }
+
+    /// `name` at the module scope of the importing file (D5 steps 1-4).
     /// ponytail: the module files are probed again per lookup (the view
     /// caches facts); a per-call cache of them if lookups get slow.
     fn scope(&mut self, _file: &str, name: &str, _depth: u32) -> Lookup {
         let file = self.file;
-        match find(file, name) {
+        match find(file, &top_qn(file, name)) {
             Found::One(v) => return Lookup::Bound(Some(v)),
             Found::Many => return Lookup::Bound(None),
             Found::Absent => {}
         }
-        let mut files: Vec<String> = Vec::new();
-        for m in &file.slang_modules {
-            match module_file(&mut *self.view, file, m) {
-                Some(p) if !files.contains(&p) => files.push(p),
-                Some(_) => {}
-                None => return Lookup::Bound(None),
+        if file.slang_scope_open {
+            return Lookup::Bound(None);
+        }
+        let mut modules: Vec<Arc<FileFacts>> = Vec::new();
+        for &m in &file.slang_modules {
+            let Some(f) = module_file(&mut *self.view, dir_of(&file.path), &file.imports[m].module_path)
+                .and_then(|p| self.view.facts(&p))
+            else {
+                return Lookup::Bound(None);
+            };
+            if f.slang_exports_open {
+                return Lookup::Bound(None);
+            }
+            if !modules.iter().any(|g| g.path == f.path) {
+                modules.push(f);
             }
         }
         let (mut hits, mut hit) = (0, None);
-        for p in files {
-            let Some(f) = self.view.facts(&p) else { continue };
-            match find(&f, name) {
+        for f in modules {
+            match find(&f, &top_qn(&f, name)) {
                 Found::Absent => {}
                 Found::One(v) => (hits, hit) = (hits + 1, Some(v)),
                 Found::Many => hits += 2,
@@ -138,24 +180,25 @@ impl Lang for Slang<'_, '_> {
         }
     }
 
-    /// The top-level definition `name` of module `m`, by the same three-way rule.
-    fn attr(&mut self, m: &Mod, name: &str, _depth: u32) -> Option<Val> {
-        let f = self.view.facts(m.file.as_deref()?)?;
-        match find(&f, name) {
-            Found::One(v) => Some(v),
-            Found::Absent | Found::Many => None,
-        }
+    /// Not reached: `scope` never returns a module value.
+    fn attr(&mut self, _m: &Mod, _name: &str, _depth: u32) -> Option<Val> {
+        None
     }
 
+    /// `run` passes an element of `file.imports`, so its address gives its
+    /// index; only an index in `slang_modules` is a module import.
     fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String> {
-        module_file(&mut *self.view, file, &i.module_path)
+        let idx = file.imports.iter().position(|x| std::ptr::eq(x, i))?;
+        if !file.slang_modules.contains(&idx) {
+            return None;
+        }
+        module_file(&mut *self.view, dir_of(&file.path), &i.module_path)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
 
     use super::*;
     use crate::Def;
@@ -185,9 +228,18 @@ mod tests {
         let mut f = FileFacts {
             path: path.into(),
             module_qn: module_qn.clone(),
-            slang_modules: modules.iter().map(|m| m.to_string()).collect(),
             ..FileFacts::default()
         };
+        for m in modules {
+            f.slang_modules.push(f.imports.len());
+            f.imports.push(Import {
+                local_name: (*m).into(),
+                module_path: (*m).into(),
+                member: None,
+                is_default: false,
+                type_checking_only: false,
+            });
+        }
         f.defs.push(def("Module", &module_qn, ""));
         f.defs.extend(defs.iter().map(|(q, s)| def("Function", q, s)));
         f
@@ -219,8 +271,10 @@ mod tests {
         }
     }
 
-    fn module(v: &mut View, importer: &FileFacts, text: &str) -> Option<String> {
-        module_file(v, importer, text)
+    /// `import_file` of the import with text `text` of `p`.
+    fn module(v: &mut View, p: &FileFacts, text: &str) -> Option<String> {
+        let i = p.imports.iter().find(|i| i.module_path == text).expect("import");
+        Slang { view: v, file: p }.import_file(p, i)
     }
 
     #[test]
@@ -263,9 +317,11 @@ mod tests {
                 "no-such.slang"
             ]
         );
-        // an include text is not a module import: no probe
+        // an import that is not a module import (an include): no probe
+        let mut inc = file("s/cam/i.slang", &[], &["common"]);
+        inc.slang_modules.clear();
         v.probes.clear();
-        assert_eq!(module(&mut v, &p, "common.slang"), None);
+        assert_eq!(module(&mut v, &inc, "common"), None);
         assert!(v.probes.is_empty());
     }
 
@@ -295,7 +351,9 @@ mod tests {
             &[],
         );
         let c = file("c.slang", &[("c.f", "()"), ("c.g", "()")], &[]);
-        let mut v = View::of(&[b, c]);
+        let mut e = file("e.slang", &[], &[]);
+        e.slang_exports_open = true;
+        let mut v = View::of(&[b, c, e]);
         // own definition, own overload
         let own = file(
             "a.slang",
@@ -313,11 +371,17 @@ mod tests {
         assert_eq!(scope(&mut v, &two, "f"), Err(()));
         assert_eq!(scope(&mut v, &two, "g"), Ok(Some("c.slang:c.g".into())));
         // an imported overload is no proof, even with one more module
-        let over = file("a.slang", &[], &["b", "c"]);
-        assert_eq!(scope(&mut v, &over, "o"), Err(()));
+        assert_eq!(scope(&mut v, &two, "o"), Err(()));
         // an unresolved import leaves every imported name unproven
         let missing = file("a.slang", &[("a.k", "()")], &["c", "missing"]);
         assert_eq!(scope(&mut v, &missing, "g"), Err(()));
         assert_eq!(scope(&mut v, &missing, "k"), Ok(Some("a.slang:a.k".into())));
+        // an open scope, or an imported module with open exports: no proof
+        let mut open = file("a.slang", &[("a.k", "()")], &["c"]);
+        open.slang_scope_open = true;
+        assert_eq!(scope(&mut v, &open, "g"), Err(()));
+        assert_eq!(scope(&mut v, &open, "k"), Ok(Some("a.slang:a.k".into())));
+        let exports = file("a.slang", &[], &["c", "e"]);
+        assert_eq!(scope(&mut v, &exports, "g"), Err(()));
     }
 }

@@ -5,15 +5,19 @@
 //!
 //! # Design note
 //!
-//! Owner: this module. The six rows (`lang/{c,cpp,cuda,objc,ispc,dlang}.rs`)
-//! only pick hooks from here; upstream gates each branch on `ctx->language`,
-//! so the port branches on [`Lang::of`] (the row name) in the same places.
+//! Owner: this module. The C-family rows (`lang/{c,cpp,cuda,objc,ispc,dlang}.rs`
+//! and, from batch B10, `lang/{glsl,hlsl,slang}.rs`) only pick hooks from
+//! here; upstream gates each branch on `ctx->language`, so the port branches
+//! on [`Lang::of`] (the row name) in the same places. Slang diverges from
+//! upstream on purpose (`slang-first-class` D1, D3): it takes the C++
+//! declarator rules (`c_params`, `cpp_scopes`), and its `extension` branch
+//! gives Methods of the extended type.
 //!
 //! Seams into the generic core:
 //! - `def` (walk_defs per node): the whole C-family definition walk branch —
-//!   functions, classes, typedefs, enums, fields, methods, ERROR-head recovery.
-//!   A namespace returns `Flow::Generic`: the core namespace path
-//!   (`namespace_kinds`) already matches upstream.
+//!   functions, classes, typedefs, enums, fields, methods, ERROR-head recovery,
+//!   the Slang `extension`. A namespace returns `Flow::Generic`: the core
+//!   namespace path (`namespace_kinds`) already matches upstream.
 //! - `defs_done` (new, B1): `drop_c_typedefs_shadowed_by_tags` after the walk.
 //! - `func_scope_qn` / `class_scope_qn` (new, B1): the C-family name rules of
 //!   `compute_func_qn` / `compute_class_qn` (extract_unified.c:935/1137), so a

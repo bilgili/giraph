@@ -112,10 +112,20 @@ fn every_linked_row_parses_its_fixture_and_yields_function_and_class() {
 /// adds the grammar and hooks, never other row data (a data change is a
 /// patched row, `slang-first-class` D2).
 fn same_data(a: &LangSpec, b: &LangSpec) {
+    same_data_but(a, b, &[]);
+}
+
+/// `same_data` without the fields in `declared` (`extensions`,
+/// `class_node_types`): the fields a patched row declares as changed.
+fn same_data_but(a: &LangSpec, b: &LangSpec, declared: &[&str]) {
     assert_eq!(a.name, b.name);
-    assert_eq!(a.extensions, b.extensions, "{}", a.name);
+    if !declared.contains(&"extensions") {
+        assert_eq!(a.extensions, b.extensions, "{}", a.name);
+    }
     assert_eq!(a.function_node_types, b.function_node_types, "{}", a.name);
-    assert_eq!(a.class_node_types, b.class_node_types, "{}", a.name);
+    if !declared.contains(&"class_node_types") {
+        assert_eq!(a.class_node_types, b.class_node_types, "{}", a.name);
+    }
     assert_eq!(a.field_node_types, b.field_node_types, "{}", a.name);
     assert_eq!(a.module_node_types, b.module_node_types, "{}", a.name);
     assert_eq!(a.call_node_types, b.call_node_types, "{}", a.name);
@@ -178,4 +188,31 @@ fn the_slang_data_row_is_the_patched_row() {
     assert!(PATCHED_ROWS.iter().any(|p| std::ptr::eq(*p, slang)));
     assert_eq!(slang.extensions, ["slang", "slangh"]);
     assert_eq!(data_rows().count(), ALL_ROWS.len() + gg_extract::FIRST_PARTY_ROWS.len());
+}
+
+/// Each patched row names exactly one upstream row, is in `data_rows()` (an
+/// unmatched patched row would vanish), and differs from the upstream row
+/// only in the fields declared here.
+#[test]
+fn each_patched_row_replaces_one_upstream_row_in_declared_fields() {
+    for p in PATCHED_ROWS {
+        let up: Vec<&&LangSpec> = ALL_ROWS.iter().filter(|r| r.name == p.name).collect();
+        assert_eq!(up.len(), 1, "{}: upstream rows of that name", p.name);
+        assert!(
+            data_rows().any(|r| std::ptr::eq(r, *p)),
+            "{}: not in data_rows()",
+            p.name
+        );
+        let declared: &[&str] = match p.name {
+            "slang" => {
+                assert_eq!(p.extensions, ["slang", "slangh"]);
+                let mut want = up[0].class_node_types.to_vec();
+                want.push("interface_specifier");
+                assert_eq!(p.class_node_types, want);
+                &["extensions", "class_node_types"]
+            }
+            n => panic!("{n}: a patched row with no declared fields"),
+        };
+        same_data_but(up[0], p, declared);
+    }
 }

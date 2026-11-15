@@ -35,9 +35,10 @@ impl Resolver for PyResolver {
     fn name(&self) -> &'static str {
         "python"
     }
-    // 2: the top-level scope is `def_scope` (def-scope-one-owner D3).
+    // 2: the top-level scope is `def_scope` (def-scope-one-owner D3); 3: no proof for a
+    // dropped receiver (`callee-name-chains` D4).
     fn version(&self) -> u32 {
-        2
+        3
     }
     fn manifests(&self) -> &'static [&'static str] {
         &["pyproject.toml"]

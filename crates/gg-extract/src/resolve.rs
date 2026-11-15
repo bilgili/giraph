@@ -234,7 +234,9 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
         .calls
         .iter()
         .map(|c| {
-            if c.callee_is_locally_bound {
+            // A dropped receiver proves nothing: `f().strip` is no module
+            // `strip` (`callee-name-chains` D4).
+            if c.callee_is_locally_bound || c.receiver_is_expression {
                 return None;
             }
             kind_in(value(cx, file, &c.enclosing_func_qn, &c.callee_name), &callable)

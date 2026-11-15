@@ -5,6 +5,7 @@ use tree_sitter::Node;
 
 use super::common::{self, KOTLIN_KEYWORDS};
 use crate::ExtractCtx;
+use crate::calls::ChainSpec;
 use crate::defs::push_var_def;
 use crate::defs::{DefWalk, new_def};
 use crate::facts::Impl;
@@ -16,7 +17,7 @@ use crate::spec::{ClassNameSite, Flow, LangHooks, LangSpec};
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_kotlin)),
     hooks: &HOOKS,
-    version: 3, // 3: declared implementations (`declared-implements-edges`)
+    version: 4, // 3: declared implementations (`declared-implements-edges`); 4: member call callees (`callee-name-chains`)
     ..crate::rows::KOTLIN
 };
 
@@ -27,6 +28,7 @@ static HOOKS: LangHooks = LangHooks {
     vars: Some(vars),
     import: Some(imports),
     callee: Some(callee),
+    chain: Some(&CHAIN),
     usage_site: Some(usage_site),
     exported: Some(common::is_exported_upper),
     keywords: KOTLIN_KEYWORDS,
@@ -79,6 +81,31 @@ fn imports(ctx: &mut ExtractCtx) {
         }
     }
 }
+
+/// The Kotlin member call (`callee-name-chains` D2): a `call_expression`
+/// calls its named child 0. A `navigation_expression` has its receiver as
+/// named child 0 and the member as the `simple_identifier` of its
+/// `navigation_suffix`, so a safe call joins with `.` (`w?.bump` is
+/// `w.bump`). A chain ends in a `simple_identifier` or `this_expression`;
+/// any other receiver gives the member name (`f().g()` is `g`).
+static CHAIN: ChainSpec = ChainSpec {
+    access: |call| {
+        let f = call
+            .named_child(0)
+            .filter(|f| call.kind() == "call_expression" && f.kind() == "navigation_expression")?;
+        Some((f, f.named_child(0)))
+    },
+    link: |n| {
+        (n.kind() == "navigation_expression")
+            .then(|| n.named_child(0))
+            .flatten()
+    },
+    member: |ctx, n| {
+        let suffix = find_child_by_kind(n, "navigation_suffix")?;
+        find_child_by_kind(suffix, "simple_identifier").map(|m| node_text(m, ctx.src))
+    },
+    terminal: |ctx, n| matches!(n.kind(), "simple_identifier" | "this_expression").then(|| node_text(n, ctx.src)),
+};
 
 /// `extract_scripting_callee` Kotlin branch (extract_calls.c:533): the text of
 /// the first child.

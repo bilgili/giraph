@@ -104,6 +104,13 @@ pub(crate) fn handle_usages(ctx: &mut ExtractCtx, walk: &Walk, node: Node, ances
     if name.is_empty() || ctx.spec.hooks.keyword_table().contains(&name.as_str()) {
         return;
     }
+    // A parameter of an enclosing function passed on is no function value
+    // (`callee-name-chains` D5). Only a row with a `params` hook binds any.
+    if walk.param_is_bound(&name)
+        && (is_direct_argument_value(node, ancestors) || paren_wrapped_direct_argument(node, ancestors))
+    {
+        return;
+    }
     ctx.facts.usages.push(Usage {
         ref_name: name,
         enclosing_func_qn: walk.enclosing_func_qn.clone(),

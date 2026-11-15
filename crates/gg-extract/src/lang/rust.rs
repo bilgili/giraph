@@ -17,6 +17,7 @@ use tree_sitter::Node;
 use crate::imports::push_import_as;
 
 use crate::ExtractCtx;
+use crate::calls::ChainSpec;
 use crate::defs::{DefWalk, func_name_node, new_def, push_var_def};
 use crate::facts::Impl;
 use crate::helpers::{node_text, path_last};
@@ -122,6 +123,7 @@ pub(super) static HOOKS: LangHooks = LangHooks {
     class_qn: Some(impl_scope_qn),
     usage_site: Some(usage_site),
     callee_first: Some(callee_first),
+    chain: Some(&CHAIN),
     type_refs: Some(type_refs),
     ..LangHooks::NONE
 };
@@ -247,11 +249,8 @@ fn trait_name(ctx: &ExtractCtx, mut t: Node) -> String {
 /// `generic_function` (`a::b::f`, `Self::f`, `Vec::<u8>::new`,
 /// `<T as Tr>::f`, `Type::f::<T>` give `f`, `new`). An `identifier` under a
 /// `generic_function` gives its own text (`parse::<u32>` is `parse`). A
-/// method call, with or without a turbofish, on a name chain gives the chain
-/// joined by `.` without white space (`self.x.y`, `s.parse::<u32>` is
-/// `s.parse`), on any other receiver its method name
-/// (`rust-method-chain-callees` D1: `f(x).trim()` is `trim`, `xs[0].len()`
-/// is `len`). Everything else takes the generic path.
+/// method call is the shared rule of [`CHAIN`]. Everything else takes the
+/// generic path.
 fn callee_first(ctx: &ExtractCtx, node: Node) -> Option<String> {
     if node.kind() != "call_expression" {
         return None;
@@ -263,40 +262,48 @@ fn callee_first(ctx: &ExtractCtx, node: Node) -> Option<String> {
     };
     match f.kind() {
         "scoped_identifier" => f.child_by_field_name("name").map(|n| node_text(n, ctx.src)),
-        "field_expression" => {
-            // An error tree without a method gives the empty callee, which
-            // `callee_allowed` drops, never the generic source text.
-            let method = f
-                .child_by_field_name("field")
-                .map_or_else(String::new, |n| node_text(n, ctx.src));
-            match f.child_by_field_name("value").and_then(|v| name_chain(ctx, v)) {
-                Some(recv) if !method.is_empty() => Some(format!("{recv}.{method}")),
-                _ => Some(method),
-            }
-        }
         "identifier" if turbofish => Some(node_text(f, ctx.src)),
         _ => None,
     }
 }
 
-/// The text of a receiver that is a name: an `identifier`, `self`, a path of
-/// names, or a field of a name chain (`self.entries`, `Foo::BAR`, `self.0`),
-/// with the white space between its parts removed. Any other receiver is
-/// `None`, a path through a type (`<T as Tr>::X`, `Vec::<u8>::X`) too.
-fn name_chain(ctx: &ExtractCtx, n: Node) -> Option<String> {
-    match n.kind() {
+/// The Rust member call (`rust-method-chain-callees` D1, `callee-name-chains`
+/// D2): a method call, with or without a turbofish, on a name chain gives
+/// the chain joined by `.` without white space (`self.x.y`, `s.parse::<u32>`
+/// is `s.parse`), on any other receiver its method name (`f(x).trim()` is
+/// `trim`, `xs[0].len()` is `len`). A name chain is an `identifier`, `self`,
+/// a path of names, or a field of a name chain (`self.entries`, `Foo::BAR`,
+/// `self.0`); a path through a type (`<T as Tr>::X`, `Vec::<u8>::X`) is none.
+static CHAIN: ChainSpec = ChainSpec {
+    access: |call| {
+        if call.kind() != "call_expression" {
+            return None;
+        }
+        let mut f = call.child_by_field_name("function")?;
+        if f.kind() == "generic_function" {
+            f = f.child_by_field_name("function")?;
+        }
+        (f.kind() == "field_expression").then(|| (f, f.child_by_field_name("value")))
+    },
+    link: |n| {
+        (n.kind() == "field_expression")
+            .then(|| n.child_by_field_name("value"))
+            .flatten()
+    },
+    // An error tree without a method gives the empty callee, which
+    // `callee_allowed` drops, never the generic source text.
+    member: |ctx, n| {
+        Some(
+            n.child_by_field_name("field")
+                .map_or_else(String::new, |f| node_text(f, ctx.src)),
+        )
+    },
+    terminal: |ctx, n| match n.kind() {
         "identifier" | "self" => Some(node_text(n, ctx.src)),
         "scoped_identifier" if name_path(n) => Some(node_text(n, ctx.src).split_whitespace().collect()),
-        "field_expression" => {
-            let recv = name_chain(ctx, n.child_by_field_name("value")?)?;
-            Some(format!(
-                "{recv}.{}",
-                node_text(n.child_by_field_name("field")?, ctx.src)
-            ))
-        }
         _ => None,
-    }
-}
+    },
+};
 
 /// A `scoped_identifier` whose `path` is absent (`::f`) or only names.
 fn name_path(n: Node) -> bool {

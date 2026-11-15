@@ -6,6 +6,7 @@
 use tree_sitter::Node;
 
 use crate::ExtractCtx;
+use crate::calls::ChainSpec;
 use crate::defs::{DefWalk, extract_func_def, find_class_body, func_name_node, push_var_def};
 use crate::facts::{Call, Import, PyNamespace, PyNsDefKind, PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus};
 use crate::helpers::{PYTHON_KEYWORDS, PYTHON_RESOLVABLE_BUILTINS, is_exported_python, node_text, path_last};
@@ -42,7 +43,7 @@ pub static PYTHON: LangSpec = LangSpec {
     embedded: &[],
     hooks: &HOOKS,
     resolver: Some(&crate::py_resolve::PY_RESOLVER),
-    version: 3, // 3: type names of defs (`signature-type-edges`)
+    version: 4, // 3: type names of defs (`signature-type-edges`); 4: member call callees and parameter arguments (`callee-name-chains`)
 };
 
 crate::plugin::register_row!(P_PYTHON, PYTHON);
@@ -53,6 +54,7 @@ static HOOKS: LangHooks = LangHooks {
     vars: Some(vars),
     import: Some(parse_imports),
     callee: Some(dict_dispatch_callee),
+    chain: Some(&CHAIN),
     call: Some(call_flags),
     call_dispatch: Some(string_dispatch),
     qn_outer: Some(Walk::nearest_func_or_class_qn),
@@ -851,6 +853,26 @@ fn namespace_facts(ctx: &mut ExtractCtx) {
 
 // ---- extract_calls.c ----
 
+/// The Python member call (`callee-name-chains` D2): an `attribute` on a
+/// chain of `attribute`s that ends in an `identifier` (`self` and `cls` are
+/// identifiers) gives the chain (`os.path.join`); on any other receiver the
+/// attribute name (`f().strip()` is `strip`).
+static CHAIN: ChainSpec = ChainSpec {
+    access: |call| {
+        let f = call
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "attribute")?;
+        Some((f, f.child_by_field_name("object")))
+    },
+    link: |n| {
+        (n.kind() == "attribute")
+            .then(|| n.child_by_field_name("object"))
+            .flatten()
+    },
+    member: |ctx, n| n.child_by_field_name("attribute").map(|a| node_text(a, ctx.src)),
+    terminal: |ctx, n| (n.kind() == "identifier").then(|| node_text(n, ctx.src)),
+};
+
 /// Python dict-dispatch callee `funcs["a"](v)` (extract_calls.c:1514).
 fn dict_dispatch_callee(ctx: &ExtractCtx, node: Node) -> Option<String> {
     if node.kind() != "call" {
@@ -973,12 +995,16 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
     if let Some(c) = iris_cls_callee(ctx, node) {
         call.callee_name = c;
         call.is_method = false;
+        // The class name replaces the dropped `iris.cls(..)` receiver, so
+        // the callee is a name chain again (`callee-name-chains` D4).
+        call.receiver_is_expression = false;
     }
 }
 
 /// `s_py_dispatch_suffixes` (extract_calls.c:91) and the dispatch tail of
 /// `handle_calls` (extract_calls.c:4589): `x.classMethodValue("C", "m")`
-/// also calls `C.m`.
+/// also calls `C.m`. The bare method name matches too: a receiver that is no
+/// name chain leaves only it (`callee-name-chains` D4).
 fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
     const SUFFIXES: &[&str] = &[
         ".classMethodValue",
@@ -988,7 +1014,9 @@ fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
         ".invokeClassMethod",
     ];
     let args = node.child_by_field_name("arguments")?;
-    SUFFIXES.iter().find(|s| call.callee_name.ends_with(*s))?;
+    SUFFIXES
+        .iter()
+        .find(|s| call.callee_name.ends_with(*s) || call.callee_name == s[1..])?;
     // extract_nth_string_arg (extract_calls.c:2378), MAX_POSITIONAL_SCAN = 3.
     let mut c = args.walk();
     let strings: Vec<Option<String>> = args
@@ -1005,6 +1033,7 @@ fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
         is_method: false,
         callee_is_locally_bound: false,
         receiver_is_self_attribute: false,
+        receiver_is_expression: false,
     })
 }
 

@@ -119,6 +119,50 @@ fn callee_from_fields(ctx: &ExtractCtx, node: Node) -> Option<String> {
     None
 }
 
+/// The grammar of a member call for [`chain_callee`] (`callee-name-chains`
+/// D1, D2). A row gives accessors, not kinds and field names: some grammars
+/// keep the receiver on the call node (Java), wrap the member name (C++
+/// `template_method`), or have transparent wrappers (TypeScript `a!`).
+pub struct ChainSpec {
+    /// The member access a call node calls and its receiver (absent in an
+    /// error tree). `None`: the callee is no member access.
+    pub access: fn(Node) -> Option<(Node, Option<Node>)>,
+    /// The receiver of a link of a chain: a member access in receiver
+    /// position. `None`: the node is no link.
+    pub link: fn(Node) -> Option<Node>,
+    /// The member name of an access or a link, without type arguments.
+    /// `None`: the rule does not apply and the generic path runs (C++
+    /// `operator_name`). An empty name records no call.
+    pub member: fn(&ExtractCtx, Node) -> Option<String>,
+    /// The text of a node that ends a chain as a name (an identifier, the
+    /// receiver keyword, a path of names). `None`: the node is no terminal.
+    pub terminal: fn(&ExtractCtx, Node) -> Option<String>,
+}
+
+/// The callee of a member call (`callee-name-chains` D1): the receiver chain
+/// and the member joined by `.` (`a.b.c`, `p->m()` is `p.m`), or the member
+/// name alone with the `receiver_is_expression` flag when the receiver is no
+/// name chain (`f().g()` is `g`). `None`: the callee is no member access.
+pub(crate) fn chain_callee(ctx: &ExtractCtx, spec: &ChainSpec, call: Node) -> Option<(String, bool)> {
+    let (access, recv) = (spec.access)(call)?;
+    let member = (spec.member)(ctx, access)?;
+    match recv.and_then(|r| chain_text(ctx, spec, r)) {
+        Some(chain) if !member.is_empty() => Some((format!("{chain}.{member}"), false)),
+        _ => Some((member, true)),
+    }
+}
+
+/// The text of a name chain, its parts joined by `.`; `None` for any other
+/// receiver.
+fn chain_text(ctx: &ExtractCtx, spec: &ChainSpec, n: Node) -> Option<String> {
+    if let Some(t) = (spec.terminal)(ctx, n) {
+        return Some(t);
+    }
+    let recv = chain_text(ctx, spec, (spec.link)(n)?)?;
+    let member = (spec.member)(ctx, n).filter(|m| !m.is_empty())?;
+    Some(format!("{recv}.{member}"))
+}
+
 /// `extract_callee_name` (extract_calls.c:2208), generic order.
 fn extract_callee_name(ctx: &ExtractCtx, node: Node) -> Option<String> {
     if let Some(c) = ctx.spec.hooks.callee_first.and_then(|h| h(ctx, node)) {
@@ -161,7 +205,12 @@ pub(crate) fn handle_calls(ctx: &mut ExtractCtx, walk: &Walk, node: Node, ancest
     if ctx.spec.hooks.call_skip.is_some_and(|h| h(ctx, node, ancestors)) {
         return;
     }
-    let mut name = extract_callee_name(ctx, node);
+    // The member-call rule runs before the row hooks, so it alone sets the
+    // receiver flag (`callee-name-chains` D1, D4).
+    let (mut name, receiver_is_expression) = match ctx.spec.hooks.chain.and_then(|s| chain_callee(ctx, s, node)) {
+        Some((n, flag)) => (Some(n), flag),
+        None => (extract_callee_name(ctx, node), false),
+    };
     if let Some(h) = ctx.spec.hooks.callee_resolve {
         name = h(ctx, walk, node, name);
     }
@@ -177,6 +226,7 @@ pub(crate) fn handle_calls(ctx: &mut ExtractCtx, walk: &Walk, node: Node, ancest
         is_method: false,
         callee_is_locally_bound: false,
         receiver_is_self_attribute: false,
+        receiver_is_expression,
     };
     if let Some(h) = ctx.spec.hooks.call {
         h(ctx, walk, node, &mut call);

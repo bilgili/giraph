@@ -34,6 +34,10 @@ pub struct Call {
     pub is_method: bool,
     pub callee_is_locally_bound: bool,
     pub receiver_is_self_attribute: bool,
+    /// The callee is the method name of a member call whose receiver is no
+    /// name chain (`f().g()` is `g`): no resolver proves a target for it
+    /// (`callee-name-chains` D4). Not an upstream field.
+    pub receiver_is_expression: bool,
 }
 
 /// `CBMImport` subset.

@@ -67,8 +67,8 @@ fn check(f: &FileFacts, stem: &str) {
     let run = format!("{stem}.run");
     let run = run.as_str();
     // D1: a path call is its innermost name, without template arguments; a
-    // bare template call and a member call keep the generic text (`p->m`
-    // too: the arrow is upstream spelling, out of scope here).
+    // bare template call keeps the generic text; a pointer member call joins
+    // with `.` (`callee-name-chains` D3: `p->m` is `p.m`).
     assert_eq!(
         calls(f),
         vec![
@@ -81,7 +81,7 @@ fn check(f: &FileFacts, stem: &str) {
             ("g", run),
             ("gen", run),
             ("obj.m", run),
-            ("p->m", run),
+            ("p.m", run),
             ("apply", run),
             ("apply", run),
             ("apply", run),

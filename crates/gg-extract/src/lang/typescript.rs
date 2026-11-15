@@ -13,6 +13,7 @@
 use tree_sitter::Node;
 
 use crate::ExtractCtx;
+use crate::calls::ChainSpec;
 use crate::defs::{compute_class_qn, new_def, push_var_def};
 use crate::facts::{Call, EsNsFact, Import};
 use crate::helpers::{JS_KEYWORDS, node_text, path_last};
@@ -75,7 +76,9 @@ pub static TYPESCRIPT: LangSpec = LangSpec {
     embedded: &[],
     hooks: &TS_HOOKS,
     resolver: Some(&crate::ts_resolve::TS_RESOLVER),
-    version: 4, // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`)
+    // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`);
+    // 5: member call callees (`callee-name-chains`).
+    version: 5,
 };
 
 #[cfg(feature = "lang-typescript")]
@@ -86,6 +89,7 @@ const JS_BASE: LangHooks = LangHooks {
     bases: Some(ts_bases),
     vars: Some(vars),
     import: Some(parse_imports),
+    chain: Some(&JS_CHAIN),
     call: Some(call_flags),
     usage_site: Some(usage_site),
     keywords: JS_KEYWORDS,
@@ -565,6 +569,37 @@ fn parse_imports(ctx: &mut ExtractCtx) {
 
 // ---- extract_calls.c ----
 
+/// The receiver of a `member_expression`, through a non-null assertion
+/// (`a!.b` is `a.b`). An optional chain (`a?.b`) is a field of the access.
+fn js_object(n: Node) -> Option<Node> {
+    let mut o = n.child_by_field_name("object")?;
+    while o.kind() == "non_null_expression" {
+        o = o.named_child(0)?;
+    }
+    Some(o)
+}
+
+/// The JS-family member call (`callee-name-chains` D2), shared by the
+/// TypeScript, TSX, ArkTS, and JavaScript rows: a `member_expression` on a
+/// chain that ends in an `identifier`, `this`, or `super` gives the chain
+/// (`this.a.b`, `a?.b` is `a.b`); on any other receiver the property name
+/// (`new Foo().bar()` is `bar`).
+static JS_CHAIN: ChainSpec = ChainSpec {
+    access: |call| {
+        let f = call
+            .child_by_field_name("function")
+            .filter(|f| call.kind() == "call_expression" && f.kind() == "member_expression")?;
+        Some((f, js_object(f)))
+    },
+    link: |n| (n.kind() == "member_expression").then(|| js_object(n)).flatten(),
+    member: |ctx, n| {
+        n.child_by_field_name("property")
+            .filter(|p| matches!(p.kind(), "property_identifier" | "private_property_identifier"))
+            .map(|p| node_text(p, ctx.src))
+    },
+    terminal: |ctx, n| matches!(n.kind(), "identifier" | "this" | "super").then(|| node_text(n, ctx.src)),
+};
+
 /// `handle_calls` TS/JS receiver guard (extract_calls.c:4482): a member call
 /// whose receiver is not `this` or `super`.
 fn call_flags(_ctx: &ExtractCtx, _walk: &Walk, node: Node, call: &mut Call) {
@@ -602,6 +637,7 @@ fn jsx_component_ref(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
             is_method: false,
             callee_is_locally_bound: false,
             receiver_is_self_attribute: false,
+            receiver_is_expression: false,
         });
     }
 }

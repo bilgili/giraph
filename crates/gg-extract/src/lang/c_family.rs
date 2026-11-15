@@ -36,6 +36,7 @@ mod preprocessed;
 pub(crate) use preprocessed::post_extract;
 
 use crate::ExtractCtx;
+use crate::calls::ChainSpec;
 use crate::defs::{DefWalk, class_label_for_kind, extract_base_classes, new_def};
 use crate::helpers::{find_child_by_kind, find_first_descendant_of};
 use crate::helpers::{fqn_compute, node_text};
@@ -1737,6 +1738,53 @@ pub(crate) fn callee_first(ctx: &ExtractCtx, node: Node) -> Option<String> {
         _ => None,
     }
 }
+
+/// A `qualified_identifier` that is a path of names (`ns::obj`, `::g`): no
+/// template type in a scope.
+fn name_path(q: Node) -> bool {
+    q.child_by_field_name("scope")
+        .is_none_or(|s| s.kind() == "namespace_identifier")
+        && qualified_name(q).is_some_and(|n| match n.kind() {
+            "identifier" => true,
+            "qualified_identifier" => name_path(n),
+            _ => false,
+        })
+}
+
+/// The C, C++, and CUDA member call (`callee-name-chains` D2, D3): a
+/// `field_expression` with `.` or `->` joins with `.` (`p->bump` is
+/// `p.bump`, `s->ops->read` is `s.ops.read`). A chain ends in an
+/// `identifier`, `this`, or a path of names (`ns::obj.m`). The member drops
+/// its template arguments and its path (`a.b<int>` is `a.b`,
+/// `obj.template get<int>` is `obj.get`, `a.B::c` is `a.c`); a destructor or
+/// an operator takes the generic path. Any other receiver gives the member
+/// name (`f().g()` is `g`).
+pub(crate) static CHAIN: ChainSpec = ChainSpec {
+    access: |call| {
+        let f = call
+            .child_by_field_name("function")
+            .filter(|f| call.kind() == "call_expression" && f.kind() == "field_expression")?;
+        Some((f, f.child_by_field_name("argument")))
+    },
+    link: |n| {
+        (n.kind() == "field_expression")
+            .then(|| n.child_by_field_name("argument"))
+            .flatten()
+    },
+    member: |ctx, n| {
+        let m = innermost_name(n.child_by_field_name("field")?)?;
+        match m.kind() {
+            "field_identifier" | "identifier" => Some(text(ctx, m)),
+            "template_method" | "template_function" => m.child_by_field_name("name").map(|m| text(ctx, m)),
+            _ => None,
+        }
+    },
+    terminal: |ctx, n| match n.kind() {
+        "identifier" | "this" => Some(text(ctx, n)),
+        "qualified_identifier" if name_path(n) => Some(text(ctx, n).split_whitespace().collect()),
+        _ => None,
+    },
+};
 
 /// `call_reference_candidate_site` (extract_usages.c:1610), the C, C++, and
 /// CUDA case: a bare identifier passed directly as an argument. With the

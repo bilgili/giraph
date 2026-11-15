@@ -26,7 +26,9 @@ pub static TSX: LangSpec = LangSpec {
     embedded: &[],
     hooks: &TSX_HOOKS,
     resolver: Some(&crate::ts_resolve::TS_RESOLVER),
-    version: 4, // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`)
+    // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`);
+    // 5: member call callees (`callee-name-chains`).
+    version: 5,
 };
 
 crate::plugin::register_row!(P_TSX, TSX);

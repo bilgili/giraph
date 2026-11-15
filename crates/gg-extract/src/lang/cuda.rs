@@ -11,6 +11,7 @@ static HOOKS: LangHooks = LangHooks {
     post_extract: Some(c_family::post_extract),
     // CUDA falls to `parse_spec_imports` (extract_imports.c:3993).
     usage_site: Some(c_family::usage_site),
+    chain: Some(&c_family::CHAIN),
     callee_first: Some(c_family::callee_first),
     func_qn: Some(c_family::func_scope_qn),
     class_qn: Some(c_family::class_scope_qn),
@@ -24,8 +25,9 @@ pub static SPEC: LangSpec = LangSpec {
     hooks: &HOOKS,
     // The hooks change the output of the generic table path (D3); 3: the
     // preprocessed second pass (wave 2 consolidation); 4: path callees,
-    // path usages, and qualified bases (`cpp-qualified-calls-and-bases`).
-    version: 4,
+    // path usages, and qualified bases (`cpp-qualified-calls-and-bases`); 5: member
+    // call callees (`callee-name-chains`).
+    version: 5,
     ..crate::rows::CUDA
 };
 

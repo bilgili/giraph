@@ -122,16 +122,63 @@ fn import_texts_drop_the_keywords() {
 
 #[test]
 fn open_scope_and_open_export_flags() {
+    // A guarded `__exported import` parses with an ERROR; the flags stay.
     let open = |src: &str| {
-        let f = facts("a.slang", src);
+        let f = extract("a.slang", src.as_bytes(), &QN).unwrap();
         (f.slang_scope_open, f.slang_exports_open)
     };
     assert_eq!(open("import b;\n"), (false, false));
     assert_eq!(open("#include \"c.slang\"\n"), (true, true));
     assert_eq!(open("import \"c.slang\";\n"), (true, false));
-    assert_eq!(open("#if X\nimport b;\n#endif\n"), (true, false));
+    // A conditional module import is a module import (D4), not an open scope.
+    assert_eq!(open("#if X\nimport b;\n#endif\n"), (false, false));
+    assert_eq!(open("#if X\n__exported import b;\n#endif\n"), (false, true));
+    // Open-scope fallback: the guarded text is not a dotted identifier.
+    assert_eq!(open("#if X\nimport \"c.slang\";\n#endif\n"), (true, false));
     assert_eq!(open("__include c;\n"), (true, true));
     assert_eq!(open("__exported import c;\n"), (false, true));
+}
+
+/// D4: conditional imports in every branch, dotted texts included, are
+/// module imports with the text without the keywords.
+#[test]
+fn conditional_imports_are_module_imports() {
+    let src = "#if defined(X)\nimport integrators.path; // c\n#elif Y\nimport c;\n#else\n__exported import a_b.c;\n#endif\n#ifdef Z\nimport d;\n#endif\nimport e;\n";
+    // The grammar gives an ERROR for a guarded dotted import; the facts stay.
+    let f = extract("a.slang", src.as_bytes(), &QN).unwrap();
+    let modules: Vec<&str> = f
+        .slang_modules
+        .iter()
+        .map(|&i| f.imports[i].module_path.as_str())
+        .collect();
+    assert_eq!(modules, ["integrators.path", "c", "a_b.c", "d", "e"]);
+    assert!(!f.slang_scope_open);
+    assert!(f.slang_exports_open);
+}
+
+/// Scenario "Conditional import": the union of the branches, exactly one.
+#[test]
+fn conditional_import() {
+    let a = "#if defined(X)\nimport b;\n#else\nimport c;\n#endif\nfloat main() { return f(); }\n";
+    for (c, want) in [
+        ("float g() { return 2.0; }\n", Some("b.f")),
+        ("float f() { return 2.0; }\n", None),
+    ] {
+        let mut t = Tree::new(&[
+            ("a.slang", a),
+            ("b.slang", "float f() { return 1.0; }\n"),
+            ("c.slang", c),
+        ]);
+        let (af, res) = t.resolve("a.slang");
+        let modules: Vec<Option<&str>> = af
+            .imports
+            .iter()
+            .zip(&res.imports)
+            .map(|(_, r)| r.as_ref().map(|m| m.key.file.as_str()))
+            .collect();
+        assert_eq!(modules, [Some("b.slang"), Some("c.slang")], "IMPORTS to both Modules");
+        assert_eq!(call(&af, &res, "f"), want, "c.slang: {c}");
+    }
 }
 
 #[test]

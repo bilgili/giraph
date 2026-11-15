@@ -209,11 +209,12 @@ pub struct FileFacts {
     /// ES import and export bindings (TypeScript / TSX).
     pub es_namespace: Vec<EsNsFact>,
     /// Indices into `imports` of the top-level Slang `import a.b;`
-    /// statements, in source order (`slang-first-class` D4, resolver input).
-    /// An `#include` and a string import are not module imports.
+    /// statements, also those in a top-level conditional block, in source
+    /// order (`slang-first-class` D4, resolver input). An `#include` and a
+    /// string import are not module imports.
     pub slang_modules: Vec<usize>,
     /// The Slang file brings in names the resolver does not follow: an
-    /// `#include`, a string import, a conditional import (D4).
+    /// `#include`, an `__include`, a string import, any other import (D4).
     pub slang_scope_open: bool,
     /// The Slang file exports names of other files: an `__exported import`,
     /// an `#include`, an `__include` (D4).

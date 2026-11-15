@@ -26,53 +26,67 @@ static HOOKS: LangHooks = LangHooks {
     ..LangHooks::NONE
 };
 
-/// Slang imports (D4): `#include` through `c_family::c_imports`; each
-/// top-level `import a.b;` and `__exported import a.b;` as the module text
-/// `a.b`, its index recorded in `FileFacts::slang_modules`; a string import
-/// (`import "p.slang";`, an `import_declaration`) keeps the generic import.
-/// Then the open flags (`open_flags`).
-fn slang_imports(ctx: &mut ExtractCtx) {
-    c_family::c_imports(ctx);
-    open_flags(ctx);
-    let root = ctx.root;
-    let mut c = root.walk();
-    let kids: Vec<Node> = root.children(&mut c).collect();
-    for node in kids {
-        match node.kind() {
-            "import_statement" => {
-                let mut c = node.walk();
-                let text = node
-                    .named_children(&mut c)
-                    .filter(|k| k.kind() == "identifier")
-                    .map(|k| node_text(k, ctx.src))
-                    .collect::<Vec<_>>()
-                    .join(".");
-                if !text.is_empty() {
-                    ctx.facts.slang_modules.push(ctx.facts.imports.len());
-                    push_import(ctx, text);
-                }
-            }
-            "import" | "import_declaration" => generic_import(ctx, node),
-            _ => {}
-        }
-    }
+/// Where a node sits: a direct child of the root, inside a top-level
+/// preprocessor conditional block, or deeper.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum At {
+    Top,
+    Cond,
+    Nested,
 }
 
-/// `slang_scope_open` and `slang_exports_open` (D4), over the whole tree.
-/// The grammar has no rule for an `import` in a preprocessor block or for
+/// Slang imports (D4), in source order after `#include`
+/// (`c_family::c_imports`):
+/// - a top-level `import a.b;` / `__exported import a.b;`, also in a
+///   top-level conditional block, is a module import with the text `a.b`;
+///   its index goes to `FileFacts::slang_modules`;
+/// - a top-level string import (`import_declaration`) keeps the generic import;
+/// - `slang_scope_open`: an `#include`, an `__include`, a string import, or
+///   any other import; `slang_exports_open`: an `__exported import`, an
+///   `#include`, an `__include`.
+///
+/// The grammar has no rule for an import in a conditional block or for
 /// `__include`: they parse as a `declaration` or `expression_statement`
-/// whose first token is the keyword, so the walk reads that token.
-fn open_flags(ctx: &mut ExtractCtx) {
+/// whose first token is the keyword, so the walk reads that token and the
+/// node text.
+fn slang_imports(ctx: &mut ExtractCtx) {
+    c_family::c_imports(ctx);
     let (mut scope, mut exports) = (false, false);
-    let mut stack = vec![(ctx.root, 0u32)];
-    while let Some((n, depth)) = stack.pop() {
+    let root = ctx.root;
+    let mut c = root.walk();
+    let mut stack: Vec<(Node, At)> = root.children(&mut c).map(|k| (k, At::Top)).collect();
+    stack.reverse();
+    while let Some((n, at)) = stack.pop() {
+        let mut inner = At::Nested;
         match n.kind() {
+            "preproc_if" | "preproc_ifdef" | "preproc_elif" | "preproc_elifdef" | "preproc_else"
+                if at != At::Nested =>
+            {
+                inner = At::Cond;
+            }
             "preproc_include" => (scope, exports) = (true, true),
-            "import_declaration" => scope = true,
+            "import_declaration" => {
+                scope = true;
+                if at == At::Top {
+                    generic_import(ctx, n);
+                }
+            }
+            "import" if at == At::Top => generic_import(ctx, n),
             "import_statement" => {
-                scope |= depth != 1;
                 let mut c = n.walk();
                 exports |= n.children(&mut c).any(|k| k.kind() == "__exported");
+                if at == At::Nested {
+                    scope = true;
+                } else {
+                    let mut c = n.walk();
+                    let text = n
+                        .named_children(&mut c)
+                        .filter(|k| k.kind() == "identifier")
+                        .map(|k| node_text(k, ctx.src))
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    push_module(ctx, text);
+                }
             }
             "declaration" | "expression_statement" => {
                 let mut leaf = n;
@@ -80,18 +94,53 @@ fn open_flags(ctx: &mut ExtractCtx) {
                     leaf = k;
                 }
                 match &*node_text(leaf, ctx.src) {
-                    "import" => scope = true,
-                    "__exported" | "__include" => (scope, exports) = (true, true),
+                    kw @ ("import" | "__exported") => {
+                        exports |= kw == "__exported";
+                        match module_text(&node_text(n, ctx.src)) {
+                            Some(text) if at == At::Cond => push_module(ctx, text),
+                            _ => scope = true,
+                        }
+                    }
+                    "__include" => (scope, exports) = (true, true),
                     _ => {}
                 }
             }
             _ => {}
         }
         let mut c = n.walk();
-        stack.extend(n.children(&mut c).map(|k| (k, depth + 1)));
+        let from = stack.len();
+        stack.extend(n.children(&mut c).map(|k| (k, inner)));
+        stack[from..].reverse();
     }
     ctx.facts.slang_scope_open = scope;
     ctx.facts.slang_exports_open = exports;
+}
+
+/// A module import with the text `text`.
+fn push_module(ctx: &mut ExtractCtx, text: String) {
+    if !text.is_empty() {
+        ctx.facts.slang_modules.push(ctx.facts.imports.len());
+        push_import(ctx, text);
+    }
+}
+
+/// The module text `a.b` of `[__exported] import a.b;` when the rest is a
+/// dotted identifier.
+fn module_text(text: &str) -> Option<String> {
+    let t = text.trim().strip_suffix(';')?.trim_end();
+    let t = match t.strip_prefix("__exported") {
+        Some(r) if r.starts_with(char::is_whitespace) => r.trim_start(),
+        _ => t,
+    };
+    let t = t
+        .strip_prefix("import")
+        .filter(|r| r.starts_with(char::is_whitespace))?
+        .trim();
+    let ident = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    t.split('.').all(ident).then(|| t.to_owned())
 }
 
 pub static SPEC: LangSpec = LangSpec {

@@ -19,12 +19,21 @@
 //! which would repeat the enclosing-node rule of `build` in a second owner.
 //!
 //! Proof rule (D6): a name gives a target only when its binding chain ends
-//! at exactly one `NodeKey`. Bindings: the lexical function scopes of the
-//! call site (definitions nested in an enclosing Function, Method, or TS
-//! namespace), then the module scope (`Lang::scope`), then one member step
-//! for each further dotted segment (module attribute, or a definition nested
-//! in a class or namespace). No type inference: `self.x` and `obj.m` with an
-//! unbound receiver stay unproven.
+//! at exactly one `NodeKey`. Bindings: the enclosing function scopes of the
+//! call site, innermost first (`Lang::scope_binding`: a nested definition or
+//! an import gives its target; any other binding, or two, stops the walk
+//! with no proof), then the module scope (`Lang::scope`), then one member
+//! step for each further dotted segment (`Lang::member_module` for a module,
+//! or a definition nested in a class or namespace). A callee segment that
+//! no name can hold gives no proof and no probe (`python-proof-coverage` D5).
+//!
+//! Receiver rule (`python-proof-coverage` D2): a call with `self_class_qn`
+//! `C` (`self.m()`, `cls.m()`, `this.m()`) proves the method `m` that the
+//! body of `C` binds exactly once as a definition; with no binding of `m`
+//! in `C`, the rule recurses into the bases of `C`, and proves only when
+//! every base is proven and the bases give one distinct key. No type
+//! inference: `self.x.m()` and `obj.m()` with an unbound receiver stay
+//! unproven.
 
 use std::sync::Arc;
 
@@ -49,13 +58,15 @@ pub struct Resolved {
 
 /// What a resolver proves for one file. Each vector is parallel to its
 /// input: `calls[i]` to `FileFacts::calls[i]`, `imports[i]` to
-/// `FileFacts::imports[i]` (the Module node of the imported file), and
+/// `FileFacts::imports[i]` (the Module node of the imported file),
+/// `scoped_imports[i]` to `FileFacts::scoped_imports[i]`, and
 /// `bases[d][b]` to `FileFacts::defs[d].bases[b]`. A missing entry means
 /// "not proven".
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resolution {
     pub calls: Vec<Option<Resolved>>,
     pub imports: Vec<Option<Resolved>>,
+    pub scoped_imports: Vec<Option<Resolved>>,
     pub bases: Vec<Vec<Option<Resolved>>>,
 }
 
@@ -102,6 +113,30 @@ pub(crate) trait Lang {
     fn attr(&mut self, m: &Mod, name: &str, depth: u32) -> Option<Val>;
     /// File of the module that import fact `i` of `file` names.
     fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String>;
+    /// `name` in the function or class scope `scope` of `file`: `Unbound`
+    /// when the scope does not bind it, else its value (`None` when the
+    /// binding proves nothing). The default reads the definitions only: a
+    /// definition `scope.name` binds it (`lexical` of `add-giraph-v1`).
+    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str) -> Lookup {
+        let qn = format!("{scope}.{name}");
+        match def_val(file, &qn) {
+            Some(v) => Lookup::Bound(Some(v)),
+            None if file
+                .defs
+                .iter()
+                .any(|d| d.qn == qn && kind_for_label(&d.label).is_some_and(|k| k != Kind::Module)) =>
+            {
+                Lookup::Bound(None)
+            }
+            None => Lookup::Unbound,
+        }
+    }
+    /// Attribute `name` of module `m` in a call-site chain. The default is
+    /// `attr`; a language may refuse a step that only `attr` takes for an
+    /// import statement (`python-proof-coverage` D5 rule 3).
+    fn member_module(&mut self, m: &Mod, name: &str, depth: u32) -> Option<Val> {
+        self.attr(m, name, depth)
+    }
 }
 
 /// The definition with `qn` in `facts` when exactly one key has it (D6 "one
@@ -170,9 +205,10 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
     }
 }
 
-/// Definitions nested in each enclosing Function, Method, or namespace of a
-/// site, innermost first. The module scope is `Lang::scope`.
-fn lexical(facts: &FileFacts, encl: &str, head: &str) -> Option<Val> {
+/// `head` in the enclosing function scopes of a site, innermost first
+/// (`python-proof-coverage` D3). A class scope is no scope of the code
+/// nested in it. `Unbound`: the module scope decides.
+fn enclosing<L: Lang>(cx: &mut L, facts: &FileFacts, encl: &str, head: &str) -> Lookup {
     let top = top_scope(facts);
     let mut scope = encl;
     while scope.len() > top.len() && scope.starts_with(top) {
@@ -183,17 +219,20 @@ fn lexical(facts: &FileFacts, encl: &str, head: &str) -> Option<Val> {
                     Some(Kind::Function | Kind::Method | Kind::Module)
                 )
         });
-        if is_scope && let Some(v) = def_val(facts, &format!("{scope}.{head}")) {
-            return Some(v);
+        if is_scope && let Lookup::Bound(v) = cx.scope_binding(facts, scope, head) {
+            return Lookup::Bound(v);
         }
-        scope = scope.rsplit_once('.')?.0;
+        let Some((outer, _)) = scope.rsplit_once('.') else {
+            break;
+        };
+        scope = outer;
     }
-    None
+    Lookup::Unbound
 }
 
 fn member<L: Lang>(cx: &mut L, v: Val, seg: &str) -> Option<Val> {
     match v {
-        Val::Module(m) => cx.attr(&m, seg, 0),
+        Val::Module(m) => cx.member_module(&m, seg, 0),
         Val::Def(d) => {
             let f = cx.view().facts(&d.key.file)?;
             def_val(&f, &format!("{}.{seg}", d.key.qn))
@@ -203,14 +242,19 @@ fn member<L: Lang>(cx: &mut L, v: Val, seg: &str) -> Option<Val> {
 
 /// The definition a dotted name proves at a site enclosed by `encl`.
 fn value<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str) -> Option<Resolved> {
+    // D5 rule 1: call text is no name; no lookup, no probe.
+    if dotted.contains(|c: char| c.is_whitespace() || "()[]{}<>,=\"'`".contains(c)) {
+        return None;
+    }
     let mut segs = dotted.split('.');
     let head = segs.next().filter(|h| !h.is_empty())?;
-    let mut v = match lexical(file, encl, head) {
-        Some(v) => v,
-        None => match cx.scope(&file.path, head, 0) {
-            Lookup::Bound(v) => v?,
-            Lookup::Unbound => return None,
-        },
+    let bound = match enclosing(cx, file, encl, head) {
+        Lookup::Unbound => cx.scope(&file.path, head, 0),
+        b => b,
+    };
+    let mut v = match bound {
+        Lookup::Bound(v) => v?,
+        Lookup::Unbound => return None,
     };
     for s in segs {
         v = member(cx, v, s)?;
@@ -223,6 +267,54 @@ fn value<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str) -> Opt
 
 fn kind_in(r: Option<Resolved>, kinds: &[Kind]) -> Option<Resolved> {
     r.filter(|r| kinds.contains(&r.key.kind))
+}
+
+/// What the receiver rule finds for `m` in a class and its bases.
+enum Found {
+    Key(Resolved),
+    /// Neither the class nor a base binds `m`.
+    Nothing,
+    /// A binding that is no definition, two candidates, an unproven base.
+    Unknown,
+}
+
+/// The receiver rule (`python-proof-coverage` D2) for `m` in the class
+/// `class_qn` of `file`.
+fn receiver<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str, depth: u32) -> Found {
+    if depth > MAX_DEPTH {
+        return Found::Unknown;
+    }
+    match cx.scope_binding(file, class_qn, m) {
+        Lookup::Bound(Some(Val::Def(r))) if matches!(r.key.kind, Kind::Function | Kind::Method) => {
+            return Found::Key(r);
+        }
+        Lookup::Bound(_) => return Found::Unknown,
+        Lookup::Unbound => {}
+    }
+    let mut class = file
+        .defs
+        .iter()
+        .filter(|d| d.qn == class_qn && kind_for_label(&d.label) == Some(Kind::Class));
+    let (Some(d), None) = (class.next(), class.next()) else {
+        return Found::Unknown;
+    };
+    let encl = d.qn.rsplit_once('.').map_or("", |(s, _)| s);
+    let mut found = Found::Nothing;
+    for b in &d.bases {
+        let Some(base) = kind_in(value(cx, file, encl, b), &[Kind::Class]) else {
+            return Found::Unknown;
+        };
+        let Some(f) = cx.view().facts(&base.key.file) else {
+            return Found::Unknown;
+        };
+        match (receiver(cx, &f, &base.key.qn, m, depth + 1), &found) {
+            (Found::Unknown, _) => return Found::Unknown,
+            (Found::Nothing, _) => {}
+            (Found::Key(k), Found::Key(old)) if k.key != old.key => return Found::Unknown,
+            (k, _) => found = k,
+        }
+    }
+    found
 }
 
 /// Shared driver: a call proves a Function, Method, or Class (a constructor
@@ -239,17 +331,22 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
             if c.callee_is_locally_bound || c.receiver_is_expression {
                 return None;
             }
+            if let Some(class) = &c.self_class_qn {
+                let (_, m) = c.callee_name.split_once('.')?;
+                return match receiver(cx, file, class, m, 0) {
+                    Found::Key(r) => Some(r),
+                    _ => None,
+                };
+            }
             kind_in(value(cx, file, &c.enclosing_func_qn, &c.callee_name), &callable)
         })
         .collect();
-    let imports = file
-        .imports
-        .iter()
-        .map(|i| {
-            let f = cx.import_file(file, i)?;
-            cx.view().facts(&f).map(|f| module_of(&f))
-        })
-        .collect();
+    let mut import = |i: &Import| {
+        let f = cx.import_file(file, i)?;
+        cx.view().facts(&f).map(|f| module_of(&f))
+    };
+    let imports = file.imports.iter().map(&mut import).collect();
+    let scoped_imports = file.scoped_imports.iter().map(&mut import).collect();
     let bases = file
         .defs
         .iter()
@@ -261,7 +358,12 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
                 .collect()
         })
         .collect();
-    Resolution { calls, imports, bases }
+    Resolution {
+        calls,
+        imports,
+        scoped_imports,
+        bases,
+    }
 }
 
 #[cfg(test)]

@@ -43,9 +43,10 @@ impl Resolver for TsResolver {
         "typescript"
     }
     // 2: the top-level scope is `def_scope` (def-scope-one-owner D3); 3: no proof for a
-    // dropped receiver (`callee-name-chains` D4).
+    // dropped receiver (`callee-name-chains` D4); 4: receiver rule for `this`, name guard, one
+    // binding per nested scope (`python-proof-coverage`).
     fn version(&self) -> u32 {
-        3
+        4
     }
     fn manifests(&self) -> &'static [&'static str] {
         &["tsconfig.json", "package.json"]

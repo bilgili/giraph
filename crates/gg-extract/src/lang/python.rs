@@ -8,7 +8,10 @@ use tree_sitter::Node;
 use crate::ExtractCtx;
 use crate::calls::ChainSpec;
 use crate::defs::{DefWalk, extract_func_def, find_class_body, func_name_node, push_var_def};
-use crate::facts::{Call, Import, PyNamespace, PyNsDefKind, PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus};
+use crate::facts::{
+    Call, Import, PyBindingKind, PyNamespace, PyNsDefKind, PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus,
+    PyScopeBinding,
+};
 use crate::helpers::{PYTHON_KEYWORDS, PYTHON_RESOLVABLE_BUILTINS, is_exported_python, node_text, path_last};
 use crate::spec::{Flow, LangHooks, LangSpec};
 use crate::type_refs::TypeNames;
@@ -43,7 +46,9 @@ pub static PYTHON: LangSpec = LangSpec {
     embedded: &[],
     hooks: &HOOKS,
     resolver: Some(&crate::py_resolve::PY_RESOLVER),
-    version: 4, // 3: type names of defs (`signature-type-edges`); 4: member call callees and parameter arguments (`callee-name-chains`)
+    // 3: type names of defs (`signature-type-edges`); 4: member call callees and parameter arguments
+    // (`callee-name-chains`); 5: scoped imports, scope bindings, receiver class (`python-proof-coverage`).
+    version: 5,
 };
 
 crate::plugin::register_row!(P_PYTHON, PYTHON);
@@ -59,6 +64,7 @@ static HOOKS: LangHooks = LangHooks {
     call_dispatch: Some(string_dispatch),
     qn_outer: Some(Walk::nearest_func_or_class_qn),
     params: Some(bind_params),
+    boundary: Some(scope_bindings),
     usage_site: Some(usage_site),
     exported: Some(is_exported_python),
     keywords: PYTHON_KEYWORDS,
@@ -359,19 +365,265 @@ fn type_checking_block(ctx: &mut ExtractCtx, if_node: Node) {
     ctx.facts.imports.extend(kept);
 }
 
-/// `parse_python_imports` (extract_imports.c:470): top-level statements only.
+/// `parse_python_imports` (extract_imports.c:470): top-level statements only,
+/// then the imports below the top level into `scoped_imports`.
 fn parse_imports(ctx: &mut ExtractCtx) {
     let root = ctx.root;
     let mut c = root.walk();
     let kids: Vec<Node> = root.children(&mut c).collect();
-    for node in kids {
+    for &node in &kids {
         if node.kind() == "if_statement" {
             type_checking_block(ctx, node);
         } else {
             import_node(ctx, node, false);
         }
     }
+    for node in kids {
+        if is_import_node(node) {
+            continue;
+        }
+        if node.kind() == "if_statement" && is_type_checking(ctx, node.child_by_field_name("condition")) {
+            // `type_checking_block` records the direct imports of the
+            // consequence and every import of the alternatives.
+            if let Some(body) = node.child_by_field_name("consequence") {
+                let mut c = body.walk();
+                let stmts: Vec<Node> = body.children(&mut c).filter(|s| !is_import_node(*s)).collect();
+                for s in stmts {
+                    scoped_imports(ctx, s);
+                }
+            }
+            continue;
+        }
+        scoped_imports(ctx, node);
+    }
     namespace_facts(ctx);
+}
+
+/// Every import statement in the subtree of `root`, into `scoped_imports`
+/// (`python-proof-coverage` D4); `imports` keeps the top-level set.
+fn scoped_imports(ctx: &mut ExtractCtx, root: Node) {
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        let is_import = is_import_node(node);
+        if is_import {
+            let before = ctx.facts.imports.len();
+            import_node(ctx, node, false);
+            let moved: Vec<Import> = ctx.facts.imports.drain(before..).collect();
+            ctx.facts.scoped_imports.extend(moved);
+        }
+        if !is_import && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
+// ---- scope bindings (`python-proof-coverage` D3) ----
+
+/// The `boundary` hook: after the walk opened the scope of a `def` or
+/// `class`, record the names that scope binds. A nested def, a lambda, and
+/// a comprehension are scopes of their own; only a walrus in a comprehension
+/// binds in the enclosing scope.
+fn scope_bindings(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
+    use crate::unified::ScopeKind;
+    let kind = match node.kind() {
+        "function_definition" => ScopeKind::Func,
+        "class_definition" => ScopeKind::Class,
+        _ => return,
+    };
+    let Some(qn) = walk.frame_qn(kind, depth).map(str::to_owned) else {
+        return;
+    };
+    let mut b = Bindings::default();
+    if let Some(params) = node.child_by_field_name("parameters") {
+        let mut c = params.walk();
+        for p in params.named_children(&mut c) {
+            let target = match p.kind() {
+                "default_parameter" | "typed_default_parameter" => p.child_by_field_name("name"),
+                "typed_parameter" => p.named_child(0),
+                _ => Some(p),
+            };
+            b.targets(ctx, target);
+        }
+    }
+    if let Some(tp) = node.child_by_field_name("type_parameters") {
+        b.type_params(ctx, tp);
+    }
+    if let Some(body) = node.child_by_field_name("body") {
+        b.scan(ctx, body);
+    }
+    let Bindings { names, globals } = b;
+    walk.py_scope_bindings.extend(
+        names
+            .into_iter()
+            .filter(|(n, _)| !globals.contains(n))
+            .map(|(name, kind)| PyScopeBinding {
+                scope_qn: qn.clone(),
+                name,
+                kind,
+            }),
+    );
+}
+
+#[derive(Default)]
+struct Bindings {
+    names: Vec<(String, PyBindingKind)>,
+    /// Names of `global` and `nonlocal` statements: no binding of the scope.
+    globals: Vec<String>,
+}
+
+impl Bindings {
+    fn other(&mut self, ctx: &ExtractCtx, n: Node) {
+        self.names.push((node_text(n, ctx.src), PyBindingKind::Other));
+    }
+
+    /// The names an assignment-like target binds; an attribute or a
+    /// subscript binds none. A loop, not recursion: nesting has no bound.
+    fn targets(&mut self, ctx: &ExtractCtx, n: Option<Node>) {
+        let mut stack: Vec<Node> = n.into_iter().collect();
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "identifier" => self.other(ctx, n),
+                "pattern_list"
+                | "tuple_pattern"
+                | "list_pattern"
+                | "tuple"
+                | "list"
+                | "parenthesized_expression"
+                | "expression_list"
+                | "list_splat_pattern"
+                | "dictionary_splat_pattern"
+                | "as_pattern_target"
+                | "type" => {
+                    let mut c = n.walk();
+                    let kids: Vec<Node> = n.named_children(&mut c).collect();
+                    stack.extend(kids.into_iter().rev());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn type_params(&mut self, ctx: &ExtractCtx, tp: Node) {
+        let mut c = tp.walk();
+        let kids: Vec<Node> = tp.named_children(&mut c).collect();
+        for t in kids {
+            self.targets(ctx, Some(t));
+        }
+    }
+
+    /// The captures of a `match` pattern: a one-name `dotted_name` (not the
+    /// class of a class pattern, not a value pattern `a.b`), a splat name,
+    /// and an `as` name.
+    fn captures(&mut self, ctx: &ExtractCtx, n: Node) {
+        match n.kind() {
+            "dotted_name" if n.named_child_count() == 1 => {
+                if let Some(id) = n.named_child(0) {
+                    self.other(ctx, id);
+                }
+                return;
+            }
+            "splat_pattern" => return self.targets(ctx, n.named_child(0)),
+            "as_pattern" => self.targets(ctx, n.child_by_field_name("alias")),
+            _ => {}
+        }
+        let class_name = (n.kind() == "class_pattern").then(|| n.named_child(0)).flatten();
+        let mut c = n.walk();
+        let kids: Vec<Node> = n.named_children(&mut c).collect();
+        for k in kids.into_iter().filter(|k| Some(*k) != class_name) {
+            self.captures(ctx, k);
+        }
+    }
+
+    /// The names of an import statement: its namespace facts, else (a name
+    /// the facts cannot read) each local name as `Other`.
+    fn import(&mut self, ctx: &ExtractCtx, node: Node) {
+        let mut ns = Vec::new();
+        if ns_import(ctx, &mut ns, node, node.kind() == "import_from_statement") {
+            for f in ns {
+                if let Some(n) = f.local_name.clone() {
+                    self.names.push((n, PyBindingKind::Import(f)));
+                }
+            }
+            return;
+        }
+        let module = node.child_by_field_name("module_name");
+        let mut c = node.walk();
+        let kids: Vec<Node> = node.named_children(&mut c).collect();
+        for k in kids.into_iter().filter(|k| Some(*k) != module) {
+            let local = match k.kind() {
+                "aliased_import" => k.child_by_field_name("alias").map(|a| node_text(a, ctx.src)),
+                "dotted_name" | "identifier" => Some(import_root(&node_text(k, ctx.src))),
+                _ => None,
+            };
+            if let Some(l) = local.filter(|l| !l.is_empty()) {
+                self.names.push((l, PyBindingKind::Other));
+            }
+        }
+    }
+
+    /// The bindings below `body`. A loop over a stack, not recursion: an
+    /// attribute chain has no depth bound. `true` marks a comprehension.
+    fn scan(&mut self, ctx: &ExtractCtx, body: Node) {
+        let mut stack = vec![(body, false)];
+        while let Some((n, in_comprehension)) = stack.pop() {
+            let mut c = n.walk();
+            let kids: Vec<Node> = n.named_children(&mut c).collect();
+            for k in kids.into_iter().rev() {
+                match k.kind() {
+                    "lambda" => {}
+                    "named_expression" => {
+                        self.targets(ctx, k.child_by_field_name("name"));
+                        stack.push((k, in_comprehension));
+                    }
+                    "list_comprehension"
+                    | "set_comprehension"
+                    | "dictionary_comprehension"
+                    | "generator_expression" => stack.push((k, true)),
+                    _ if in_comprehension => stack.push((k, true)),
+                    "function_definition" | "class_definition" => {
+                        if let Some(name) = k.child_by_field_name("name") {
+                            self.names.push((node_text(name, ctx.src), PyBindingKind::Def));
+                        }
+                    }
+                    "decorated_definition" => {
+                        if let Some(name) = k
+                            .child_by_field_name("definition")
+                            .and_then(|d| d.child_by_field_name("name"))
+                        {
+                            self.names.push((node_text(name, ctx.src), PyBindingKind::Def));
+                        }
+                    }
+                    "import_statement" | "import_from_statement" => self.import(ctx, k),
+                    "future_import_statement" => {}
+                    "global_statement" | "nonlocal_statement" => {
+                        let mut c = k.walk();
+                        self.globals.extend(
+                            k.named_children(&mut c)
+                                .filter(|i| i.kind() == "identifier")
+                                .map(|i| node_text(i, ctx.src)),
+                        );
+                    }
+                    "assignment" | "augmented_assignment" | "for_statement" | "type_alias_statement" => {
+                        self.targets(ctx, k.child_by_field_name("left"));
+                        stack.push((k, false));
+                    }
+                    "as_pattern" => {
+                        self.targets(ctx, k.child_by_field_name("alias"));
+                        stack.push((k, false));
+                    }
+                    "delete_statement" => self.targets(ctx, k.named_child(0)),
+                    "case_pattern" => self.captures(ctx, k),
+                    _ => stack.push((k, false)),
+                }
+            }
+        }
+    }
 }
 
 // ---- namespace facts (extract_imports.c:484-1063) ----
@@ -928,6 +1180,33 @@ fn receiver_is_exempt(ctx: &ExtractCtx, receiver: Option<Node>) -> bool {
     ctx.facts.imports.iter().any(|i| i.local_name == name)
 }
 
+/// `python-proof-coverage` D2: for a direct `self` or `cls` receiver, the QN
+/// of the nearest enclosing class when a `def` lies between it and the call
+/// (a method, or a function nested in one). A call in the class body itself
+/// has no instance.
+fn self_class(ctx: &ExtractCtx, walk: &Walk, call: Node, receiver: Option<Node>) -> Option<String> {
+    let r = receiver.filter(|r| r.kind() == "identifier")?;
+    if !matches!(node_text(r, ctx.src).as_str(), "self" | "cls") {
+        return None;
+    }
+    let mut in_def = false;
+    let mut n = call;
+    while let Some(p) = n.parent() {
+        match p.kind() {
+            "function_definition" => in_def = true,
+            "class_definition" if in_def => {
+                return walk
+                    .frame_qn(crate::unified::ScopeKind::Class, crate::helpers::node_depth(p))
+                    .map(str::to_owned);
+            }
+            "class_definition" => return None,
+            _ => {}
+        }
+        n = p;
+    }
+    None
+}
+
 /// `CBM_QUOTE_PAIR`, `MAX_STRING_ARG_LEN`, `MIN_PRINTABLE` (extract_calls.c:24-28)
 /// in `strip_and_validate_string_arg` (extract_calls.c:2316).
 fn strip_and_validate(text: String) -> Option<String> {
@@ -988,6 +1267,7 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
             let obj = f.child_by_field_name("object");
             call.is_method = !receiver_is_exempt(ctx, obj);
             call.receiver_is_self_attribute = receiver_rooted_at_self(ctx, obj);
+            call.self_class_qn = self_class(ctx, walk, node, obj);
         } else if f.kind() == "identifier" {
             call.callee_is_locally_bound = walk.param_is_bound(&node_text(f, ctx.src));
         }
@@ -1034,6 +1314,7 @@ fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
         callee_is_locally_bound: false,
         receiver_is_self_attribute: false,
         receiver_is_expression: false,
+        self_class_qn: None,
     })
 }
 

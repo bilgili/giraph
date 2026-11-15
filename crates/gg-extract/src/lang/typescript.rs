@@ -77,8 +77,8 @@ pub static TYPESCRIPT: LangSpec = LangSpec {
     hooks: &TS_HOOKS,
     resolver: Some(&crate::ts_resolve::TS_RESOLVER),
     // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`);
-    // 5: member call callees (`callee-name-chains`).
-    version: 5,
+    // 5: member call callees (`callee-name-chains`); 6: the class of `this` (`python-proof-coverage`).
+    version: 6,
 };
 
 #[cfg(feature = "lang-typescript")]
@@ -601,8 +601,9 @@ static JS_CHAIN: ChainSpec = ChainSpec {
 };
 
 /// `handle_calls` TS/JS receiver guard (extract_calls.c:4482): a member call
-/// whose receiver is not `this` or `super`.
-fn call_flags(_ctx: &ExtractCtx, _walk: &Walk, node: Node, call: &mut Call) {
+/// whose receiver is not `this` or `super`. A direct `this` receiver records
+/// the class of `this` (`python-proof-coverage` D2).
+fn call_flags(_ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
     if node.kind() != "call_expression" {
         return;
     }
@@ -612,11 +613,41 @@ fn call_flags(_ctx: &ExtractCtx, _walk: &Walk, node: Node, call: &mut Call) {
     else {
         return;
     };
-    if let Some(obj) = f.child_by_field_name("object")
-        && !matches!(obj.kind(), "this" | "super")
-    {
-        call.is_method = true;
+    match f.child_by_field_name("object") {
+        Some(obj) if obj.kind() == "this" => call.self_class_qn = this_class(walk, node),
+        Some(obj) if obj.kind() != "super" => call.is_method = true,
+        _ => {}
     }
+}
+
+/// The QN of the class that `this` names at `call`: the nearest function
+/// that is not an arrow function is a method of a class body, or the call
+/// is in a field initializer. A `function` and an object-literal method
+/// rebind `this`, so they give `None`.
+fn this_class(walk: &Walk, call: Node) -> Option<String> {
+    let mut n = call;
+    while let Some(p) = n.parent() {
+        match p.kind() {
+            "arrow_function" => {}
+            "method_definition" | "public_field_definition" | "field_definition" => {
+                let class = p.parent().filter(|b| b.kind() == "class_body")?.parent()?;
+                return walk
+                    .frame_qn(crate::unified::ScopeKind::Class, crate::helpers::node_depth(class))
+                    .map(str::to_owned);
+            }
+            k if TS_FUNC.contains(&k)
+                || matches!(
+                    k,
+                    "generator_function" | "generator_function_declaration" | "class_body"
+                ) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        n = p;
+    }
+    None
 }
 
 /// `extract_jsx_component_ref` (extract_calls.c:3169): an uppercase JSX tag is
@@ -638,6 +669,7 @@ fn jsx_component_ref(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
             callee_is_locally_bound: false,
             receiver_is_self_attribute: false,
             receiver_is_expression: false,
+            self_class_qn: None,
         });
     }
 }

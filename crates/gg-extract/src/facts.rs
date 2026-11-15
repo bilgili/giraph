@@ -38,6 +38,11 @@ pub struct Call {
     /// name chain (`f().g()` is `g`): no resolver proves a target for it
     /// (`callee-name-chains` D4). Not an upstream field.
     pub receiver_is_expression: bool,
+    /// QN of the class whose instance or class object the direct receiver
+    /// names: `self.m()` / `cls.m()` in a Python method, `this.m()` in a
+    /// JS-family class method or field initializer (`python-proof-coverage`
+    /// D2). Not an upstream field.
+    pub self_class_qn: Option<String>,
 }
 
 /// `CBMImport` subset.
@@ -170,6 +175,30 @@ pub struct PyNamespace {
     pub facts: Vec<PyNsFact>,
 }
 
+/// The kind of a Python scope binding (`python-proof-coverage` D3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PyBindingKind {
+    /// A nested `def` or `class`.
+    Def,
+    /// A name of an import statement of the scope (the namespace fact that
+    /// `py_ns_import` gives for it).
+    Import(PyNsFact),
+    /// A parameter, an assignment, loop, `with`, `except`, walrus, `match`,
+    /// or `del` target, a type parameter, or an import the facts cannot read.
+    Other,
+}
+
+/// A name that a Python function or class scope binds (`python-proof-coverage`
+/// D3). `scope_qn` is the QN the unified walk gives the scope. A name of a
+/// `global` or `nonlocal` statement of the scope is no binding of it. Not an
+/// upstream record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PyScopeBinding {
+    pub scope_qn: String,
+    pub name: String,
+    pub kind: PyBindingKind,
+}
+
 /// Module-scope ES namespace fact of a TypeScript / TSX file (resolver
 /// input, design D5), in source order. Not an upstream record: upstream
 /// binds ES imports in its LSP pass, which v1 does not port.
@@ -204,12 +233,18 @@ pub struct FileFacts {
     pub defs: Vec<Def>,
     pub calls: Vec<Call>,
     pub imports: Vec<Import>,
+    /// Python import statements below the top level (in a function, a class,
+    /// or a compound statement), in source order (`python-proof-coverage`
+    /// D4). `imports` keeps the upstream top-level set. Not an upstream field.
+    pub scoped_imports: Vec<Import>,
     pub usages: Vec<Usage>,
     /// Declared implementations (`rust-qualified-calls-and-impls`,
     /// `declared-implements-edges`).
     pub impls: Vec<Impl>,
     /// Python namespace facts (`CBMFileResult.py_namespace`).
     pub py_namespace: PyNamespace,
+    /// Bindings of the Python function and class scopes (`python-proof-coverage` D3).
+    pub py_scope_bindings: Vec<PyScopeBinding>,
     /// ES import and export bindings (TypeScript / TSX).
     pub es_namespace: Vec<EsNsFact>,
     /// `root.has_error()`; upstream `error_ranges` is dropped.

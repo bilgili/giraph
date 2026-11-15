@@ -449,26 +449,29 @@ mod tests {
         // Slice 5: the resolvers enter the engine fingerprint (D3).
         let inputs = fingerprint_inputs();
         assert!(
-            inputs.iter().any(|l| l == "plugin python [py] v4 resolver python v3"),
+            inputs.iter().any(|l| l == "plugin python [py] v5 resolver python v4"),
             "{inputs:?}"
         );
         assert!(
             inputs
                 .iter()
-                .any(|l| l.starts_with("plugin tsx ") && l.ends_with("v5 resolver typescript v3"))
+                .any(|l| l.starts_with("plugin tsx ") && l.ends_with("v6 resolver typescript v4"))
         );
         assert!(
             inputs
                 .iter()
-                .any(|l| l.starts_with("plugin typescript ") && l.ends_with("v5 resolver typescript v3"))
+                .any(|l| l.starts_with("plugin typescript ") && l.ends_with("v6 resolver typescript v4"))
         );
         // `signature-type-edges` D8: the bumps are load-bearing (a row whose
         // output changes without one folds TYPE_REF for changed files only),
         // and ArkTS, which clears the copied hook, keeps its version (4 is
-        // `callee-name-chains`).
+        // `callee-name-chains`). `python-proof-coverage` D6: the JS call hook
+        // records `self_class_qn`, which only a resolver reads; the host rows
+        // and ArkTS have none, so their graph output and version stay.
         for (row, v) in [
             ("rust", 4),
             ("rustai", 3),
+            ("javascript", 5),
             ("html", 4),
             ("vue", 4),
             ("svelte", 4),

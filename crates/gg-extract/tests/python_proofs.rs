@@ -1,0 +1,463 @@
+//! `python-proof-coverage`: class and decorated bindings (design D1), the
+//! receiver rule for `self` and `cls` (D2), the function-scope bindings
+//! (D3), the scoped imports (D4), and the probes of a call site (D5).
+#![cfg(feature = "lang-python")]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use gg_extract::{Call, FileFacts, ModuleView, QnCtx, Resolver, extract, linked_rows};
+
+const QN: QnCtx = QnCtx { project: "" };
+
+fn facts(path: &str, src: &str) -> FileFacts {
+    let f = extract(path, src.as_bytes(), &QN).unwrap();
+    assert!(!f.parse_incomplete, "{path} parses");
+    f
+}
+
+/// A view over in-memory files that records every probe.
+struct View {
+    files: BTreeMap<String, Arc<FileFacts>>,
+    probes: BTreeSet<String>,
+}
+
+impl ModuleView for View {
+    fn facts(&mut self, path: &str) -> Option<Arc<FileFacts>> {
+        self.probes.insert(path.to_owned());
+        self.files.get(path).cloned()
+    }
+    fn manifest(&mut self, path: &str) -> Option<Arc<[u8]>> {
+        self.probes.insert(path.to_owned());
+        None
+    }
+}
+
+fn resolver() -> &'static dyn Resolver {
+    linked_rows()
+        .into_iter()
+        .find(|s| s.name == "python")
+        .and_then(|s| s.resolver)
+        .unwrap()
+}
+
+/// A call as `(callee, enclosing QN, target QN)`.
+type Proof = (String, String, Option<String>);
+
+/// Resolves `files[0]` over the tree `files`: each call, and the probes
+/// other than the file itself.
+fn resolve(files: &[(&str, &str)]) -> (Vec<Proof>, BTreeSet<String>) {
+    let tree: BTreeMap<String, Arc<FileFacts>> = files
+        .iter()
+        .map(|(p, s)| (p.to_string(), Arc::new(facts(p, s))))
+        .collect();
+    let f = tree[files[0].0].clone();
+    let mut view = View {
+        files: tree,
+        probes: BTreeSet::new(),
+    };
+    let res = resolver().resolve(&f, &mut view);
+    let calls = f
+        .calls
+        .iter()
+        .zip(res.calls)
+        .map(|(c, r)| (c.callee_name.clone(), c.enclosing_func_qn.clone(), r.map(|r| r.key.qn)))
+        .collect();
+    view.probes.remove(files[0].0);
+    (calls, view.probes)
+}
+
+/// The target of the first call `callee` from `encl` in `files[0]`.
+fn target(files: &[(&str, &str)], encl: &str, callee: &str) -> Option<String> {
+    let (calls, _) = resolve(files);
+    calls
+        .iter()
+        .find(|(c, e, _)| c == callee && e == encl)
+        .unwrap_or_else(|| panic!("no call {callee} in {encl}: {calls:?}"))
+        .2
+        .clone()
+}
+
+fn some(qn: &str) -> Option<String> {
+    Some(qn.to_owned())
+}
+
+// ---- D1: class and decorated bindings ----
+
+#[test]
+fn class_with_a_base_and_an_attribute() {
+    let files = [
+        ("a.py", "from b import W\ndef run():\n    W()\n"),
+        ("b.py", "class Base:\n    pass\nclass W(Base):\n    n = 1\n"),
+    ];
+    assert_eq!(target(&files, "a.run", "W"), some("b.W"));
+}
+
+#[test]
+fn decorated_class() {
+    let files = [(
+        "b.py",
+        "from dataclasses import dataclass\n@dataclass\nclass Plan:\n    n: int = 0\ndef make():\n    return Plan(n=1)\n",
+    )];
+    assert_eq!(target(&files, "b.make", "Plan"), some("b.Plan"));
+}
+
+#[test]
+fn decorated_function() {
+    let files = [(
+        "b.py",
+        "import functools\n@functools.lru_cache\ndef f():\n    pass\ndef g():\n    f()\n",
+    )];
+    assert_eq!(target(&files, "b.g", "f"), some("b.f"));
+}
+
+#[test]
+fn call_through_the_class_name() {
+    let files = [
+        ("a.py", "from b import W\ndef run():\n    W.make()\n"),
+        (
+            "b.py",
+            "class W:\n    @classmethod\n    def make(cls):\n        return cls()\n",
+        ),
+    ];
+    assert_eq!(target(&files, "a.run", "W.make"), some("b.W.make"));
+}
+
+// ---- D2: receiver calls inside a class ----
+
+#[test]
+fn self_and_cls_in_the_same_class() {
+    let files = [(
+        "m.py",
+        "class W:\n    def grow(self):\n        self.bump()\n    def bump(self):\n        pass\n    @classmethod\n    def make(cls):\n        cls.bump()\n",
+    )];
+    assert_eq!(target(&files, "m.W.grow", "self.bump"), some("m.W.bump"));
+    assert_eq!(target(&files, "m.W.make", "cls.bump"), some("m.W.bump"));
+    let f = facts(files[0].0, files[0].1);
+    assert!(
+        f.calls.iter().all(|c| c.self_class_qn.as_deref() == Some("m.W")),
+        "{:?}",
+        f.calls
+    );
+}
+
+#[test]
+fn self_in_a_proven_base() {
+    let files = [
+        (
+            "a.py",
+            "from b import B\nclass D(B):\n    def run(self):\n        self.m()\n",
+        ),
+        ("b.py", "class B:\n    def m(self):\n        pass\n"),
+    ];
+    assert_eq!(target(&files, "a.D.run", "self.m"), some("b.B.m"));
+}
+
+#[test]
+fn self_with_an_unproven_base() {
+    let files = [(
+        "a.py",
+        "import lib\nclass D(lib.Base):\n    def run(self):\n        self.m()\n",
+    )];
+    assert_eq!(target(&files, "a.D.run", "self.m"), None);
+}
+
+#[test]
+fn self_with_two_candidate_bases() {
+    let two = [(
+        "a.py",
+        "class A:\n    def m(self):\n        pass\nclass B:\n    def m(self):\n        pass\nclass D(A, B):\n    def run(self):\n        self.m()\n",
+    )];
+    assert_eq!(target(&two, "a.D.run", "self.m"), None);
+    // A diamond gives one distinct key.
+    let diamond = [(
+        "a.py",
+        "class A:\n    def m(self):\n        pass\nclass B(A):\n    pass\nclass C(A):\n    pass\nclass D(B, C):\n    def run(self):\n        self.m()\n",
+    )];
+    assert_eq!(target(&diamond, "a.D.run", "self.m"), some("a.A.m"));
+}
+
+#[test]
+fn assignment_in_a_class_between() {
+    let files = [(
+        "a.py",
+        "def helper():\n    pass\nclass A:\n    def m(self):\n        pass\nclass B(A):\n    m = staticmethod(helper)\nclass C(B):\n    def run(self):\n        self.m()\n",
+    )];
+    assert_eq!(target(&files, "a.C.run", "self.m"), None);
+}
+
+#[test]
+fn self_in_a_function_nested_in_a_method() {
+    let files = [(
+        "m.py",
+        "class W:\n    def grow(self):\n        def inner():\n            self.bump()\n        inner()\n    def bump(self):\n        pass\n",
+    )];
+    assert_eq!(target(&files, "m.W.grow.inner", "self.bump"), some("m.W.bump"));
+    assert_eq!(target(&files, "m.W.grow", "inner"), some("m.W.grow.inner"));
+}
+
+#[test]
+fn self_outside_a_method_has_no_class() {
+    let f = facts(
+        "m.py",
+        "class W:\n    x = self.m()\n    f = lambda self: self.m()\ndef g(self):\n    self.m()\n    self.a.m()\n",
+    );
+    assert!(f.calls.iter().all(|c| c.self_class_qn.is_none()), "{:?}", f.calls);
+}
+
+// ---- D3: function-scope bindings ----
+
+#[test]
+fn import_inside_a_function() {
+    let files = [
+        ("a.py", "def run():\n    from b import f\n    f()\n"),
+        ("b.py", "def f():\n    pass\n"),
+    ];
+    assert_eq!(target(&files, "a.run", "f"), some("b.f"));
+    let f = facts(files[0].0, files[0].1);
+    assert!(f.imports.is_empty());
+    let scoped: Vec<(&str, &str)> = f
+        .scoped_imports
+        .iter()
+        .map(|i| (i.local_name.as_str(), i.module_path.as_str()))
+        .collect();
+    assert_eq!(scoped, [("f", "b.f")]);
+}
+
+#[test]
+fn alias_inside_a_function() {
+    let files = [
+        (
+            "a.py",
+            "def run():\n    from b import f as g\n    g()\ndef run2():\n    import b as bb\n    bb.f()\n",
+        ),
+        ("b.py", "def f():\n    pass\n"),
+    ];
+    assert_eq!(target(&files, "a.run", "g"), some("b.f"));
+    assert_eq!(target(&files, "a.run2", "bb.f"), some("b.f"));
+}
+
+#[test]
+fn two_imports_of_one_name() {
+    let files = [
+        (
+            "a.py",
+            "def run(c):\n    if c:\n        from b import f\n    else:\n        from c import f\n    f()\n",
+        ),
+        ("b.py", "def f():\n    pass\n"),
+        ("c.py", "def f():\n    pass\n"),
+    ];
+    assert_eq!(target(&files, "a.run", "f"), None);
+}
+
+#[test]
+fn assignment_in_the_function() {
+    let files = [
+        (
+            "a.py",
+            "from b import f\ndef shadow(flag):\n    f = None\n    return f()\n",
+        ),
+        ("b.py", "def f():\n    pass\n"),
+    ];
+    assert_eq!(target(&files, "a.shadow", "f"), None);
+}
+
+/// Every binding form of D3 hides the module binding of `f`.
+#[test]
+fn each_binding_form_hides_the_module_name() {
+    let forms = [
+        "def run(f):\n    g(f())\n",
+        "def run(*f):\n    f()\n",
+        "def run(**f):\n    f()\n",
+        "def run(x: int, f: int = 1):\n    f()\n",
+        "def run():\n    f += 1\n    f()\n",
+        "def run():\n    a, *f = x\n    f()\n",
+        "def run():\n    f: int\n    f()\n",
+        "def run():\n    for f in xs:\n        f()\n",
+        "def run():\n    with o as f:\n        f()\n",
+        "def run():\n    try:\n        pass\n    except E as f:\n        f()\n",
+        "def run():\n    if (f := g()):\n        f()\n",
+        "def run():\n    [f := 1 for x in xs]\n    f()\n",
+        "def run(v):\n    match v:\n        case [f]:\n            f()\n",
+        "def run(v):\n    match v:\n        case P(x=f):\n            f()\n",
+        "def run():\n    del f\n    f()\n",
+        "def run[f]():\n    f()\n",
+        "def run():\n    import f\n    f()\n",
+    ];
+    for src in forms {
+        let a = format!("from b import f\n{src}");
+        let files = [("a.py", a.as_str()), ("b.py", "def f():\n    pass\n")];
+        assert_eq!(target(&files, "a.run", "f"), None, "{src}");
+    }
+    // A comprehension variable, a lambda parameter, and a `global` name are
+    // no bindings of the function.
+    let free = [
+        "def run():\n    [f for f in xs]\n    f()\n",
+        "def run():\n    g = lambda f: f\n    f()\n",
+        "def run():\n    global f\n    f = g\n    f()\n",
+    ];
+    for src in free {
+        let a = format!("from b import f\n{src}");
+        let files = [("a.py", a.as_str()), ("b.py", "def f():\n    pass\n")];
+        assert_eq!(target(&files, "a.run", "f"), some("b.f"), "{src}");
+    }
+}
+
+#[test]
+fn import_in_an_inner_function() {
+    let files = [
+        (
+            "a.py",
+            "def outer():\n    def f():\n        pass\n    def g():\n        from b import f\n        f()\n    f()\n",
+        ),
+        ("b.py", "def f():\n    pass\n"),
+    ];
+    assert_eq!(target(&files, "a.outer.g", "f"), some("b.f"));
+    assert_eq!(target(&files, "a.outer", "f"), some("a.outer.f"));
+}
+
+#[test]
+fn nonlocal_name_is_the_outer_binding() {
+    let files = [
+        (
+            "a.py",
+            "def outer():\n    from b import f\n    def inner():\n        nonlocal f\n        f()\n",
+        ),
+        ("b.py", "def f():\n    pass\n"),
+    ];
+    assert_eq!(target(&files, "a.outer.inner", "f"), some("b.f"));
+}
+
+#[test]
+fn function_import_differs_from_the_module_import() {
+    let files = [
+        (
+            "a.py",
+            "from impl import f\ndef run():\n    from b import f\n    f()\ndef other():\n    f()\n",
+        ),
+        ("b.py", "def f():\n    pass\n"),
+        ("impl.py", "def f():\n    pass\n"),
+    ];
+    assert_eq!(target(&files, "a.run", "f"), some("b.f"));
+    assert_eq!(target(&files, "a.other", "f"), some("impl.f"));
+}
+
+#[test]
+fn import_in_a_class_body_inside_a_function() {
+    let files = [
+        (
+            "a.py",
+            "def outer():\n    class C:\n        from b import f\n        def m(self):\n            f()\n",
+        ),
+        ("b.py", "def f():\n    pass\n"),
+    ];
+    // A method does not see the class scope.
+    assert_eq!(target(&files, "a.outer.C.m", "f"), None);
+    let f = facts(files[0].0, files[0].1);
+    assert_eq!(f.scoped_imports.len(), 1);
+}
+
+#[test]
+fn imports_of_compound_statements_are_scoped() {
+    let f = facts(
+        "a.py",
+        "import os\ntry:\n    import ujson as json\nexcept ImportError:\n    import json\nif TYPE_CHECKING:\n    from t import T\n    if x:\n        from u import U\n",
+    );
+    let top: Vec<&str> = f.imports.iter().map(|i| i.module_path.as_str()).collect();
+    assert_eq!(top, ["os", "t.T"]);
+    let scoped: Vec<&str> = f.scoped_imports.iter().map(|i| i.module_path.as_str()).collect();
+    assert_eq!(scoped, ["ujson", "json", "u.U"]);
+}
+
+// ---- D5: the probes of a call site ----
+
+const PKG_SUB: (&str, &str) = ("pkg/sub.py", "def g():\n    pass\ndef h():\n    pass\n");
+
+#[test]
+fn submodule_that_an_import_of_the_file_names() {
+    let files = [
+        ("a.py", "import pkg.sub\ndef run():\n    pkg.sub.g()\n"),
+        ("pkg/__init__.py", ""),
+        PKG_SUB,
+    ];
+    assert_eq!(target(&files, "a.run", "pkg.sub.g"), some("pkg.sub.g"));
+}
+
+#[test]
+fn submodule_that_the_package_imports() {
+    let files = [
+        ("a.py", "import pkg\ndef run():\n    pkg.sub.h()\n"),
+        ("pkg/__init__.py", "from .sub import h\n"),
+        PKG_SUB,
+    ];
+    assert_eq!(target(&files, "a.run", "pkg.sub.h"), some("pkg.sub.h"));
+}
+
+#[test]
+fn submodule_that_no_import_names() {
+    let files = [
+        ("a.py", "import pkg\ndef run():\n    pkg.sub.g()\n"),
+        ("pkg/__init__.py", ""),
+        PKG_SUB,
+    ];
+    let (calls, probes) = resolve(&files);
+    assert_eq!(calls, [("pkg.sub.g".into(), "a.run".into(), None)]);
+    assert!(!probes.iter().any(|p| p.starts_with("pkg/sub")), "{probes:?}");
+}
+
+#[test]
+fn package_that_imports_its_own_submodule() {
+    let files = [
+        ("a.py", "from pkg import sub\ndef run():\n    sub.g()\n"),
+        ("pkg/__init__.py", "from . import sub\n"),
+        PKG_SUB,
+    ];
+    assert_eq!(target(&files, "a.run", "sub.g"), some("pkg.sub.g"));
+}
+
+#[test]
+fn method_call_on_a_call_result() {
+    let files = [
+        ("a.py", "from util import update\ndef run(d):\n    d.items().update()\n"),
+        ("util.py", "def update():\n    pass\n"),
+    ];
+    assert_eq!(target(&files, "a.run", "update"), None);
+}
+
+#[test]
+fn call_chain_on_an_external_module() {
+    let files = [(
+        "a.py",
+        "import numpy as np\ndef run(n):\n    return np.array(n, dtype=np.float32).copy()\n",
+    )];
+    let (calls, probes) = resolve(&files);
+    assert!(calls.iter().all(|c| c.2.is_none()), "{calls:?}");
+    let want: BTreeSet<String> = ["numpy/__init__.py", "numpy.py", "pyproject.toml"]
+        .map(String::from)
+        .into();
+    assert_eq!(probes, want);
+}
+
+/// D5 rule 1: a callee that holds call text gives no proof and no probe.
+#[test]
+fn callee_with_call_text_gives_no_probe() {
+    let mut f = facts("a.py", "import numpy as np\n");
+    f.calls.push(Call {
+        callee_name: "np.array(n, dtype=np.float32).copy".into(),
+        enclosing_func_qn: "a".into(),
+        is_method: true,
+        callee_is_locally_bound: false,
+        receiver_is_self_attribute: false,
+        receiver_is_expression: false,
+        self_class_qn: None,
+    });
+    let mut view = View {
+        files: BTreeMap::new(),
+        probes: BTreeSet::new(),
+    };
+    let res = resolver().resolve(&f, &mut view);
+    assert_eq!(res.calls, [None]);
+    assert!(view.probes.iter().all(|p| !p.contains(['(', ' '])), "{:?}", view.probes);
+    // Only the import statement probes (the IMPORTS edge of `numpy`).
+    assert!(!view.probes.iter().any(|p| p.contains("array")), "{:?}", view.probes);
+}

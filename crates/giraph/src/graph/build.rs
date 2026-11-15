@@ -288,10 +288,17 @@ pub fn file_partition(
             p.edge(EdgeKind::Implements, &key, Target::Name(i.trait_name.clone()));
         }
     }
-    for (ii, i) in facts.imports.iter().enumerate() {
-        let to = proven(res.imports.get(ii))
-            .map_or_else(|| Target::Name(i.module_path.clone()), |r| Target::Node(key_id(&r.key)));
-        p.edge(EdgeKind::Imports, &module, to);
+    // Every import statement, at any depth (`python-proof-coverage` D4); the
+    // edge set keeps one edge for two imports of one module.
+    for (list, proofs) in [
+        (&facts.imports, &res.imports),
+        (&facts.scoped_imports, &res.scoped_imports),
+    ] {
+        for (ii, i) in list.iter().enumerate() {
+            let to = proven(proofs.get(ii))
+                .map_or_else(|| Target::Name(i.module_path.clone()), |r| Target::Node(key_id(&r.key)));
+            p.edge(EdgeKind::Imports, &module, to);
+        }
     }
 
     // Enclosing node of a call or usage: the first Function/Method key with

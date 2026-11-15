@@ -61,7 +61,7 @@ The full command-line reference is `docs/cli.md`. The list of changes is `CHANGE
 | `TYPE_REF` | A function, method, field, or type names a type in its signature. The target is the type name. Rust, TypeScript, and Python only. |
 | `RENAMED_FROM` | A file or symbol has a new name or path and the same body. |
 
-For Python and TypeScript, an import or a local definition decides if a call is a `CALLS` edge or a `USAGE` edge.
+For Python and TypeScript, an import or a local definition decides if a call is a `CALLS` edge or a `USAGE` edge. The resolver looks for a name in the enclosing functions first, then in the module. An import inside a Python function proves a call in that function and gives an `IMPORTS` edge. When a function binds a name in another way, such as an assignment or a parameter, a call of that name stays a `USAGE` edge. A call `self.m()` or `cls.m()` in a Python method, or `this.m()` in a TypeScript method, is a `CALLS` edge to the method `m` of the class when exactly one definition is the target. The rule also looks in the bases of the class when the resolver proves every base.
 
 **Languages.** The default build reads more than 150 languages. `docs/port-status.md` lists them. Eight very large grammars (COBOL, Crystal, Fortran, Lean, ObjectScript routine, ObjectScript UDL, SQL, and Verilog) need the build feature `all-languages`.
 

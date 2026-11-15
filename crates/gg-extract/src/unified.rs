@@ -94,6 +94,9 @@ pub struct Walk {
     param_counts: BTreeMap<String, u32>,
     /// ObjectScript variable types (`WalkState.os_type_map`); empty for every other row.
     pub type_map: TypeMap,
+    /// Python scope bindings (`python-proof-coverage` D3): the `boundary`
+    /// hook adds them, `extract_unified` moves them into the facts.
+    pub py_scope_bindings: Vec<crate::facts::PyScopeBinding>,
 }
 
 impl Walk {
@@ -151,6 +154,17 @@ impl Walk {
     /// Whether a function frame is open (OCaml `outer_func_only`).
     pub fn has_func_scope(&self) -> bool {
         self.scopes.iter().any(|s| s.kind == ScopeKind::Func)
+    }
+
+    /// QN of the innermost `kind` frame when the node at `depth` opened it:
+    /// the frame of exactly that node, not of an outer one.
+    pub fn frame_qn(&self, kind: ScopeKind, depth: u32) -> Option<&str> {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|f| f.kind == kind && f.qn.is_some())
+            .filter(|f| f.depth == depth)
+            .and_then(|f| f.qn.as_deref())
     }
 
     pub fn has_scope(&self) -> bool {
@@ -294,6 +308,7 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         params: Vec::new(),
         param_counts: BTreeMap::new(),
         type_map: TypeMap::default(),
+        py_scope_bindings: Vec::new(),
     };
     let mut cursor = ctx.root.walk();
     let mut depth: u32 = 0;
@@ -332,4 +347,5 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
             break;
         }
     }
+    ctx.facts.py_scope_bindings.append(&mut walk.py_scope_bindings);
 }

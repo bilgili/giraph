@@ -21,8 +21,8 @@ pub static JAVASCRIPT: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_javascript)),
     hooks: &JS_HOOKS,
     // batch B3 changed the output; wave 1 consolidation: heritage bases (D3); 4: member call callees
-    // (`callee-name-chains`).
-    version: 4,
+    // (`callee-name-chains`); 5: the class of `this` (`python-proof-coverage`).
+    version: 5,
     ..crate::rows::JAVASCRIPT
 };
 

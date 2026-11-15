@@ -47,6 +47,6 @@
 
 ## 8. Conditional imports
 
-- [ ] 8.1 Read conditional imports as module imports in `slang_imports` (design D4). Keep the open-scope fallback for text that is not a dotted identifier.
-- [ ] 8.2 Add tests for the scenario "Conditional import": one branch defines `f`, and both branches define `f`. Add a test for the open-scope fallback.
-- [ ] 8.3 Run task 6.1 again. Run task 6.2 again, and record the change in `CALLS` and cross-file `CALLS` edges.
+- [x] 8.1 Read conditional imports as module imports in `slang_imports` (design D4). Keep the open-scope fallback for text that is not a dotted identifier.
+- [x] 8.2 Add tests for the scenario "Conditional import": one branch defines `f`, and both branches define `f`. Add a test for the open-scope fallback.
+- [x] 8.3 Run task 6.1 again. Run task 6.2 again, and record the change in `CALLS` and cross-file `CALLS` edges.

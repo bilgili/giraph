@@ -1,0 +1,40 @@
+## 1. Facts
+
+- [ ] 1.1 Add `Call::self_class_qn` to `src/facts.rs` (design D2).
+- [ ] 1.2 Add `FileFacts::py_scope_bindings` and fill it in the unified walk of `src/lang/python.rs` (design D3).
+- [ ] 1.3 Add `FileFacts::scoped_imports` and fill it for each import statement below the top level; keep `FileFacts::imports` as it is (design D4).
+- [ ] 1.4 Set `self_class_qn` in the Python call hook for a direct `self` or `cls` receiver (design D2).
+- [ ] 1.5 Set `self_class_qn` in the shared JavaScript call hook of `src/lang/typescript.rs` for a direct `this` receiver (design D2).
+
+## 2. Resolver core
+
+- [ ] 2.1 Return `None` from `value` when a callee segment holds a character that no name can hold (design D5, rule 1).
+- [ ] 2.2 Add the test of design D5, rule 2: a method call on a call result gives no `CALLS` edge to an imported function of the same name.
+- [ ] 2.3 Add `Lang::scope_binding` and replace `lexical` in `value` with the one walk over the enclosing scopes (design D3).
+- [ ] 2.4 Add `Lang::member_module` and call it from `member` (design D5, rule 3).
+- [ ] 2.5 Add the receiver rule to `run`, with the class-body bindings, the base walk, and the depth limit (design D2).
+- [ ] 2.6 Add the parallel vector of `scoped_imports` to `Resolution`, and make the builder write an `IMPORTS` edge for each fact of both lists (design D4).
+- [ ] 2.7 Replace the `self.x` sentence of the module comment of `resolve.rs` with the receiver rule.
+
+## 3. Python resolver
+
+- [ ] 3.1 Resolve a `Shadow` fact with the reason `UnprovenClass` or `Decorated` to `def_val` in `py_resolve::lookup` (design D1).
+- [ ] 3.2 Implement `scope_binding` from `py_scope_bindings` (design D3).
+- [ ] 3.3 Implement `member_module` with the import-named submodules; add the absolute dotted name to `Mod` (design D5, rule 3).
+- [ ] 3.4 Take the submodule step for a from-import whose module is the file itself (design D5, rule 4).
+- [ ] 3.5 Bump the plugin versions of `python`, `typescript`, `tsx`, and `javascript` and the versions of both resolvers (design D6).
+
+## 4. Tests and documents
+
+- [ ] 4.1 Add `crates/gg-extract/tests/python_proofs.rs` (design D7).
+- [ ] 4.2 Add `crates/gg-extract/tests/ts_this_calls.rs` (design D7).
+- [ ] 4.3 Add the two fixtures to `crates/giraph/tests/index.rs` (design D7).
+- [ ] 4.4 Record each deviation in `PORTING.md`. No parity pin of the namespace facts changes.
+- [ ] 4.5 Update the "What giraph records" section of `README.md` for the receiver rule and the function-scope imports.
+
+## 5. Verify
+
+- [ ] 5.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
+- [ ] 5.2 Run `sany` and `tlc` on `design.tla` with `design.cfg`.
+- [ ] 5.3 Index `skinny` at `fe91152f`. Record the counts of `CALLS`, `USAGE`, and dependency rows before and after in `notes.md`.
+- [ ] 5.4 Run `openspec validate python-proof-coverage --strict`.

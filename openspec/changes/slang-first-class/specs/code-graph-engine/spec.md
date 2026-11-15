@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Slang declarations and imports
-The Slang plugin SHALL claim the extensions `slang` and `slangh`. A function in a `struct`, `class` or `interface` body SHALL be a Method under the QN of that type. A function in a `namespace` body SHALL have the QN of the namespace as its scope. Each Slang function definition SHALL have the parameter list as its signature. An `interface` SHALL give a definition with the label `Interface`. An `extension` SHALL give no definition, and each function in its body SHALL be a Method under the QN of the extended type name. The plugin SHALL read each top-level `import a.b;` and `__exported import a.b;` as a module import with the text `a.b`.
+The Slang plugin SHALL claim the extensions `slang` and `slangh`. A function definition in a `struct`, `class` or `interface` body SHALL be a Method under the QN of that type. A function in a `namespace` body SHALL have the QN of the namespace as its scope. Each Slang function definition SHALL have the parameter list as its signature. An `interface` SHALL give a definition with the label `Interface`. An `extension` SHALL give no definition, and each function in its body SHALL be a Method under the QN of the extended type name. The plugin SHALL read each top-level `import a.b;` and `__exported import a.b;` as a module import with the text `a.b`.
 
 #### Scenario: Struct method
 - **WHEN** `a.slang` holds `struct S { float eval(float x) { return x; } };`
@@ -30,6 +30,15 @@ The Slang plugin SHALL claim the extensions `slang` and `slangh`. A function in 
 
 #### Scenario: Unresolved import
 - **WHEN** `a.slang` imports `b` and `missing`, `b.slang` defines `f`, no file for `missing` exists, and `a.slang` calls `f()`
+- **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Call in a type body
+- **WHEN** `a.slang` imports `b`, `b.slang` defines a free function `helper`, and a method of `struct S` in `a.slang` calls `helper()`
+- **THEN** the call gives a `CALLS` edge to `a.S.helper` when `S` defines `helper`
+- **AND** the call gives a `USAGE` edge when `S` does not define `helper`
+
+#### Scenario: Open scope or open exports
+- **WHEN** `a.slang` imports `d` and calls `f()`, `d.slang` defines `f`, and `a.slang` also holds `#include "c.slang"`, or `a.slang` also imports `b` and `b.slang` holds `__exported import c;`
 - **THEN** the call gives a `USAGE` edge with the callee text `f`
 
 #### Scenario: Include is not a module import

@@ -33,3 +33,14 @@
 - [x] 6.1 Run `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo test` for the workspace.
 - [x] 6.2 Index the `skinny` Slang files with `giraph index`. Compare the counts of Method, Interface, `IMPORTS` to a Module, and `CALLS` with the baseline in design.md.
 - [x] 6.3 Run `openspec validate slang-first-class --strict`.
+
+## 7. Pre-merge review fixes
+
+- [ ] 7.1 Add the seam `resolve::Lang::lexical` with the current core step as its default. Implement the Slang `lexical` (design D5, finding B1).
+- [ ] 7.2 Add `slang_scope_open` and `slang_exports_open` to `FileFacts`, set them in `slang_imports`, and read them in `scope` (design D4, D5, finding C1).
+- [ ] 7.3 Store import indices in `slang_modules`. Gate `import_file` on the index (finding C2).
+- [ ] 7.4 Make `attr` return `None` (finding N1).
+- [ ] 7.5 Add a test that each patched row names one upstream row and differs only in its declared fields (finding N2).
+- [ ] 7.6 Correct the design notes of `c_family.rs` and `resolve.rs` (finding N5).
+- [ ] 7.7 Add negative tests for the scenarios "Call in a type body" and "Open scope or open exports", and for `#include "b"` with `import b;`.
+- [ ] 7.8 Run task 6.1 again. Run task 6.2 again, and record the change in `CALLS` edges from Methods.

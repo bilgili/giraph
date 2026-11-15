@@ -83,8 +83,10 @@ Discarded: a Class node for each extension. Two nodes for `S` in one file collid
 A new hook `slang_imports` replaces the generic import path for Slang:
 - It runs `c_family::c_imports` for `#include`, unchanged.
 - It reads each `import_statement` that is a direct child of `translation_unit`. It pushes an import with the module text: the dotted identifiers without the keywords `__exported` and `import`. This fixes the current text `import cam_utils` for `__exported import cam_utils;`.
-- It records each module text in `FileFacts::slang_modules: Vec<String>`. `FileFacts` derives `Default`, so no other language changes. This follows the precedent of `es_namespace` and `py_namespace`.
+- It records the index of each module import in `FileFacts::imports` in `FileFacts::slang_modules: Vec<usize>`. The gate is a property of the import fact, not of its text, so `#include "b"` and `import b;` stay apart. `FileFacts` derives `Default`, so no other language changes. This follows the precedent of `es_namespace` and `py_namespace`.
 - `import "p/x.slang";` parses as `import_declaration`. It keeps its current generic import.
+- It sets `FileFacts::slang_scope_open` when the file has an `#include`, a string import, or an `import_statement` that is not a direct child of `translation_unit`. These bring names into the file that the resolver does not follow.
+- It sets `FileFacts::slang_exports_open` when the file has an `__exported import`, an `#include` or an `__include`. These export names of other files through this file.
 
 ### D5. The resolver `slang`
 
@@ -95,12 +97,22 @@ One function, `module_file(view, dir, text)`, owns the probe order. `import_file
 2. Build `r` from `text`, with each `.` changed to `/`, plus `.slang`. Build `r2` from `r` with each `_` changed to `-`.
 3. For `dir`, then each parent directory up to the tree top: probe `dir/r`, then `dir/r2` when `r2 != r`. The first path with facts wins.
 
+The shared core gets one new seam: `resolve::Lang::lexical(file, encl, head) -> Lookup`. Its default is the current core `lexical` step, so Python and TypeScript do not change. The core `value` calls `cx.lexical` first and falls back to `cx.scope` only on `Unbound`.
+
+The Slang `lexical` walks the QN prefixes of the call scope `encl`, innermost first, down to the module top:
+1. A prefix that is a Function or Method definition: continue outward.
+2. Any other prefix is a type or namespace scope, such as `a.S` of a method, `a.S` of an extension method (no definition), or `a.N`. A three-way lookup of `<prefix>.<head>` in the file: one gives `Bound(Some)`, more than one gives `Bound(None)`. No member gives `Bound(None)`: the member can come from a base, from an extension in another file, or from an imported module that reopens the namespace.
+3. At the module top: `Unbound`, so the core calls `scope`.
+
+So a call inside a type or namespace body proves only through the definitions of its own file. A free function at the top level resolves through `scope`.
+
 `scope(file, name)` uses a three-way lookup per module: absent, one definition, more than one.
 1. The file itself: one gives `Bound(Some)`. More than one gives `Bound(None)`.
-2. Else each module import of the file. An import with no file gives `Bound(None)` for every name not in the file: the name can come from that unresolved module.
-3. Else collect the imported modules that define `name`. Exactly one module with exactly one definition gives `Bound(Some)`. Any other count with a definition gives `Bound(None)`. No definition gives `Unbound`.
+2. Else, if `slang_scope_open` is set, `Bound(None)`.
+3. Else each module import of the file. An import with no file gives `Bound(None)`: the name can come from that unresolved module. An imported module with `slang_exports_open` also gives `Bound(None)`.
+4. Else collect the imported modules that define `name`. Exactly one module with exactly one definition gives `Bound(Some)`. Any other count with a definition gives `Bound(None)`. No definition gives `Unbound`.
 
-`attr(m, name)` returns the top-level definition `name` of module `m` by the same three-way rule. The member step of the core then proves `S.m` for a type `S` of an imported module. A namespace has no definition, so a namespace call stays `USAGE`.
+`attr` is not reached, because `scope` never returns a module value. It returns `None`. The core member step (`Val::Def`) proves `S.m` for a dotted callee.
 
 The shared driver `resolve::run` gives call, import and base resolution. A base `IBxdf` that resolves to an `Interface` definition gets its edge type from the existing label rule. A call that the resolver cannot prove keeps the `USAGE` edge.
 
@@ -153,6 +165,8 @@ The two mutants show both rules: record every absent probe, and record every pro
 
 - [The ancestor probe is a heuristic] → `slangc` searches the directory of the importer and its `-I` paths, not parent directories. A name that two levels hold resolves to the nearer one. A project with a different search path gets a wrong `CALLS` edge only when the wrong file defines the called name exactly once.
 - [`slangc` file-name rules] → The order in which `slangc` tries the `_` and `-` spellings, and case-insensitive file systems, are not modelled. The resolver matches bytes exactly, as git paths are.
+- [The own file wins over imports] → Slang overload resolution can select an imported `f(int)` over an own `f(float)`. The resolver then gives a wrong `CALLS` edge. The resolver has no argument types, so the design accepts this.
+- [Calls in a type body to imported free functions stay `USAGE`] → The `lexical` rule is conservative. The pre-merge review measures the loss on `skinny`.
 - [About 7 % of `skinny` imports stay unresolved] → They keep their name-targeted edge. Names in their files stay unproven, by D5 step 2.
 - [`c_params()` now includes Slang at shared sites] → The change adds only Slang. GLSL is already in `c_params()`, and HLSL stays out. No HLSL or GLSL row lists `interface_specifier`. The full `gg-extract` suite stays green.
 - [The fingerprint change re-extracts existing graphs] → Expected once. The delta logic handles a fingerprint change.

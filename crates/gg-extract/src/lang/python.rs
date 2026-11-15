@@ -1003,8 +1003,8 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
 
 /// `s_py_dispatch_suffixes` (extract_calls.c:91) and the dispatch tail of
 /// `handle_calls` (extract_calls.c:4589): `x.classMethodValue("C", "m")`
-/// also calls `C.m`. The bare method name matches too: a receiver that is no
-/// name chain leaves only it (`callee-name-chains` D4).
+/// also calls `C.m`. The bare method name matches too when the rule dropped
+/// a receiver that is no name chain (`callee-name-chains` D4); a bare call does not.
 fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
     const SUFFIXES: &[&str] = &[
         ".classMethodValue",
@@ -1016,7 +1016,7 @@ fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
     let args = node.child_by_field_name("arguments")?;
     SUFFIXES
         .iter()
-        .find(|s| call.callee_name.ends_with(*s) || call.callee_name == s[1..])?;
+        .find(|s| call.callee_name.ends_with(*s) || (call.receiver_is_expression && call.callee_name == s[1..]))?;
     // extract_nth_string_arg (extract_calls.c:2378), MAX_POSITIONAL_SCAN = 3.
     let mut c = args.walk();
     let strings: Vec<Option<String>> = args

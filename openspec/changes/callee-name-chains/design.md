@@ -66,9 +66,12 @@ The design review checked each row against its grammar (`node-types.json` or the
 
 Notes:
 
-- An optional chain (`a?.b()`), a non-null assertion (`a!.b()`), and a Kotlin safe call (`w?.bump()`) are transparent: the callee is `a.b` and `w.bump`.
+- An optional chain (`a?.b()`), a non-null assertion (`a!.b()`, Kotlin `a!!.b()`), and a Kotlin safe call (`w?.bump()`) are transparent: the callee is `a.b` and `w.bump`. In Kotlin a non-null assertion is a `postfix_expression` with the operator `!!`, and `super` is a `super_expression`.
 - A C++ member with template arguments (`a.b<int>()`, `obj.template get<int>()`) gives the member name without them: `a.b` and `obj.get`.
-- A C++ member that is a `destructor_name` or an `operator_name` makes the rule give `None`.
+- A C++ member that is a `destructor_name` or an `operator_name` records no call (`p->~W()`, `obj.operator()()`). Its text is not a name.
+- A path terminal takes its text from its name nodes, so a comment inside the path is not in the callee.
+- A Kotlin call whose callee is not a member access and not a `simple_identifier` records no callee (`f()()`, `xs[0]()`). The row hook gave the source text of the first child before.
+- The chain walk is a loop, not a recursion. A chain of 50,000 links must not overflow the stack.
 - Task 1.1 confirms the `c` row and the `tsx` and `cuda` parses, which the review read only from `node-types.json`.
 
 ### D3. Pointer access joins with `.`
@@ -85,15 +88,19 @@ The call fact gets `receiver_is_expression`. `chain_callee` sets it in rule 3. `
 
 The change `python-proof-coverage` relies on this rule for the same calls.
 
-The Python hook `string_dispatch` matches a callee that ends with `.classMethodValue` and four more suffixes. It also accepts the bare name, because rule 3 can now give it.
+The Python hook `string_dispatch` matches a callee that ends with `.classMethodValue` and four more suffixes. It also accepts the bare name for a call that has the flag, because rule 3 can now give it. A bare call with no receiver gets no dispatch, as before.
+
+The Python call hook rewrites `iris.cls("P.X").M()` to the callee `P.X.M`. Its receiver is a call, so rule 3 sets the flag first; the hook clears it, because the rewritten callee is a full name. This is the one second writer of the flag, and a test pins it.
 
 ### D5. A parameter as an argument
 
-`usages.rs` records no `Usage` fact for a direct call argument that is a bare `identifier` whose name `Walk::param_is_bound` reports as bound. The rule applies where the row fills the parameter scope, which is `python` today. An attribute argument (`apply(obj.cb)`) keeps its `Usage` fact of the member name, also when a parameter has that name. A call of a parameter (`cb(x)`) keeps its `USAGE` edge.
+`usages.rs` records no `Usage` fact for a call argument that is a bare `identifier` whose name `Walk::param_is_bound` reports as bound. The argument can be positional, the value of a keyword argument (`apply(key=cb)`), or in parentheses (`apply((cb))`). The rule applies where the row fills the parameter scope, which is `python` today. An attribute argument (`apply(obj.cb)`) keeps its `Usage` fact of the member name, also when a parameter has that name. A call of a parameter (`cb(x)`) keeps its `USAGE` edge.
+
+`Walk` does not track assignments. A parameter that the function assigns again (`cb = helper`) and then passes on loses the edge to `helper`. That is a known limit.
 
 ### D6. Versions
 
-The row versions of `python`, `typescript`, `tsx`, `arkts`, `javascript`, `java`, `c`, `cpp`, `cuda`, and `kotlin` and the versions of the resolvers `python` and `typescript` each go to one above their value at the time of the merge. The `rust` and `rustai` rows keep their versions, because their output does not change.
+The row versions of `python`, `typescript`, `tsx`, `arkts`, `javascript`, `java`, `c`, `cpp`, `cuda`, and `kotlin` and the versions of the resolvers `python` and `typescript` each go to one above their value at the time of the merge. The rows `html`, `vue`, `svelte`, and `astro` extract their embedded scripts with the shared JavaScript hooks, so their output changes too, and their versions go up by one. The `rust` and `rustai` rows keep their versions, because their output does not change.
 
 ### D7. Tests
 

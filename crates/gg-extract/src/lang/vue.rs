@@ -14,7 +14,9 @@ static HOOKS: LangHooks = LangHooks {
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_vue)),
     hooks: &HOOKS,
-    version: 3, // 3: the embedded TypeScript row emits type names (`signature-type-edges`)
+    // 3: the embedded TypeScript row emits type names (`signature-type-edges`); 4: the embedded
+    // JavaScript and TypeScript rows give member call callees (`callee-name-chains`).
+    version: 4,
     ..crate::rows::VUE
 };
 

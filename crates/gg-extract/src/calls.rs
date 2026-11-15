@@ -153,14 +153,22 @@ pub(crate) fn chain_callee(ctx: &ExtractCtx, spec: &ChainSpec, call: Node) -> Op
 }
 
 /// The text of a name chain, its parts joined by `.`; `None` for any other
-/// receiver.
-fn chain_text(ctx: &ExtractCtx, spec: &ChainSpec, n: Node) -> Option<String> {
-    if let Some(t) = (spec.terminal)(ctx, n) {
-        return Some(t);
+/// receiver. A loop, not recursion: a chain has no depth bound.
+fn chain_text(ctx: &ExtractCtx, spec: &ChainSpec, mut n: Node) -> Option<String> {
+    let mut members = Vec::new();
+    let mut text = loop {
+        if let Some(t) = (spec.terminal)(ctx, n) {
+            break t;
+        }
+        let recv = (spec.link)(n)?;
+        members.push((spec.member)(ctx, n).filter(|m| !m.is_empty())?);
+        n = recv;
+    };
+    for m in members.iter().rev() {
+        text.push('.');
+        text.push_str(m);
     }
-    let recv = chain_text(ctx, spec, (spec.link)(n)?)?;
-    let member = (spec.member)(ctx, n).filter(|m| !m.is_empty())?;
-    Some(format!("{recv}.{member}"))
+    Some(text)
 }
 
 /// `extract_callee_name` (extract_calls.c:2208), generic order.

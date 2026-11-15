@@ -15,7 +15,7 @@ A probe of nine languages with giraph 1.0.1 found three defects in the callee te
 - A pointer access and a safe call join with `.`: `p->bump()` gives `p.bump`, and `w?.bump()` gives `w.bump`.
 - A call whose receiver the rule dropped carries a flag. The resolvers prove no target for it. Without the flag, the bare method name `strip` would be proven to a function `strip` of the module.
 - For `python`, an argument that is a bare name of a parameter of an enclosing function records no `USAGE`.
-- The row versions of `python`, `typescript`, `tsx`, `arkts`, `javascript`, `java`, `c`, `cpp`, `cuda`, and `kotlin` and the versions of both resolvers go up. The Rust output does not change.
+- The row versions of `python`, `typescript`, `tsx`, `arkts`, `javascript`, `java`, `c`, `cpp`, `cuda`, and `kotlin` and the versions of both resolvers go up. The rows `html`, `vue`, `svelte`, and `astro` go up too, because their embedded scripts use the JavaScript rule. The Rust output does not change.
 
 ## Capabilities
 

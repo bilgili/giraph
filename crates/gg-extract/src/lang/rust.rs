@@ -300,18 +300,35 @@ static CHAIN: ChainSpec = ChainSpec {
     },
     terminal: |ctx, n| match n.kind() {
         "identifier" | "self" => Some(node_text(n, ctx.src)),
-        "scoped_identifier" if name_path(n) => Some(node_text(n, ctx.src).split_whitespace().collect()),
+        "scoped_identifier" => path_text(ctx, n),
         _ => None,
     },
 };
 
-/// A `scoped_identifier` whose `path` is absent (`::f`) or only names.
-fn name_path(n: Node) -> bool {
-    n.child_by_field_name("path").is_none_or(|p| match p.kind() {
-        "identifier" | "self" | "crate" | "super" => true,
-        "scoped_identifier" => name_path(p),
-        _ => false,
-    })
+/// The text of a `scoped_identifier` whose `path` is absent (`::f`) or only
+/// names, built from its names (no white space, no comments); `None` for a
+/// path through a type. A loop: a path has no depth bound.
+fn path_text(ctx: &ExtractCtx, mut n: Node) -> Option<String> {
+    let mut names = vec![node_text(n.child_by_field_name("name")?, ctx.src)];
+    loop {
+        let Some(p) = n.child_by_field_name("path") else {
+            names.push(String::new());
+            break;
+        };
+        match p.kind() {
+            "identifier" | "self" | "crate" | "super" => {
+                names.push(node_text(p, ctx.src));
+                break;
+            }
+            "scoped_identifier" => {
+                names.push(node_text(p.child_by_field_name("name")?, ctx.src));
+                n = p;
+            }
+            _ => return None,
+        }
+    }
+    names.reverse();
+    Some(names.join("::"))
 }
 
 /// `extract_vars_mainstream` Rust case (extract_defs.c:9810): the `name` field.

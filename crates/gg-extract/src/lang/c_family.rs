@@ -1739,16 +1739,29 @@ pub(crate) fn callee_first(ctx: &ExtractCtx, node: Node) -> Option<String> {
     }
 }
 
-/// A `qualified_identifier` that is a path of names (`ns::obj`, `::g`): no
-/// template type in a scope.
-fn name_path(q: Node) -> bool {
-    q.child_by_field_name("scope")
-        .is_none_or(|s| s.kind() == "namespace_identifier")
-        && qualified_name(q).is_some_and(|n| match n.kind() {
-            "identifier" => true,
-            "qualified_identifier" => name_path(n),
-            _ => false,
-        })
+/// The text of a `qualified_identifier` that is a path of names (`ns::obj`,
+/// `::g`), built from its names (no white space, no comments); `None` when a
+/// scope is no `namespace_identifier` (a template type). A loop: a path has
+/// no depth bound.
+fn path_text(ctx: &ExtractCtx, mut q: Node) -> Option<String> {
+    let mut out = String::new();
+    loop {
+        match q.child_by_field_name("scope") {
+            None => {}
+            Some(s) if s.kind() == "namespace_identifier" => out.push_str(&text(ctx, s)),
+            Some(_) => return None,
+        }
+        out.push_str("::");
+        let n = qualified_name(q)?;
+        match n.kind() {
+            "identifier" => {
+                out.push_str(&text(ctx, n));
+                return Some(out);
+            }
+            "qualified_identifier" => q = n,
+            _ => return None,
+        }
+    }
 }
 
 /// The C, C++, and CUDA member call (`callee-name-chains` D2, D3): a
@@ -1756,9 +1769,10 @@ fn name_path(q: Node) -> bool {
 /// `p.bump`, `s->ops->read` is `s.ops.read`). A chain ends in an
 /// `identifier`, `this`, or a path of names (`ns::obj.m`). The member drops
 /// its template arguments and its path (`a.b<int>` is `a.b`,
-/// `obj.template get<int>` is `obj.get`, `a.B::c` is `a.c`); a destructor or
-/// an operator takes the generic path. Any other receiver gives the member
-/// name (`f().g()` is `g`).
+/// `obj.template get<int>` is `obj.get`, `a.B::c` is `a.c`). A destructor,
+/// an operator, or any other member gives the empty name, so the call
+/// records no callee (`p->~W()`, `obj.operator()()`). Any other receiver
+/// gives the member name (`f().g()` is `g`).
 pub(crate) static CHAIN: ChainSpec = ChainSpec {
     access: |call| {
         let f = call
@@ -1772,16 +1786,19 @@ pub(crate) static CHAIN: ChainSpec = ChainSpec {
             .flatten()
     },
     member: |ctx, n| {
-        let m = innermost_name(n.child_by_field_name("field")?)?;
-        match m.kind() {
-            "field_identifier" | "identifier" => Some(text(ctx, m)),
-            "template_method" | "template_function" => m.child_by_field_name("name").map(|m| text(ctx, m)),
-            _ => None,
-        }
+        let name = n
+            .child_by_field_name("field")
+            .and_then(innermost_name)
+            .and_then(|m| match m.kind() {
+                "field_identifier" | "identifier" => Some(m),
+                "template_method" | "template_function" => m.child_by_field_name("name"),
+                _ => None,
+            });
+        Some(name.map_or_else(String::new, |m| text(ctx, m)))
     },
     terminal: |ctx, n| match n.kind() {
         "identifier" | "this" => Some(text(ctx, n)),
-        "qualified_identifier" if name_path(n) => Some(text(ctx, n).split_whitespace().collect()),
+        "qualified_identifier" => path_text(ctx, n),
         _ => None,
     },
 };

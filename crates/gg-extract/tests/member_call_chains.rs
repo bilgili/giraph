@@ -58,6 +58,8 @@ def run(xs, k):
     x().classMethodValue(\"C\", \"m\")
     df.groupby(k).filter(k)
     super().setup()
+    iris.cls(\"P.X\").M()
+    classMethodValue(\"C\", \"m\")
 ",
     );
     // `filter` is a keyword of the row: the dropped receiver records no call
@@ -76,6 +78,11 @@ def run(xs, k):
             ("x", "m.run", false),
             ("df.groupby", "m.run", false),
             ("setup", "m.run", true),
+            // The IRIS rewrite names the class: the flag is clear again.
+            ("P.X.M", "m.run", false),
+            ("iris.cls", "m.run", false),
+            // A bare call has no dropped receiver: no dispatch call `C.m`.
+            ("classMethodValue", "m.run", false),
         ]
     );
     no_source_text(&f);
@@ -250,6 +257,10 @@ void run(W *p, W obj, W *xs) {
     a.b<int>();
     obj.template get<int>();
     std::vector<int>::x.m();
+    p->~W();
+    p->operator->();
+    obj.operator()();
+    ns:: /* c */ obj.m();
 }
 ";
 
@@ -271,6 +282,9 @@ fn cpp_rows(f: &FileFacts) {
             ("a.b", "a.run", false),
             ("obj.get", "a.run", false),
             ("m", "a.run", true),
+            // A destructor or an operator member records no call; a path
+            // terminal drops its comment.
+            ("ns::obj.m", "a.run", false),
         ]
     );
     no_source_text(f);
@@ -285,7 +299,12 @@ fn cpp_member_calls() {
 #[cfg(feature = "lang-cuda")]
 #[test]
 fn cuda_member_calls() {
-    cpp_rows(&facts("a.cu", CPP_SRC));
+    // tree-sitter-cuda 0.21.1 does not parse an operator member call
+    // (`p->operator->()`), so the CUDA source leaves out those two lines.
+    let src = CPP_SRC
+        .replace("    p->operator->();\n", "")
+        .replace("    obj.operator()();\n", "");
+    cpp_rows(&facts("a.cu", &src));
 }
 
 #[cfg(feature = "lang-kotlin")]
@@ -302,6 +321,11 @@ fun run(xs: List<W>) {
     a.b.c()
     a.b
         .d()
+    a!!.b()
+    a!!.b!!.c()
+    super.m()
+    f()()
+    xs[0]()
 }
 ",
     );
@@ -315,6 +339,11 @@ fun run(xs: List<W>) {
             ("w.bump", "a.run", false),
             ("a.b.c", "a.run", false),
             ("a.b.d", "a.run", false),
+            ("a.b", "a.run", false),
+            ("a.b.c", "a.run", false),
+            ("super.m", "a.run", false),
+            // `f()()` and `xs[0]()` record no source text: only `f`.
+            ("f", "a.run", false),
         ]
     );
     no_source_text(&f);
@@ -412,6 +441,9 @@ def run(args, prog):
 
 def run2(cb, obj):
     apply(obj.cb)
+    apply(key=cb)
+    apply((cb))
+    cb(1)
 ",
     );
     let usages: Vec<(&str, &str)> = f
@@ -420,4 +452,41 @@ def run2(cb, obj):
         .map(|u| (u.ref_name.as_str(), u.enclosing_func_qn.as_str()))
         .collect();
     assert_eq!(usages, vec![("helper", "m.run"), ("cb", "m.run2")]);
+    // A call of a parameter keeps its call (a USAGE edge `cb`).
+    assert!(
+        f.calls
+            .iter()
+            .any(|c| c.callee_name == "cb" && c.enclosing_func_qn == "m.run2" && c.callee_is_locally_bound),
+        "{:?}",
+        f.calls
+    );
+}
+
+/// Review item 1: the chain walk has no depth bound. A 50,000-link chain
+/// gives one callee and no stack overflow.
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_deep_chain_does_not_overflow() {
+    let src = format!("def run():\n    a{}()\n", ".b".repeat(50_000));
+    let f = facts("m.py", &src);
+    let want = format!("a{}", ".b".repeat(50_000));
+    assert_eq!(calls(&f), vec![(want.as_str(), "m.run", false)]);
+}
+
+/// The embedded JavaScript of a host row uses the JS-family rule, so the
+/// host rows `html`, `vue`, `svelte`, and `astro` changed version too.
+#[cfg(feature = "lang-vue")]
+#[test]
+fn vue_script_member_calls() {
+    let f = facts(
+        "a.vue",
+        "<script>\nfunction run() { path.join(\"a\").trim(); }\n</script>\n",
+    );
+    let got: Vec<(&str, bool)> = f
+        .calls
+        .iter()
+        .map(|c| (c.callee_name.as_str(), c.receiver_is_expression))
+        .collect();
+    assert_eq!(got, vec![("trim", true), ("path.join", false)]);
+    no_source_text(&f);
 }

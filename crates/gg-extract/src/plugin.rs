@@ -469,10 +469,10 @@ mod tests {
         for (row, v) in [
             ("rust", 4),
             ("rustai", 3),
-            ("html", 3),
-            ("vue", 3),
-            ("svelte", 3),
-            ("astro", 3),
+            ("html", 4),
+            ("vue", 4),
+            ("svelte", 4),
+            ("astro", 4),
             ("arkts", 4),
         ] {
             assert!(

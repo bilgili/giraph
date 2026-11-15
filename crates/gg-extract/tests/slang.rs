@@ -137,6 +137,12 @@ fn open_scope_and_open_export_flags() {
     assert_eq!(open("#if X\nimport \"c.slang\";\n#endif\n"), (true, false));
     assert_eq!(open("__include c;\n"), (true, true));
     assert_eq!(open("__exported import c;\n"), (false, true));
+    // An import keyword that no import node holds (error recovery) is an
+    // import the resolver cannot see: the scope is open.
+    // Error recovery that keeps an `import_statement` stays a module import.
+    assert_eq!(open("import b\nfloat g() { return 1.0; }\n"), (false, false));
+    assert!(open("float x = import b;\n").0);
+    assert_eq!(open("float x = __exported;\n"), (true, true));
 }
 
 /// D4: conditional imports in every branch, dotted texts included, are

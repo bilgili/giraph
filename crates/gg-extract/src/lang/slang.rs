@@ -58,11 +58,15 @@ fn slang_imports(ctx: &mut ExtractCtx) {
     stack.reverse();
     while let Some((n, at)) = stack.pop() {
         let mut inner = At::Nested;
+        // A node read as an import is not walked further, so a keyword leaf
+        // below reaches the last arm only when no import node holds it.
+        let mut descend = false;
         match n.kind() {
             "preproc_if" | "preproc_ifdef" | "preproc_elif" | "preproc_elifdef" | "preproc_else"
                 if at != At::Nested =>
             {
                 inner = At::Cond;
+                descend = true;
             }
             "preproc_include" => (scope, exports) = (true, true),
             "import_declaration" => {
@@ -71,7 +75,6 @@ fn slang_imports(ctx: &mut ExtractCtx) {
                     generic_import(ctx, n);
                 }
             }
-            "import" if at == At::Top => generic_import(ctx, n),
             "import_statement" => {
                 let mut c = n.walk();
                 exports |= n.children(&mut c).any(|k| k.kind() == "__exported");
@@ -102,10 +105,25 @@ fn slang_imports(ctx: &mut ExtractCtx) {
                         }
                     }
                     "__include" => (scope, exports) = (true, true),
-                    _ => {}
+                    _ => descend = true,
                 }
             }
-            _ => {}
+            // A keyword that no import node holds (error recovery): an
+            // import the resolver cannot see.
+            _ if n.child_count() == 0 => match &*node_text(n, ctx.src) {
+                "import" => {
+                    scope = true;
+                    if at == At::Top {
+                        generic_import(ctx, n);
+                    }
+                }
+                "__exported" | "__include" => (scope, exports) = (true, true),
+                _ => {}
+            },
+            _ => descend = true,
+        }
+        if !descend {
+            continue;
         }
         let mut c = n.walk();
         let from = stack.len();

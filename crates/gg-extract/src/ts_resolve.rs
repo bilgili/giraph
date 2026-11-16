@@ -25,7 +25,7 @@
 //!   as n from`, the module's own top-level definitions, then `export *
 //!   from` (never `default`). A `require` binds like an import: an
 //!   identifier binds the module, an object pattern binds members. A
-//!   CommonJS module (`EsNsFact::CommonJs`) exports only its export facts,
+//!   CommonJS module (`FileFacts::commonjs`) exports only its export facts,
 //!   and a call of the module gives its whole export (`module.exports = f`).
 //! - JSX: an uppercase tag is a call fact; it gives CALLS when the tag name
 //!   resolves to one definition, else USAGE (same rule as any call).
@@ -38,7 +38,7 @@ use serde_json::Value;
 use crate::resolve::{
     Lang, Lookup, MAX_DEPTH, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn,
 };
-use crate::{EsNsFact, FileFacts, Import};
+use crate::{EsNsFact, FileFacts, Import, Kind, kind_for_label};
 
 pub(crate) struct TsResolver;
 
@@ -163,14 +163,21 @@ const JS_EXT: [&str; 4] = [".js", ".jsx", ".mjs", ".cjs"];
 
 /// Candidate files of a module path, in the fixed order of the module doc
 /// (`javascript-resolver` D6). Each TypeScript candidate of today keeps its
-/// place before every new one, so no specifier changes its target.
-fn candidates(p: &str) -> Vec<String> {
+/// place before every new one; a file of the stem now comes before a
+/// directory index (S1). A JavaScript importer (`js`) has no `.d.ts`
+/// candidate (W4).
+fn candidates(p: &str, js: bool) -> Vec<String> {
     let stem = TS_EXT
         .iter()
         .chain(&JS_EXT)
         .find_map(|e| p.strip_suffix(e))
         .unwrap_or(p);
-    let with = |exts: &[&str]| exts.iter().map(|e| format!("{stem}{e}")).collect::<Vec<_>>();
+    let with = |exts: &[&str]| {
+        exts.iter()
+            .filter(|e| !(js && e.ends_with(".d.ts")))
+            .map(|e| format!("{stem}{e}"))
+            .collect::<Vec<_>>()
+    };
     let mut out = Vec::new();
     if TS_EXT.iter().any(|e| p.ends_with(e)) {
         out.push(p.to_owned());
@@ -183,6 +190,22 @@ fn candidates(p: &str) -> Vec<String> {
     out.extend(with(&["/index.ts", "/index.tsx", "/index.d.ts"]));
     out.extend(with(&["/index.js", "/index.jsx", "/index.mjs", "/index.cjs"]));
     out
+}
+
+/// The import binding of `name` at the module scope of `f`: the last one.
+fn import_binding<'f>(f: &'f FileFacts, name: &str) -> Option<(&'f String, &'f Option<String>)> {
+    f.es_namespace.iter().rev().find_map(|n| match n {
+        EsNsFact::Import { local, module, member } if local == name => Some((module, member)),
+        _ => None,
+    })
+}
+
+/// A definition (no Module) with the QN of the top-level name `name`.
+fn has_top_def(f: &FileFacts, name: &str) -> bool {
+    let qn = top_qn(f, name);
+    f.defs
+        .iter()
+        .any(|d| d.qn == qn && kind_for_label(&d.label).is_some_and(|k| k != Kind::Module))
 }
 
 /// The single wildcard or exact match of `spec` in `paths` (TS rule).
@@ -271,26 +294,28 @@ impl Ts<'_> {
         cfg
     }
 
-    fn first_file(&mut self, base: &str) -> Option<String> {
-        candidates(base).into_iter().find(|c| self.view.facts(c).is_some())
+    fn first_file(&mut self, base: &str, js: bool) -> Option<String> {
+        candidates(base, js).into_iter().find(|c| self.view.facts(c).is_some())
     }
 
     /// The file a module specifier names from `importer`.
     fn module(&mut self, importer: &str, spec: &str) -> Option<String> {
+        // W4: a JavaScript importer reads no declaration file.
+        let js = JS_EXT.iter().any(|e| importer.ends_with(e));
         if spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == ".." {
-            return self.first_file(&normalize(&join(dir_of(importer), spec))?);
+            return self.first_file(&normalize(&join(dir_of(importer), spec))?, js);
         }
         let cfg = self.config(dir_of(importer));
         if let Some((pdir, pats)) = &cfg.paths {
             let base = cfg.base_url.clone().unwrap_or_else(|| pdir.clone());
             for t in match_paths(pats, spec) {
-                if let Some(f) = normalize(&join(&base, &t)).and_then(|p| self.first_file(&p)) {
+                if let Some(f) = normalize(&join(&base, &t)).and_then(|p| self.first_file(&p, js)) {
                     return Some(f);
                 }
             }
         }
         let base = cfg.base_url.clone()?;
-        self.first_file(&normalize(&join(&base, spec))?)
+        self.first_file(&normalize(&join(&base, spec))?, js)
     }
 
     fn module_val(&mut self, importer: &str, spec: &str) -> Option<Mod> {
@@ -301,18 +326,20 @@ impl Ts<'_> {
     }
 
     /// A name at the module scope of `file`: a top-level definition, else an
-    /// import binding.
+    /// import binding. A name with both proves nothing (`javascript-resolver`
+    /// W1): an object-literal method or a nested function also gets a QN of
+    /// the module scope, so the definition can be no binding of the scope.
     fn local(&mut self, file: &str, name: &str, depth: u32) -> Lookup {
         let Some(f) = self.view.facts(file).filter(|_| depth <= MAX_DEPTH) else {
             return Lookup::Bound(None);
         };
-        if let Some(v) = def_val(&f, &top_qn(&f, name)) {
-            return Lookup::Bound(Some(v));
+        let bound = import_binding(&f, name);
+        if has_top_def(&f, name) {
+            return match bound {
+                Some(_) => Lookup::Bound(None),
+                None => def_val(&f, &top_qn(&f, name)).map_or(Lookup::Unbound, |v| Lookup::Bound(Some(v))),
+            };
         }
-        let bound = f.es_namespace.iter().rev().find_map(|n| match n {
-            EsNsFact::Import { local, module, member } if local == name => Some((module, member)),
-            _ => None,
-        });
         let Some((module, member)) = bound else {
             return Lookup::Unbound;
         };
@@ -348,13 +375,16 @@ impl Ts<'_> {
                 _ => {}
             }
         }
-        // A CommonJS module exports only its facts (`javascript-resolver` D4):
-        // `exports.b = b` before `module.exports = { a }` leaves `b` unexported.
         if name == "default" {
             return None;
         }
-        let commonjs = f.es_namespace.iter().any(|n| matches!(n, EsNsFact::CommonJs { .. }));
-        if !commonjs && let Some(v) = def_val(&f, &top_qn(&f, name)) {
+        // The implicit export of a top-level definition: not in a CommonJS
+        // module, which exports only its facts (`javascript-resolver` D4,
+        // W3), and not for a name with an import binding (W1).
+        if f.commonjs.is_none()
+            && import_binding(&f, name).is_none()
+            && let Some(v) = def_val(&f, &top_qn(&f, name))
+        {
             return Some(v);
         }
         for n in &f.es_namespace {
@@ -391,10 +421,7 @@ impl Lang for Ts<'_> {
     fn call_module(&mut self, m: &Mod, depth: u32) -> Option<Val> {
         let file = m.file.as_deref()?;
         let f = self.view.facts(file).filter(|_| depth <= MAX_DEPTH)?;
-        let whole = f.es_namespace.iter().find_map(|n| match n {
-            EsNsFact::CommonJs { whole } => whole.clone(),
-            _ => None,
-        })?;
+        let whole = f.commonjs.as_ref()?.whole.clone()?;
         match self.local(file, &whole, depth + 1) {
             Lookup::Bound(Some(Val::Module(m))) => self.call_module(&m, depth + 1),
             Lookup::Bound(v) => v,
@@ -418,7 +445,7 @@ mod tests {
     #[test]
     fn candidate_order() {
         assert_eq!(
-            candidates("src/b"),
+            candidates("src/b", false),
             [
                 "src/b.ts",
                 "src/b.tsx",
@@ -440,10 +467,13 @@ mod tests {
         );
         // `javascript-resolver` D6: the TypeScript stem comes before `p` with a
         // JavaScript extension.
-        assert_eq!(candidates("b.js")[..2], ["b.ts", "b.tsx"]);
-        assert_eq!(candidates("b.js")[5], "b.js");
-        assert_eq!(candidates("b.mts")[..2], ["b.mts", "b.ts"]);
-        assert_eq!(candidates("b.tsx")[..2], ["b.tsx", "b.ts"]);
+        assert_eq!(candidates("b.js", false)[..2], ["b.ts", "b.tsx"]);
+        assert_eq!(candidates("b.js", false)[5], "b.js");
+        assert_eq!(candidates("b.mts", false)[..2], ["b.mts", "b.ts"]);
+        assert_eq!(candidates("b.tsx", false)[..2], ["b.tsx", "b.ts"]);
+        // W4: a JavaScript importer has no declaration file.
+        assert!(candidates("src/b", true).iter().all(|c| !c.ends_with(".d.ts")));
+        assert_eq!(candidates("src/b", true).len(), candidates("src/b", false).len() - 2);
         assert_eq!(normalize("a/./b/../c"), Some("a/c".into()));
         assert_eq!(normalize("../x"), None);
     }

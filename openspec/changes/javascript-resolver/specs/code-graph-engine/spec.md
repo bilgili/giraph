@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: JavaScript resolution
-The TypeScript resolver SHALL resolve the files of the `javascript` row by the rules it applies to TypeScript files. For a file of the `javascript`, `typescript`, or `tsx` row, a variable whose value is a `require` call with one string argument SHALL bind the module for an identifier, and SHALL bind each shorthand property and each renamed property of an object pattern to the export of that name. Such a variable SHALL give no `Variable` node.
+The TypeScript resolver SHALL resolve the files of the `javascript` row by the rules it applies to TypeScript files. For a file of the `javascript`, `typescript`, or `tsx` row, a top-level variable whose value is a `require` call with exactly one argument that is a string literal SHALL bind the module for an identifier, and SHALL bind each shorthand property and each renamed property of an object pattern to the export of that name. A `require` variable inside a function or a block SHALL bind no name of the module scope, and a call of a name that it binds SHALL give no proven target. Such a variable SHALL give no `Variable` node. A name that has both a definition of the module scope and an import binding SHALL give no proven target. A call of a parameter of an enclosing function SHALL give no proven target.
 
-The `javascript` row SHALL record `module.exports = { .. }`, `module.exports = f`, `module.exports.a = x`, and `exports.a = x` as exports of the module, in source order. A statement `module.exports = ..` SHALL remove each CommonJS export of an earlier statement. `exports.a = x` SHALL NOT be an export in a file that has a statement `module.exports = ..`. In a file with a CommonJS export statement, a top-level definition SHALL be an export only when a statement exports it. A call of a name that a `require` binds to a module SHALL give a `CALLS` edge to the function that the module assigns to `module.exports`, and to nothing else.
+The `javascript` row SHALL record `module.exports = { .. }`, `module.exports = f`, `module.exports.a = x`, and `exports.a = x` at the top level as exports of the module, in source order. A statement `module.exports = ..` SHALL remove each CommonJS export of an earlier statement. `exports.a = x` SHALL NOT be an export in a file that has a statement `module.exports = ..`. A file SHALL be a CommonJS file when it writes to `module.exports` or to a member of `module.exports` or `exports` at any depth, or calls `Object.assign` on one of them. In a CommonJS file, a top-level definition SHALL be an export only when a statement exports it, and an ES `export` declaration SHALL be such a statement. A call of a name that a `require` binds to a module SHALL give a `CALLS` edge to the function that the module assigns to `module.exports`, and to nothing else.
 
-The candidates of a module path SHALL be, in this order: the path itself with a TypeScript extension; the stem with `.ts`, `.tsx`, `.d.ts`, `.mts`, `.cts`; the path itself with a JavaScript extension; the stem with `.js`, `.jsx`, `.mjs`, `.cjs`; the TypeScript `index` files of the stem; the JavaScript `index` files of the stem. A specifier that resolves without the JavaScript candidates SHALL keep its target.
+The candidates of a module path SHALL be, in this order: the path itself with a TypeScript extension; the stem with `.ts`, `.tsx`, `.d.ts`, `.mts`, `.cts`; the path itself with a JavaScript extension; the stem with `.js`, `.jsx`, `.mjs`, `.cjs`; the TypeScript `index` files of the stem; the JavaScript `index` files of the stem. For an importer of the `javascript` row, the list SHALL hold no `.d.ts` candidate. A specifier that resolves to a file without the JavaScript candidates SHALL keep its target. A specifier that resolved to a directory index MAY resolve to a JavaScript file of the same stem.
 
 #### Scenario: Named require
 - **WHEN** `util.js` contains `function helper(x) { return x; }` and `module.exports = { helper };`, and `main.js` contains `const { helper } = require("./util");` and a function that calls `helper(2)`
@@ -40,3 +40,31 @@ The candidates of a module path SHALL be, in this order: the path itself with a 
 #### Scenario: JavaScript extension in a TypeScript import
 - **WHEN** the tree has `util.ts` and `util.js`, and `a.ts` contains `import { helper } from "./util.js"`
 - **THEN** the `IMPORTS` edge of `a.ts` goes to the Module node of `util.ts`
+
+#### Scenario: Object-literal method with an imported namesake
+- **WHEN** `wrap.js` contains `const { log } = require('./logger');` and `module.exports = { log(msg) { log(msg); } };`
+- **THEN** the graph has no `CALLS` edge from the method `log` to itself
+
+#### Scenario: Require inside a function
+- **WHEN** `a.js` defines `function f() {}` and `function g() { const { f } = require('./b'); f(); }`
+- **THEN** the call `f()` in `g` gives a `USAGE` edge
+
+#### Scenario: CommonJS export in a branch
+- **WHEN** `native.js` defines `function nat() {}`, `function natC() {}`, and `function natJs() {}`, and assigns `module.exports` in both branches of an `if`, and `main.js` contains `const { nat } = require('./native');` and calls `nat()`
+- **THEN** the call gives a `USAGE` edge
+
+#### Scenario: ES export in a CommonJS file
+- **WHEN** `m.js` contains `export function h() {}` and `module.exports.z = h;`, and `a.js` contains `import { h } from './m'` and calls `h()`
+- **THEN** the graph has a `CALLS` edge from the caller to the node of `h` in `m.js`
+
+#### Scenario: File before a directory index
+- **WHEN** the tree has `one.js` and `one/index.ts`, and `a.ts` contains `import { p } from './one'`
+- **THEN** the `IMPORTS` edge of `a.ts` goes to the Module node of `one.js`
+
+#### Scenario: Declaration file and a JavaScript importer
+- **WHEN** the tree has `typed.js` and `typed.d.ts`, and `main.js` contains `const t = require('./typed');`
+- **THEN** the `IMPORTS` edge of `main.js` goes to the Module node of `typed.js`
+
+#### Scenario: Call of a parameter
+- **WHEN** `a.js` defines `function f() {}` and `function h(f) { f(); }`
+- **THEN** the call `f()` in `h` gives no `CALLS` edge

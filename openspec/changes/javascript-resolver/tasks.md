@@ -21,3 +21,14 @@
 
 - [x] 4.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
 - [x] 4.2 Run `openspec validate javascript-resolver --strict`.
+
+## 5. Review findings
+
+- [x] 5.1 W1: In `Ts::local`, give `Bound(None)` for a name with a definition and an import binding of the module scope. Apply the same rule to the implicit export of `Ts::export`.
+- [x] 5.2 W2: Bind a `require` at the module scope only for a top-level declaration. Bind the names of a nested `require` as local names of the scope.
+- [x] 5.3 W3: Set the CommonJS mark (`FileFacts::commonjs`) for a write to the exports at any depth and for `Object.assign`. Record the ES export declarations of a marked file as export facts.
+- [x] 5.4 S1: Pin that a file of the stem wins over a directory index, and that a file target stays.
+- [x] 5.5 W4: Drop the `.d.ts` candidates for a `javascript` importer.
+- [x] 5.6 P1: Bind the parameters of a function in the shared JavaScript hooks (`js_params`), so a call of a parameter is locally bound.
+- [x] 5.7 Accept a `require` binding only with exactly one string argument.
+- [x] 5.8 Run the four checks again and re-run the review probes p1 to p8 (`notes.md`).

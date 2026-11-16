@@ -226,11 +226,17 @@ pub enum EsNsFact {
     /// (`module.exports = { name: local }`, `module.exports.name = local`,
     /// `exports.name = local`; `javascript-resolver` D4).
     Export { name: String, local: String },
-    /// The `javascript` file has a CommonJS export statement (D4), once per
-    /// file: its exports are exactly its export facts (no top-level
-    /// definition is an implicit export). `whole` is the local that the last
-    /// `module.exports = local` assigns.
-    CommonJs { whole: Option<String> },
+}
+
+/// The CommonJS mark of a `javascript` file (`javascript-resolver` D4): the
+/// file writes `module.exports`, `module.exports.x`, `module.exports[..]`, or
+/// `exports.x` at any depth, or passes one of them to `Object.assign`. Its
+/// exports are exactly its export facts: no top-level definition is an
+/// implicit export.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommonJs {
+    /// The local that the last top-level `module.exports = local` assigns.
+    pub whole: Option<String>,
 }
 
 /// Everything one file yields. Order is source/walk order, as upstream.
@@ -257,8 +263,11 @@ pub struct FileFacts {
     /// QN, field name)`: bindings of the class body for the receiver rule
     /// (`python-proof-coverage` D2). Not an upstream field.
     pub class_fields: Vec<(String, String)>,
-    /// ES import and export bindings (TypeScript / TSX).
+    /// ES import and export bindings (TypeScript / TSX / JavaScript).
     pub es_namespace: Vec<EsNsFact>,
+    /// The CommonJS mark of a `javascript` file (`javascript-resolver` D4).
+    /// Not an upstream field.
+    pub commonjs: Option<CommonJs>,
     /// `root.has_error()`; upstream `error_ranges` is dropped.
     pub parse_incomplete: bool,
 }

@@ -234,10 +234,11 @@ async fn qn_step<R: GraphRead>(
 }
 
 /// The nodes that a `qn` reference names (D2 form 2), in QN order, then id:
-/// the nodes whose QN is `qn`, else the nodes whose QN ends with `.qn`. Both
-/// steps keep only the nodes that pass `file`, `kind`, and `line` (the first
-/// line of the node). With no `file` and no `kind`, a node of a data row is
-/// no candidate.
+/// the nodes whose QN is `qn` (with `file`, also whose [`name_in_file`] is
+/// `qn`), else the nodes whose QN ends with `.qn`. Both steps keep only the
+/// nodes that pass `file` (the file of the node, or the `<dir>/` partition
+/// of a Folder), `kind`, and `line` (the first line of the node). With no
+/// `file` and no `kind`, a node of a data row is no candidate.
 pub async fn qn_candidates<R: GraphRead>(
     r: &mut R,
     qn: &str,
@@ -248,17 +249,21 @@ pub async fn qn_candidates<R: GraphRead>(
     let keep = |n: &Node| kind.is_none_or(|k| n.kind == k) && line.is_none_or(|l| n.span[0] == l);
     let dotted = format!(".{qn}");
     let mut v = match file {
-        // One partition read (and `<file>/` for a Folder) serves both steps:
-        // a limited QN search could miss the file (codex finding 6).
+        // One partition read (and `<file>/` for a Folder) serves both steps
+        // and gives the file module: a limited QN search could miss the
+        // file (codex finding 6).
         Some(file) => {
-            let mine: Vec<Node> = r
+            let part: Vec<Node> = r
                 .nodes_in_files(&[file.to_owned(), format!("{file}/")])
                 .await?
                 .into_iter()
-                .filter(|n| n.file == file && keep(n))
+                .filter(|n| n.file == file || n.partition_key() == file)
                 .collect();
-            match mine.iter().any(|n| n.qn == qn) {
-                true => mine.into_iter().filter(|n| n.qn == qn).collect(),
+            let module = part.iter().find(|n| n.is_file_module()).map(|n| n.qn.clone());
+            let mine: Vec<Node> = part.into_iter().filter(keep).collect();
+            let named = |n: &Node| n.qn == qn || name_in_file(n, module.as_deref()) == qn;
+            match mine.iter().any(named) {
+                true => mine.into_iter().filter(named).collect(),
                 false => mine.into_iter().filter(|n| n.qn.ends_with(&dotted)).collect(),
             }
         }
@@ -266,8 +271,8 @@ pub async fn qn_candidates<R: GraphRead>(
             let mut v = qn_step(r, qn, qn.to_owned(), Match::Exact, kind).await?;
             v.retain(keep);
             if v.is_empty() {
-                v = qn_step(r, qn, dotted.clone(), Match::Substring, kind).await?;
-                v.retain(|n| n.qn.ends_with(&dotted) && keep(n));
+                v = qn_step(r, qn, dotted, Match::Suffix, kind).await?;
+                v.retain(keep);
             }
             v
         }
@@ -322,9 +327,21 @@ pub struct Group<T> {
     pub hits: Vec<(String, u32, T)>,
 }
 
+/// The name of `n` inside its file (D4), the one rule of a `brief` hit and of
+/// the `file` step of [`qn_candidates`]: `<file>` for the File node,
+/// `<module>` for the file module, the QN of a Folder, else the `qn` rule of
+/// `commit_changes` with `module`, the file module QN of the file of `n`.
+pub fn name_in_file(n: &Node, module: Option<&str>) -> String {
+    match n.kind {
+        Kind::File => "<file>".to_owned(),
+        Kind::Folder => n.qn.clone(),
+        _ if n.is_file_module() => "<module>".to_owned(),
+        _ => n.short_qn(module).to_owned(),
+    }
+}
+
 /// The `brief` projection (D4): `nodes` grouped by partition, in the byte
-/// order of the partition. The name inside the file is the `qn` rule of
-/// `commit_changes`; the file module and the File node are `<module>`. One
+/// order of the partition, each named by [`name_in_file`]. One
 /// `nodes_in_files` read finds the file module QN of each file.
 pub async fn brief<R: GraphRead, T: Ord>(r: &mut R, nodes: Vec<(Node, T)>) -> Result<Vec<Group<T>>> {
     let files: Vec<String> = nodes
@@ -346,12 +363,7 @@ pub async fn brief<R: GraphRead, T: Ord>(r: &mut R, nodes: Vec<(Node, T)>) -> Re
     };
     let mut by: BTreeMap<String, Vec<(u32, String, NodeId, T)>> = BTreeMap::new();
     for (n, t) in nodes {
-        let name = match n.kind {
-            Kind::File => "<module>".to_owned(),
-            Kind::Folder => n.qn.clone(),
-            _ if n.is_file_module() => "<module>".to_owned(),
-            _ => n.short_qn(modules.get(&n.file).map(String::as_str)).to_owned(),
-        };
+        let name = name_in_file(&n, modules.get(&n.file).map(String::as_str));
         by.entry(n.partition_key())
             .or_default()
             .push((n.span[0], name, n.id, t));

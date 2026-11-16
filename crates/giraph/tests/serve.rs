@@ -1233,6 +1233,9 @@ fn strict_arguments_and_references() {
     let long = "x".repeat(100);
     write(&src, "b.py", "def g():\n    pass\n");
     let sha = e.commit(&src, &long);
+    // A first paragraph of two lines: `%s` gives it on one line (m4).
+    write(&src, "c.py", "def k():\n    pass\n");
+    let two = e.commit(&src, "first line\nsecond line\n\nthe body");
     rt().block_on(async {
         let s = serve::open(&src, Some("memory:")).await.unwrap();
         let tools = s.tools();
@@ -1320,5 +1323,6 @@ fn strict_arguments_and_references() {
         let date = e.git(&src, &["log", "-1", "--format=%cs", &one]);
         assert_eq!(commits[&one]["date"], json!(date));
         assert_eq!(commits[&sha]["subject"], json!("x".repeat(72)), "{h}");
+        assert_eq!(commits[&two]["subject"], json!("first line second line"), "{h}");
     });
 }

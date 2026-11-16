@@ -44,7 +44,9 @@ Discarded: the check in `tools::call`. Four tools never reach it.
 Any other mix is a tool error. One function `query::node_ref` owns form 2:
 
 1. The nodes whose QN equals the text, kept only when they pass `file`, `kind`, and `line`.
-2. If step 1 keeps no node: the nodes whose QN ends with `.` and the text, kept by the same filters. The read is `find_nodes` on the QN with the substring `.<text>` and no limit; `node_ref` then keeps the nodes whose QN ends with it. The read stops at 10,001 nodes, and more is the tool error `too many matches for <text>; add file`.
+2. If step 1 keeps no node: the nodes whose QN ends with `.` and the text, kept by the same filters. The read is `find_nodes` on the QN with a new match mode `Suffix` and the text `.<text>`; both backends implement it, so the store returns only the nodes whose QN ends with it, and other nodes that only contain the text do not fill the read. The read stops at 10,001 nodes, and more is the tool error `too many matches for <text>; add file`.
+
+With `file`, both steps read the partition of that file one time (`nodes_in_files`), and step 1 also accepts a node whose name inside the file (the `short_qn` rule of the `brief` shape, with the file module of the same read) equals the text. `file` matches the file of a node and the partition `<dir>/` of a Folder node. So the name, the file, and the line of each `brief` hit name that node again.
 3. With no `file` and no `kind`, a node of a data row (D7) is no candidate.
 
 One node is the target. No node gives the tool error `no node for qn <text>`. More than one gives the tool error `qn <text> matches <n> nodes`, with the first 10 as `{qn, kind, file, line}`, in QN order.
@@ -72,7 +74,7 @@ Discarded: read the source roots of `pyproject.toml` in the server. The rule wou
 | `callees` | the same, for a target that is a node; the result also has `names`: the sorted, distinct `to_name` values of the name-targeted edges |
 | `impact` | `[name, line, depth]` |
 
-`name` is the name inside the file, by the `qn` rule of `commit_changes`. A hit that is the file module or the File node has the name `<module>`. `line` is the first line of the node.
+`name` is the name inside the file, by the `qn` rule of `commit_changes`. A hit that is the file module has the name `<module>`, and a hit that is the File node has the name `<file>`. The 1 MiB cap applies: the server removes whole hits from the end of the answer until it fits, removes empty groups, and sets `truncated`. `line` is the first line of the node.
 
 `limit` counts hits in `search_nodes`, `callers`, and `callees`. `impact` has no `limit`; its limit of 1,000 nodes applies before the grouping, as in its other shapes.
 

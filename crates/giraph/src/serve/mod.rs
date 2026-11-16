@@ -329,6 +329,7 @@ impl Server {
         .map_err(blocking_err)??;
         let mut out = tools::history_json(&h);
         tools::cap(&mut out, tools::MAX_RESULT);
+        tools::keep_page_commits(&mut out);
         Ok(out)
     }
 

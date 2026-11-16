@@ -308,7 +308,7 @@ The server has these tools:
 | `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file, with the subject and the date of each commit. |
 | `semantic_search` | The nodes nearest in meaning to a text. Needs the feature `embed`. |
 
-`callers`, `callees`, and `impact` take a node `id`, or a `qn` with the optional `file`, `kind`, and `line`. A `qn` also matches as a suffix after a `.`, so the import path of a symbol works. `search_nodes`, `callers`, `callees`, and `impact` accept `shape: "brief"`: the hits grouped by file, each hit as the name inside the file and its first line, with no ids. A tool call with an unknown argument name is an error.
+`callers`, `callees`, and `impact` take one node reference: a node `id`; a `qn` with the optional `file`, `kind`, and `line`; or a `file` with `kind: "Module"` (the module of the file) or `kind: "File"` (the File node). A `qn` also matches as a suffix after a `.`, so the import path of a symbol works. `search_nodes`, `callers`, `callees`, and `impact` accept `shape: "brief"`: the hits grouped by file, each hit as the name inside the file and its first line, with no ids. To ask about a hit, give its name as `qn`, its group as `file`, and its line as `line`. A tool call with an unknown argument name is an error.
 
 Each answer but `commit_changes` and `history` has a `view` block. It names the source commit, whether the graph is exact for it, and whether the answer includes uncommitted edits; `graph_status` also names the graph commit that answered. A tool call that takes more than 60 seconds ends with the error `timed out`. Set `GIRAPH_MCP_DEADLINE_SECS` to change that.
 

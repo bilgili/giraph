@@ -19,7 +19,7 @@ A tool call with an argument name that the input schema of the tool does not def
 ### Requirement: Node reference by qualified name
 `callers`, `callees`, and `impact` SHALL accept one of three node references: `id`; `qn` with the optional arguments `file`, `kind`, and `line`; or `file` with `kind` `Module` or `File` and no `qn`. Any other mix of these arguments SHALL be a tool error. `kind` SHALL be a node kind, and `line` SHALL be the first line of the node.
 
-With `qn`, the candidates SHALL be the nodes whose qualified name equals the text and that pass `file`, `kind`, and `line`. When there is no such node, the candidates SHALL be the nodes whose qualified name ends with `.` and the text and that pass the same arguments. With no `file` and no `kind`, a node of a data row SHALL NOT be a candidate. One candidate SHALL be the target. No candidate, or more than one candidate, SHALL be a tool error; the error for more than one candidate SHALL list at most 10 of them with their qualified name, kind, file, and line. A reference with `file` and `kind` `Module` SHALL name the file module of that path, and with `kind` `File` the File node of that path. `get_node` with `qn` SHALL use the same candidate rule, SHALL accept `line`, and SHALL return every candidate.
+With `qn`, the candidates SHALL be the nodes whose qualified name equals the text, or, when `file` is given, whose name inside that file equals the text, and that pass `file`, `kind`, and `line`. `file` SHALL match the file of a node and the partition `<dir>/` of a Folder node. When there is no such node, the candidates SHALL be the nodes whose qualified name ends with `.` and the text and that pass the same arguments; the store SHALL select them by a suffix match, so a count of other nodes that only contain the text does not limit the result. With no `file` and no `kind`, a node of a data row SHALL NOT be a candidate. One candidate SHALL be the target. No candidate, or more than one candidate, SHALL be a tool error; the error for more than one candidate SHALL list at most 10 of them with their qualified name, kind, file, and line. A reference with `file` and `kind` `Module` SHALL name the file module of that path, and with `kind` `File` the File node of that path. `get_node` with `qn` SHALL use the same candidate rule, SHALL accept `line`, and SHALL return every candidate.
 
 #### Scenario: Callers by name
 - **WHEN** one node of the view has the qualified name `src.skinny.bringup.plan_bringup`, and a client calls `callers` with `qn` `plan_bringup`
@@ -59,7 +59,7 @@ With `qn`, the candidates SHALL be the nodes whose qualified name equals the tex
 - **AND** the result does not hold the class `BufferUsage`
 
 ### Requirement: Brief shape
-In the `brief` shape of `search_nodes`, `callers`, `callees`, and `impact`, the result SHALL have `groups` in place of `items`, and SHALL keep every other top-level field of the tool. Each group SHALL be `{file, hits}`. The file of a Folder node SHALL be `<dir>/`. The groups SHALL be in the byte order of `file`. The hits of a group SHALL be in the order of line, then name, then node id. A hit SHALL be a list: the name of the node inside its file by the `qn` rule of `commit_changes`, the first line of the node, and then, for `search_nodes` the kind, for a `USAGE` hit of `callers` or `callees` the text `?`, and for `impact` the depth. A hit that is the file module or the File node SHALL have the name `<module>`. The `callees` result SHALL also have `names`: the sorted, distinct names of its name-targeted edges. A `brief` result SHALL hold no node id. `limit` SHALL count hits. The `impact` limit of 1,000 nodes SHALL apply before the grouping.
+In the `brief` shape of `search_nodes`, `callers`, `callees`, and `impact`, the result SHALL have `groups` in place of `items`, and SHALL keep every other top-level field of the tool. Each group SHALL be `{file, hits}`. The file of a Folder node SHALL be `<dir>/`. The groups SHALL be in the byte order of `file`. The hits of a group SHALL be in the order of line, then name, then node id. A hit SHALL be a list: the name of the node inside its file by the `qn` rule of `commit_changes`, the first line of the node, and then, for `search_nodes` the kind, for a `USAGE` hit of `callers` or `callees` the text `?`, and for `impact` the depth. A hit that is the file module SHALL have the name `<module>`, and a hit that is the File node SHALL have the name `<file>`. The `callees` result SHALL also have `names`: the sorted, distinct names of its name-targeted edges. A `brief` result SHALL hold no node id. `limit` SHALL count hits. The `impact` limit of 1,000 nodes SHALL apply before the grouping. For each hit, a node reference with `qn` set to the name of the hit, `file` set to the file of its group, and `line` set to its line SHALL name that node, unless two nodes of the group have the same name and the same line. The 1 MiB cap SHALL apply to a `brief` result: the server SHALL cut it at the last whole hit and set `truncated` true.
 
 #### Scenario: Brief callers
 - **WHEN** `HeadlessRenderer.__init__` at line 156 of `src/skinny/headless.py` has a `CALLS` edge to a node, and `render_linear` at line 90 of `src/skinny/pbrt/parity.py` has a `USAGE` edge with the name of that node
@@ -72,6 +72,18 @@ In the `brief` shape of `search_nodes`, `callers`, `callees`, and `impact`, the 
 #### Scenario: Caller at module level
 - **WHEN** the module-level code of `tools/run.py` calls a function, and a client calls `callers` of that function with `shape` `brief`
 - **THEN** the group of `tools/run.py` has the hit `["<module>",1]`
+
+#### Scenario: Every hit names its node
+- **WHEN** a client takes each hit of a `brief` answer and calls `get_node` with `qn` set to the name of the hit, `file` set to the file of its group, and `line` set to its line
+- **THEN** each call returns exactly the node of the hit, also for a Folder hit, for a function `run` next to a method `A.run` in the same file, and for a property getter and setter of one name
+
+#### Scenario: Brief answer over the size cap
+- **WHEN** a `brief` answer of `search_nodes` would hold more than 1 MiB
+- **THEN** the result holds at most 1 MiB, ends at a whole hit, and has `truncated` true
+
+#### Scenario: Suffix with many similar names
+- **WHEN** one node has the qualified name `a.f`, 10,001 nodes have qualified names that start with `big.f_`, and a client calls `callers` with `qn` `f`
+- **THEN** the result is the result of `callers` with the id of `a.f`
 
 ### Requirement: Search order, total, and data files
 `search_nodes` SHALL return the matches of the request in this order: the nodes whose name equals the query, then the nodes whose name starts with the query, then the other matches. Inside each part the order SHALL be the byte order of the qualified name, then the node id. `kinds`, `file_prefix`, `field`, and `mode` SHALL select the matches before the order applies. A result that `limit` cuts SHALL carry `total`: the number of matches, which the server SHALL stop counting at 10,000. When the request has no `kinds` and no `file_prefix`, and `include_data` is not `true`, a node of a file of a data row SHALL NOT be a match, except a File node or a Folder node. `limit`, `truncated`, and `total` SHALL apply to the matches after that rule.
@@ -95,7 +107,7 @@ In the `brief` shape of `search_nodes`, `callers`, `callees`, and `impact`, the 
 - **THEN** the result holds the 5 functions, `truncated` is false, and the result has no `total`
 
 ### Requirement: Commit subjects in history
-The `history` result SHALL carry `commits`: an object that maps the full sha of each commit of the page to `subject` and `date`. `subject` SHALL be the first line of the commit message, cut at 72 characters. `date` SHALL be the committer date as `YYYY-MM-DD`.
+The `history` result SHALL carry `commits`: an object that maps the full sha of each commit of the page to `subject` and `date`. `subject` SHALL be the subject of the commit as git gives it with `%s` (the first paragraph of the message on one line), cut at 72 characters. After the 1 MiB cap cuts the items, `commits` SHALL hold only the commits of the items that stay. `date` SHALL be the committer date as `YYYY-MM-DD`.
 
 #### Scenario: History page
 - **WHEN** a client calls `history` with `name` `select_backend`, and the page has items of four commits

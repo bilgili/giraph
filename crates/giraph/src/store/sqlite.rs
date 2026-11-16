@@ -176,7 +176,14 @@ fn push_node_where(q: &mut QueryBuilder<Sqlite>, nq: &NodeQuery) {
             Match::Exact => q.push(col).push(" = ").push_bind(nq.text.clone()),
             // An empty text is a prefix and a substring of every value, as
             // in Rust; do not rely on what `instr` gives for it.
-            Match::Prefix | Match::Substring if nq.text.is_empty() => q.push("1"),
+            Match::Prefix | Match::Substring | Match::Suffix if nq.text.is_empty() => q.push("1"),
+            // Bytes, not characters: `substr` and `length` of a BLOB count bytes.
+            Match::Suffix => q
+                .push(format!("substr(CAST({col} AS BLOB), -length(CAST("))
+                .push_bind(nq.text.clone())
+                .push(" AS BLOB))) = CAST(")
+                .push_bind(nq.text.clone())
+                .push(" AS BLOB)"),
             Match::Prefix => q
                 .push(format!("instr({col}, "))
                 .push_bind(nq.text.clone())

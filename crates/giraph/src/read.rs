@@ -53,8 +53,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Field {
     Qn,
     Name,
-    /// `qn` or `name` (query-answer-economy D3): `Exact` and `Prefix` match
-    /// either field, `Substring` matches `qn`.
+    /// `qn` or `name` (query-answer-economy D3): `Exact`, `Prefix`, and
+    /// `Suffix` match either field, `Substring` matches `qn`.
     Any,
 }
 
@@ -63,6 +63,8 @@ pub enum Match {
     Exact,
     Prefix,
     Substring,
+    /// The value ends with the text (query-answer-economy D2 step 2).
+    Suffix,
 }
 
 /// `find_nodes` and `count_nodes` arguments. Matching is byte-exact (no
@@ -96,6 +98,7 @@ impl NodeQuery {
             Match::Exact => v == self.text,
             Match::Prefix => v.starts_with(&self.text),
             Match::Substring => v.contains(&self.text),
+            Match::Suffix => v.ends_with(&self.text),
         };
         let hit = match (self.field, self.mode) {
             (Field::Qn, _) | (Field::Any, Match::Substring) => one(&n.qn),

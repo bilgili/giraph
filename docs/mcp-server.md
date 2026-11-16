@@ -53,13 +53,13 @@ Each tool accepts only the arguments of its input schema. Each input schema has 
 
 Any other mix of `id`, `qn`, `file`, `kind`, and `line` is a tool error. An edge kind in `kind`, such as `CALLS`, is a tool error that names `kinds`.
 
-The candidates of a `qn` are the nodes whose `qn` equals the text and that pass `file`, `kind`, and `line`. When no node passes, the candidates are the nodes whose `qn` ends with `.` and the text and that pass the same arguments. So the import path `skinny.gfx.resources.Buffer` finds the node `src.skinny.gfx.resources.Buffer`. With no `file` and no `kind`, a node of a data file is no candidate. One candidate is the target. No candidate is the error `no node for qn <text>`. More than one candidate is the error `qn <text> matches <n> nodes`, with the first 10 candidates as `{qn, kind, file, line}` in `qn` order. Add `file`, `kind`, or `line` to select one. `line` separates two nodes of one `qn` in one file, such as a property getter and its setter. A read that finds more than 10,000 nodes is the error `too many matches for <text>; add file`.
+The candidates of a `qn` are the nodes whose `qn` equals the text and that pass `file`, `kind`, and `line`. With `file`, a node whose name inside the file (the name of a `brief` hit) equals the text is also a candidate. `file` matches the file of a node and the partition `<dir>/` of a `Folder` node. When no node passes, the candidates are the nodes whose `qn` ends with `.` and the text and that pass the same arguments. The store selects these nodes by a suffix match, so nodes that only contain the text do not count. So the import path `skinny.gfx.resources.Buffer` finds the node `src.skinny.gfx.resources.Buffer`. With no `file` and no `kind`, a node of a data file is no candidate. One candidate is the target. No candidate is the error `no node for qn <text>`. More than one candidate is the error `qn <text> matches <n> nodes`, with the first 10 candidates as `{qn, kind, file, line}` in `qn` order. Add `file`, `kind`, or `line` to select one. `line` separates two nodes of one `qn` in one file, such as a property getter and its setter. A read that finds more than 10,000 nodes is the error `too many matches for <text>; add file`.
 
 `get_node` with `qn` uses the same candidates and returns all of them.
 
 ## The brief shape
 
-`shape: brief` of `search_nodes`, `callers`, `callees`, and `impact` gives `groups` in place of `items`. The other top-level fields of the tool stay. Each group is `{file, hits}`; the file of a `Folder` node is `<dir>/`. The groups are in the byte order of `file`. The hits of a group are in the order of line, then name. A hit is a list: the name of the node inside its file (the `qn` rule of `commit_changes`, for example `HeadlessRenderer.__init__`), the first line of the node, and then the value of the tool. The file module and the `File` node have the name `<module>`. A `brief` result holds no node id. `limit` counts hits.
+`shape: brief` of `search_nodes`, `callers`, `callees`, and `impact` gives `groups` in place of `items`. The other top-level fields of the tool stay. Each group is `{file, hits}`; the file of a `Folder` node is `<dir>/`. The groups are in the byte order of `file`. The hits of a group are in the order of line, then name. A hit is a list: the name of the node inside its file (the `qn` rule of `commit_changes`, for example `HeadlessRenderer.__init__`), the first line of the node, and then the value of the tool. The file module has the name `<module>`, and the `File` node has the name `<file>`. A `brief` result holds no node id. `limit` counts hits. The 1 MiB limit of a result applies: the server removes whole hits from the end of the answer until it fits, removes empty groups, and sets `truncated: true`.
 
 Example: `callers` with `include_unproven: true` and `shape: brief`:
 
@@ -70,7 +70,7 @@ Example: `callers` with `include_unproven: true` and `shape: brief`:
 ], "truncated": false}
 ```
 
-To ask about a hit, give its name as `qn` and its group as `file`, for example `callees` with `qn: "HeadlessRenderer.__init__"` and `file: "src/skinny/headless.py"`. Add `line` when two hits of the group have one name. For a `<module>` hit, give `file` and `kind: "Module"`.
+To ask about a hit, give its name as `qn`, its group as `file`, and its line as `line`. For example, call `callees` with `qn: "HeadlessRenderer.__init__"`, `file: "src/skinny/headless.py"`, and `line: 156`. Always give `line`: two nodes of one file can have the same name, also when only one of them is in the group. For a `<module>` hit, give `file` and `kind: "Module"`. For a `<file>` hit, give `file` and `kind: "File"`. Only two nodes with the same name on the same line of one file stay ambiguous; the error lists both.
 
 ## Limits
 

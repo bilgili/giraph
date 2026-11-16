@@ -606,3 +606,222 @@ fn file_graph_dep_count_and_edge_files() {
         assert_eq!(v["deps"], json!({"count": 1}), "{v}");
     }
 }
+
+/// The failures of the follow-up loop over `calls`: each hit of the `brief`
+/// answer, as `get_node {qn: name, file: group, line}` (`<module>` and
+/// `<file>` as the form `{file, kind}`), must name exactly one node, and
+/// that node must be a node of the `full` answer at that partition and line.
+async fn follow_up<R: GraphRead>(r: &mut R, calls: &[(&str, Value)]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (tool, args) in calls {
+        let mut a = args.clone();
+        a["shape"] = json!("brief");
+        let brief = tools::call(r, tool, a.as_object().unwrap()).await.unwrap();
+        a["shape"] = json!("full");
+        let full = tools::call(r, tool, a.as_object().unwrap()).await.unwrap();
+        let nodes: Vec<Value> = full["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i.get("node").cloned().or_else(|| i.get("qn").map(|_| i.clone())))
+            .collect();
+        let part = |n: &Value| match n["kind"].as_str() {
+            Some("Folder") => format!("{}/", n["file"].as_str().unwrap()),
+            _ => n["file"].as_str().unwrap().to_owned(),
+        };
+        for g in brief["groups"].as_array().unwrap() {
+            let file = g["file"].as_str().unwrap();
+            for h in g["hits"].as_array().unwrap() {
+                let (name, line) = (h[0].as_str().unwrap(), h[1].as_u64().unwrap());
+                let got: Vec<String> = match name {
+                    "<module>" | "<file>" => {
+                        let kind = if name == "<module>" { Kind::Module } else { Kind::File };
+                        let rf = giraph::query::NodeRef::File {
+                            file: file.to_owned(),
+                            kind,
+                        };
+                        match giraph::query::node_ref(r, rf).await {
+                            Ok(id) => vec![id.to_string()],
+                            Err(e) => vec![format!("error: {e}")],
+                        }
+                    }
+                    _ => {
+                        let q = json!({"qn": name, "file": file, "line": line});
+                        match tools::call(r, "get_node", q.as_object().unwrap()).await {
+                            Ok(v) => v["items"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|i| i["node"]["id"].as_str().unwrap().to_owned())
+                                .collect(),
+                            Err(e) => vec![format!("error: {}", e.0)],
+                        }
+                    }
+                };
+                let fits = |id: &String| {
+                    nodes
+                        .iter()
+                        .any(|n| n["id"] == json!(id) && part(n) == file && n["span"][0] == json!(line))
+                };
+                if got.len() != 1 || !fits(&got[0]) {
+                    bad.push(format!("{tool} {args}: hit {h} of {file} -> {got:?}"));
+                }
+            }
+        }
+    }
+    bad
+}
+
+/// Spec scenario "Every hit names its node" (D2 with `file`, D4): a Folder
+/// hit, a function `run` next to `A.run` and `B.A.run`, a getter and a
+/// setter of one name, a test function with the name of its module, a root
+/// file whose definition scope is empty, `<module>`, and `<file>`; on the
+/// plain graph, `memory`, and `sqlite`.
+#[test]
+fn every_brief_hit_names_its_node() {
+    let helper = func("util.py", "util.helper", 1);
+    let u_mod = module("util.py");
+    let jobs = module("app/jobs.py");
+    let jobs_file = node(Kind::File, "app/jobs.py", "app/jobs.py.__file__", "", 1);
+    let a_run = node(Kind::Method, "app/jobs.py", "app.jobs.A.run", "(self)", 5);
+    let ba_run = node(Kind::Method, "app/jobs.py", "app.jobs.B.A.run", "(self)", 12);
+    let run_f = func("app/jobs.py", "app.jobs.run", 20);
+    let w_mod = module("widget.py");
+    let getter = node(Kind::Method, "widget.py", "widget.Widget.x", "(self)", 8);
+    let setter = node(Kind::Method, "widget.py", "widget.Widget.x", "(self, v)", 12);
+    let t_mod = module("tests/test_x.py");
+    let t_fn = func("tests/test_x.py", "tests.test_x.test_x", 4);
+    let ts_mod = node(Kind::Module, "index.ts", "index", "", 1);
+    let ts_f = func("index.ts", "f", 2);
+    let folder = node(Kind::Folder, "go/widget", "go.widget", "", 0);
+    let go_f = func("go/widget/w.go", "go.widget.Run", 3);
+    let callers = [&a_run, &ba_run, &run_f, &getter, &setter, &t_mod, &t_fn, &ts_f, &go_f];
+    let mut edges: Vec<Edge> = callers
+        .iter()
+        .map(|n| edge(EdgeKind::Calls, n, Target::Node(helper.id)))
+        .collect();
+    edges.push(edge(EdgeKind::Contains, &folder, Target::Node(go_f.id)));
+    edges.push(edge(EdgeKind::Contains, &jobs_file, Target::Node(run_f.id)));
+    edges.push(edge(EdgeKind::Usage, &jobs, Target::Name("helper".into())));
+    let mut all = vec![&helper, &u_mod, &jobs, &jobs_file, &w_mod, &ts_mod, &folder];
+    all.extend(callers);
+    let g = graph(&all, edges);
+    let calls = [
+        ("search_nodes", json!({"query": "", "mode": "prefix", "limit": 500})),
+        (
+            "callers",
+            json!({"id": id(&helper), "include_unproven": true, "limit": 500}),
+        ),
+        ("callees", json!({"id": id(&run_f)})),
+        (
+            "impact",
+            json!({"id": id(&helper), "kinds": [], "include_unproven": true, "depth": 2}),
+        ),
+    ];
+    // Without `line`: the name inside the file wins over a QN suffix.
+    let r = on_all(
+        &g,
+        &[
+            ("get_node", json!({"qn": "run", "file": "app/jobs.py"})),
+            ("get_node", json!({"qn": "test_x", "file": "tests/test_x.py"})),
+            ("get_node", json!({"qn": "go.widget", "file": "go/widget/"})),
+            ("get_node", json!({"qn": "A.run", "file": "app/jobs.py"})),
+        ],
+    );
+    for (a, n) in r.iter().zip([&run_f, &t_fn, &folder, &a_run]) {
+        let items = ok(a)["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{:?}", a);
+        assert_eq!(items[0]["node"]["id"], json!(id(n)));
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mem = MemStore::default();
+    let sql = SqliteStore::open(&tmp.path().join("index"), &ConnectOptions::default()).unwrap();
+    block_on(async {
+        let mut plain = &g;
+        assert_eq!(follow_up(&mut plain, &calls).await, Vec::<String>::new(), "plain");
+        reset(&mem, &slot("f"), "g1", &folded(&g, 1)).await.unwrap();
+        let bad = follow_up(&mut mem.read(&slot("f")).await.unwrap(), &calls).await;
+        assert_eq!(bad, Vec::<String>::new(), "memory");
+        reset(&sql, &slot("f"), "g1", &folded(&g, 1)).await.unwrap();
+        let mut r = sql.read(&slot("f")).await.unwrap();
+        assert_eq!(follow_up(&mut r, &calls).await, Vec::<String>::new(), "sqlite");
+        // The File node is `<file>`, the file module `<module>` (m5).
+        let i = tools::call(
+            &mut r,
+            "impact",
+            json!({"id": id(&helper), "kinds": [], "include_unproven": true, "depth": 2, "shape": "brief"})
+                .as_object()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let jobs_hits = &i["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["file"] == json!("app/jobs.py"))
+            .unwrap()["hits"];
+        assert_eq!(jobs_hits[0], json!(["<file>", 1, 2]), "{i}");
+        assert_eq!(jobs_hits[1], json!(["<module>", 1, 1]), "{i}");
+        drop(r);
+        sql.close().await;
+    });
+}
+
+/// Spec scenario "Suffix with many similar names" (D2 step 2 as a store
+/// suffix match): nodes that only contain `.f` do not fill the read.
+#[test]
+fn suffix_read_ignores_names_that_only_contain_it() {
+    let a = func("a.py", "a.f", 1);
+    let caller = func("c.py", "c.go", 1);
+    let mut nodes: Vec<Node> = (0..10_001)
+        .map(|i| func("big.py", &format!("big.f_{i}"), i + 1))
+        .collect();
+    nodes.extend([a.clone(), caller.clone()]);
+    let g = graph(
+        &nodes.iter().collect::<Vec<_>>(),
+        vec![edge(EdgeKind::Calls, &caller, Target::Node(a.id))],
+    );
+    let r = on_all(
+        &g,
+        &[
+            ("callers", json!({"qn": "f"})),
+            ("callers", json!({"id": id(&a)})),
+            ("callers", json!({"qn": "f", "kind": "Function"})),
+            ("get_node", json!({"qn": "f"})),
+        ],
+    );
+    assert_eq!(ok(&r[0]), ok(&r[1]));
+    assert_eq!(ok(&r[2]), ok(&r[1]));
+    assert_eq!(ok(&r[3])["items"].as_array().unwrap().len(), 1);
+}
+
+/// Spec scenario "Brief answer over the size cap" (D4): `cap` cuts a
+/// `brief` answer at the last whole hit and sets `truncated`.
+#[test]
+fn brief_answer_over_the_cap() {
+    let long = "x".repeat(2_500);
+    let nodes: Vec<Node> = (0..500)
+        .map(|i| func("l.py", &format!("l.L{i:03}{long}"), i + 1))
+        .collect();
+    let g = graph(&nodes.iter().collect::<Vec<_>>(), vec![]);
+    block_on(async {
+        let mut r = &g;
+        let args = json!({"query": "L", "mode": "prefix", "limit": 500, "shape": "brief"});
+        let mut v = tools::call(&mut r, "search_nodes", args.as_object().unwrap())
+            .await
+            .unwrap();
+        assert!(
+            serde_json::to_vec(&v).unwrap().len() > tools::MAX_RESULT,
+            "the fixture is over the cap"
+        );
+        assert_eq!(v["truncated"], json!(false));
+        tools::cap(&mut v, tools::MAX_RESULT);
+        assert!(serde_json::to_vec(&v).unwrap().len() <= tools::MAX_RESULT);
+        assert_eq!(v["truncated"], json!(true));
+        let hits = v["groups"][0]["hits"].as_array().unwrap();
+        assert!(hits.len() > 300 && hits.len() < 500, "{}", hits.len());
+        assert!(hits.iter().all(|h| h.as_array().unwrap().len() == 3), "whole hits");
+        assert_eq!(hits.last().unwrap()[1], json!(hits.len()), "cut from the end");
+    });
+}

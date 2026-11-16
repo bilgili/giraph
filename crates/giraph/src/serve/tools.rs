@@ -63,7 +63,7 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "get_node",
-            "One node by id, or the nodes of a qualified name, with edge counts per kind. qn: exact, else the nodes whose qn ends with . and qn; file, kind, and line (the first line) filter both steps; with no file and no kind, no node of a data file.",
+            "One node by id, or the nodes of a qualified name, with edge counts per kind. qn: exact (with file, also the name inside the file, as in a brief hit), else the nodes whose qn ends with . and qn; file (a file, or <dir>/ for a folder), kind, and line (the first line) filter both steps; with no file and no kind, no node of a data file.",
             obj(
                 json!({"id": id, "qn": {"type": "string"}, "file": {"type": "string"}, "kind": kind, "line": line}),
                 &[],
@@ -71,7 +71,7 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "callers",
-            "CALLS edges to a node (proven); with include_unproven, USAGE edges whose name matches (unproven). The node: id; or qn (as in get_node) with optional file, kind, and line, which must name one node; or file with kind Module or File. shape \"names\": {kind, id, name, file} of the caller (kind: the edge kind), plus to_name for USAGE. shape \"brief\": groups [{file, hits: [[name inside the file, first line]]}], [name, line, \"?\"] for USAGE, no ids; ask about a hit again with qn: name and that file (<module>: file with kind Module).",
+            "CALLS edges to a node (proven); with include_unproven, USAGE edges whose name matches (unproven). The node: id; or qn (as in get_node) with optional file, kind, and line, which must name one node; or file with kind Module or File. shape \"names\": {kind, id, name, file} of the caller (kind: the edge kind), plus to_name for USAGE. shape \"brief\": groups [{file, hits: [[name inside the file, first line]]}], [name, line, \"?\"] for USAGE, no ids; ask about a hit again with qn: name, file: its group, and line: its line (<module>: file with kind Module; <file>: file with kind File).",
             obj(
                 node_ref(
                     json!({"include_unproven": {"type": "boolean", "default": false}, "limit": limit, "shape": hit_shape}),
@@ -207,6 +207,20 @@ pub fn history_json(h: &history::History) -> Value {
         })
         .collect();
     json!({"changes": {"items": items, "truncated": h.truncated}, "untagged": h.untagged, "commits": commits})
+}
+
+/// After `cap` cut the items of a `history` result, keep only the `commits`
+/// entries of the items that stay (query-answer-economy D8).
+pub fn keep_page_commits(v: &mut Value) {
+    let shas: std::collections::BTreeSet<String> = v["changes"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["commit"].as_str().map(str::to_owned))
+        .collect();
+    if let Some(c) = v.get_mut("commits").and_then(Value::as_object_mut) {
+        c.retain(|sha, _| shas.contains(sha));
+    }
 }
 
 /// `(rev, path, limit)` of a `commit_changes` call.
@@ -652,6 +666,9 @@ pub fn cap(v: &mut Value, max: usize) {
     if total <= max {
         return;
     }
+    if v.get("groups").is_some_and(Value::is_array) {
+        return cap_brief(v, max);
+    }
     let mut pages: Vec<&mut Map<String, Value>> = Vec::new();
     fn collect<'a>(v: &'a mut Value, out: &mut Vec<&'a mut Map<String, Value>>) {
         if let Value::Object(m) = v {
@@ -677,6 +694,45 @@ pub fn cap(v: &mut Value, max: usize) {
         };
         total = total.saturating_sub(serde_json::to_vec(&item).map_or(0, |b| b.len()) + 1);
         page.insert("truncated".into(), Value::Bool(true));
+    }
+}
+
+/// `cap` of a `brief` answer (query-answer-economy D4): whole hits from the
+/// end (the last hit of the last group, and an empty group with it), or the
+/// last `names` entry of `callees` when that list is longer, until it fits;
+/// top-level `truncated` true. The byte count is an estimate per removal and
+/// exact before it stops.
+fn cap_brief(v: &mut Value, max: usize) {
+    let size = |v: &Value| serde_json::to_vec(v).map_or(0, |b| b.len());
+    v["truncated"] = Value::Bool(true);
+    let mut total = size(v);
+    while total > max {
+        let hits: usize = v["groups"]
+            .as_array()
+            .map_or(0, |g| g.iter().map(|g| g["hits"].as_array().map_or(0, Vec::len)).sum());
+        let names = v.get("names").and_then(Value::as_array).map_or(0, Vec::len);
+        let removed = if names > hits {
+            v["names"].as_array_mut().and_then(Vec::pop).map(|n| size(&n))
+        } else {
+            let groups = v["groups"].as_array_mut().expect("groups");
+            let hit = groups
+                .last_mut()
+                .and_then(|g| g["hits"].as_array_mut())
+                .and_then(Vec::pop)
+                .map(|h| size(&h));
+            let empty = groups
+                .last()
+                .is_some_and(|g| g["hits"].as_array().is_none_or(Vec::is_empty));
+            match empty {
+                true => groups.pop().map(|g| size(&g) + hit.unwrap_or(0)),
+                false => hit,
+            }
+        };
+        let Some(removed) = removed else { return };
+        total = total.saturating_sub(removed + 1);
+        if total <= max {
+            total = size(v);
+        }
     }
 }
 
@@ -937,6 +993,55 @@ mod tests {
         assert_eq!(v["out_edges"], json!({"count": 0, "truncated": false}));
         assert_eq!(v["deps"], json!({"count": 3}), "query-answer-economy D5");
         assert_eq!(v["nodes"]["outline"]["Function"], json!({"f": 12}));
+    }
+
+    /// query-answer-economy D4, D8: the `names` list of `callees` is cut
+    /// when it is the longer list; after a cap of `history`, `commits` keeps
+    /// the commits of the items that stay.
+    #[test]
+    fn cap_of_brief_names_and_history_commits() {
+        let big = "n".repeat(10_000);
+        let names: Vec<Value> = (0..200).map(|i| json!(format!("{big}{i}"))).collect();
+        let mut v =
+            json!({"groups": [{"file": "a.py", "hits": [["f", 1], ["g", 2]]}], "names": names, "truncated": false});
+        cap(&mut v, MAX_RESULT);
+        assert!(serde_json::to_vec(&v).unwrap().len() <= MAX_RESULT);
+        assert_eq!(v["truncated"], json!(true));
+        assert_eq!(
+            v["groups"][0]["hits"].as_array().unwrap().len(),
+            2,
+            "the longer list goes first"
+        );
+        let n = v["names"].as_array().unwrap().len();
+        assert!(n > 90 && n < 200, "{n}");
+
+        let item = |c: &str| json!({"commit": c, "change": "changed", "file": big});
+        let commit = json!({"subject": "s", "date": "2026-01-01"});
+        let items: Vec<Value> = (0..300).map(|i| item(&format!("c{i}"))).collect();
+        let commits: Map<String, Value> = (0..300).map(|i| (format!("c{i}"), commit.clone())).collect();
+        let mut h = json!({"changes": {"items": items, "truncated": false}, "untagged": 0, "commits": commits});
+        cap(&mut h, MAX_RESULT);
+        keep_page_commits(&mut h);
+        let kept: Vec<&str> = h["changes"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["commit"].as_str().unwrap())
+            .collect();
+        assert!(kept.len() < 300);
+        assert_eq!(
+            h["commits"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            {
+                let mut k = kept.clone();
+                k.sort_unstable();
+                k
+            }
+        );
     }
 
     #[test]

@@ -188,9 +188,18 @@ pub async fn same_reads_probing<R: GraphRead>(r: &mut R, oracle: &Graph, extra: 
     texts.extend(["", "a", "zz"].map(String::from));
     for text in texts.iter().take(12) {
         let probe: String = text.chars().take(2).collect();
-        for t in [text.clone(), probe] {
+        // The last two characters, for `Suffix` (query-answer-economy D2).
+        let tail: String = text
+            .chars()
+            .rev()
+            .take(2)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        for t in [text.clone(), probe, tail] {
             for field in [Field::Qn, Field::Name, Field::Any] {
-                for mode in [Match::Exact, Match::Prefix, Match::Substring] {
+                for mode in [Match::Exact, Match::Prefix, Match::Substring, Match::Suffix] {
                     for (kinds, file_prefix, exclude_langs) in [
                         (vec![], None, vec![]),
                         (vec![Kind::Function, Kind::Class], Some("a".to_owned()), vec![]),

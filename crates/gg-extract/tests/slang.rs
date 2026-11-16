@@ -143,6 +143,42 @@ fn open_scope_and_open_export_flags() {
     assert_eq!(open("import b\nfloat g() { return 1.0; }\n"), (false, false));
     assert!(open("float x = import b;\n").0);
     assert_eq!(open("float x = __exported;\n"), (true, true));
+    // `slang-member-lookup` D3: `implementing` and `using` open the scope.
+    assert_eq!(open("implementing m;\n"), (true, false));
+    assert_eq!(open("implementing m;\nfloat g() { return 1.0; }\n"), (true, false));
+    assert_eq!(open("using namespace N;\n"), (true, false));
+    assert_eq!(open("float g() { using namespace N; return 1.0; }\n"), (true, false));
+}
+
+/// `slang-member-lookup` D3: the members without a def and the extensions.
+#[test]
+fn member_and_extension_facts() {
+    let src = "interface I { float pdf(); float twice() { return pdf(); } property float p { get; } associatedtype A; typealias T = float; };\n\
+               struct S { float decl(float x); float c<U>(U x); float v; float eval() { return 1.0; } };\n\
+               struct C {};\n\
+               extension S : C, IFoo<float> { float k() { return 1.0; } }\n\
+               extension S { property float q { get { return 1.0; } } }\n";
+    // `typealias` parses with an ERROR; the facts stay.
+    let f = extract("a.slang", src.as_bytes(), &QN).unwrap();
+    let members: Vec<(&str, &str)> = f.slang_members.iter().map(|(q, n)| (q.as_str(), n.as_str())).collect();
+    assert_eq!(
+        members,
+        [
+            ("a.I", "pdf"),
+            ("a.I", "p"),
+            ("a.I", "A"),
+            ("a.I", "T"),
+            ("a.S", "decl"),
+            ("a.S", "c"),
+            ("a.S", "q")
+        ]
+    );
+    let exts: Vec<(&str, Vec<&str>)> = f
+        .slang_extensions
+        .iter()
+        .map(|(q, b)| (q.as_str(), b.iter().map(String::as_str).collect()))
+        .collect();
+    assert_eq!(exts, [("a.S", vec!["C", "IFoo"]), ("a.S", vec![])]);
 }
 
 /// D4: conditional imports in every branch, dotted texts included, are

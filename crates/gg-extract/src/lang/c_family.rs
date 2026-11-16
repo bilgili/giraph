@@ -599,11 +599,15 @@ pub(crate) fn def_hook<'t>(ctx: &mut ExtractCtx<'t>, s: &mut DefWalk<'t>, node: 
     // A Slang `extension S { .. }` gives no def; its functions are Methods of
     // the extended type, as in a Rust `impl S` block (`slang-first-class`
     // D3). It is also a namespace kind, so the unified walk opens the call
-    // scope `S` and a call scope QN equals the def QN.
+    // scope `S` and a call scope QN equals the def QN. Its bases and its
+    // members without a def are resolver facts (`slang-member-lookup` D3).
     if lang == Lang::Slang
         && kind == "extension_specifier"
         && let Some(class_qn) = compute_class_qn(ctx, node, &ctx.enclosing_class_qn)
     {
+        let bases = base_classes(ctx, lang, node);
+        ctx.facts.slang_extensions.push((class_qn.clone(), bases));
+        slang_members(ctx, node, &class_qn);
         extract_class_methods(ctx, node, &class_qn);
         push_class_body_children(ctx, s, node, &Some(class_qn));
         return Flow::Handled;
@@ -822,6 +826,9 @@ fn emit_class_def(ctx: &mut ExtractCtx, node: Node, kind: &str, name: &str) {
     if label == "Enum" {
         extract_enum_members(ctx, node, Some(&class_qn));
     }
+    if lang == Lang::Slang {
+        slang_members(ctx, node, &class_qn);
+    }
     let methods_from = ctx.facts.defs.len();
     extract_class_methods(ctx, node, &class_qn);
     let fields_from = ctx.facts.defs.len();
@@ -887,6 +894,43 @@ fn base_classes(ctx: &ExtractCtx, lang: Lang, node: Node) -> Vec<String> {
         }
     }
     out
+}
+
+/// Slang (`slang-member-lookup` D3): the members of a type or `extension`
+/// body that give no def go to `FileFacts::slang_members`: a bodiless
+/// function declaration, a `property`, an `associatedtype`, a `typealias`
+/// (it parses as a field of the type `typealias`).
+fn slang_members(ctx: &mut ExtractCtx, node: Node, qn: &str) {
+    let Some(body) = find_class_body(Lang::Slang, node) else {
+        return;
+    };
+    let func = |m: Node| {
+        let mut d = m.child_by_field_name("declarator");
+        while let Some(n) = d {
+            if n.kind() == "function_declarator" {
+                return true;
+            }
+            d = n.child_by_field_name("declarator");
+        }
+        false
+    };
+    for m in members(body, Lang::Slang, true) {
+        let name = match m.kind() {
+            "field_declaration"
+                if m.child_by_field_name("type")
+                    .is_some_and(|t| text(ctx, t) == "typealias") =>
+            {
+                m.child_by_field_name("declarator")
+            }
+            "field_declaration" if func(m) => c_declarator_name(m),
+            "property_declaration" => find_child_by_kind(m, "identifier"),
+            "associatedtype_declaration" => find_child_by_kind(m, "type_identifier"),
+            _ => None,
+        };
+        if let Some(n) = name {
+            ctx.facts.slang_members.push((qn.to_owned(), text(ctx, n)));
+        }
+    }
 }
 
 /// `find_class_body` (extract_defs.c:8466), B1 branches.

@@ -42,8 +42,9 @@ enum At {
 ///   its index goes to `FileFacts::slang_modules`;
 /// - a top-level string import (`import_declaration`) keeps the generic import;
 /// - `slang_scope_open`: an `#include`, an `__include`, a string import, or
-///   any other import; `slang_exports_open`: an `__exported import`, an
-///   `#include`, an `__include`.
+///   any other import, an `implementing`, a `using` (`slang-member-lookup`
+///   D3); `slang_exports_open`: an `__exported import`, an `#include`, an
+///   `__include`.
 ///
 /// The grammar has no rule for an import in a conditional block or for
 /// `__include`: they parse as a `declaration` or `expression_statement`
@@ -118,6 +119,9 @@ fn slang_imports(ctx: &mut ExtractCtx) {
                     }
                 }
                 "__exported" | "__include" => (scope, exports) = (true, true),
+                // `implementing m;` joins the module `m`, `using` splices
+                // the names of a namespace (`slang-member-lookup` D3).
+                "implementing" | "using" => scope = true,
                 _ => {}
             },
             _ => descend = true,
@@ -167,8 +171,9 @@ pub static SPEC: LangSpec = LangSpec {
     resolver: Some(&crate::slang_resolve::SLANG_RESOLVER),
     // The hooks change the output of the generic table path (D3); 3:
     // qualified bases (`cpp-qualified-calls-and-bases` D3); 4: the
-    // first-party rules of `slang-first-class`.
-    version: 4,
+    // first-party rules of `slang-first-class`; 5: the resolver facts of
+    // `slang-member-lookup` D3.
+    version: 5,
     ..crate::rows_first_party::SLANG
 };
 

@@ -213,8 +213,18 @@ pub struct FileFacts {
     /// order (`slang-first-class` D4, resolver input). An `#include` and a
     /// string import are not module imports.
     pub slang_modules: Vec<usize>,
+    /// The Slang type members that give no def, as (type QN, name): a
+    /// bodiless function declaration, a `property`, an `associatedtype`, a
+    /// `typealias`, in a type or `extension` body (`slang-member-lookup` D3,
+    /// resolver input).
+    pub slang_members: Vec<(String, String)>,
+    /// Each Slang `extension`: the QN that scopes its methods and its base
+    /// names, reduced as `Def::bases` (`slang-member-lookup` D3, resolver
+    /// input).
+    pub slang_extensions: Vec<(String, Vec<String>)>,
     /// The Slang file brings in names the resolver does not follow: an
-    /// `#include`, an `__include`, a string import, any other import (D4).
+    /// `#include`, an `__include`, a string import, any other import (D4),
+    /// an `implementing`, a `using` (`slang-member-lookup` D3).
     pub slang_scope_open: bool,
     /// The Slang file exports names of other files: an `__exported import`,
     /// an `#include`, an `__include` (D4).

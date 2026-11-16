@@ -484,8 +484,10 @@ fn slang_nearer_module_wins_and_its_delete_reresolves_the_importer() {
 /// `slang-member-lookup` task 3.3 (design D7): a call in a method proves an
 /// imported free function; a new nearer module for an import of the file of
 /// a base adds a base member of the same name, so the call gives USAGE. The
-/// importer is re-resolved through the probe made for the base file;
-/// `fold_step` checks fold = full index at each commit.
+/// base file `s/b.slang` is in another directory than the caller (task 5.7),
+/// so the new path `s/c.slang` is a probe of the base file's directory only;
+/// the importer is re-resolved through it. `fold_step` checks fold = full
+/// index at each commit.
 #[test]
 fn slang_nearer_module_of_a_base_file_reresolves_the_method_call() {
     let old = tree(&[
@@ -493,21 +495,19 @@ fn slang_nearer_module_of_a_base_file_reresolves_the_method_call() {
             "s/cam/p.slang",
             "import b;\nimport h;\nstruct S : B { float eval() { return helper(); } };\n",
         ),
-        ("s/cam/b.slang", "import c;\nstruct B : C {};\n"),
-        ("s/c.slang", "struct C {};\n"),
+        ("s/b.slang", "import c;\nstruct B : C {};\n"),
+        ("c.slang", "struct C {};\n"),
         ("s/cam/h.slang", "float helper() { return 1.0; }\n"),
     ]);
     let eval = "s/cam/p.slang:s.cam.p.S.eval";
     let helper = "s/cam/h.slang:s.cam.h.helper";
     let g = build(&MemTree(old.clone())).unwrap();
     assert!(has(&g, EdgeKind::Calls, eval, helper), "{:?}", edges(&g));
-    assert!(
-        dep(&g, "s/cam/p.slang", "s/cam/c.slang"),
-        "the absent nearer probe of b"
-    );
+    assert!(dep(&g, "s/cam/p.slang", "s/c.slang"), "the absent nearer probe of b");
+    assert!(!dep(&g, "s/cam/p.slang", "s/cam/c.slang"), "p itself does not import c");
     let mut new = old.clone();
     new.insert(
-        "s/cam/c.slang".into(),
+        "s/c.slang".into(),
         b"struct C { float helper() { return 2.0; } };\n".to_vec(),
     );
     let f = fold_step(&old, &new);

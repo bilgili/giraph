@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: JavaScript resolution
-The TypeScript resolver SHALL resolve the files of the `javascript` row by the rules it applies to TypeScript files. For a file of the `javascript`, `typescript`, or `tsx` row, a top-level variable whose value is a `require` call with exactly one argument that is a string literal SHALL bind the module for an identifier, and SHALL bind each shorthand property and each renamed property of an object pattern to the export of that name. A `require` variable inside a function or a block SHALL bind no name of the module scope, and a call of a name that it binds SHALL give no proven target. Such a variable SHALL give no `Variable` node. A name that has both a definition of the module scope and an import binding SHALL give no proven target. A call of a parameter of an enclosing function SHALL give no proven target. A definition with the QN of a module-level name SHALL be a proven target only when a top-level statement declares that name, and a call of a name that an enclosing function body or block declares SHALL give the definition of that declaration or no proven target.
+The TypeScript resolver SHALL resolve the files of the `javascript` row by the rules it applies to TypeScript files. For a file of the `javascript`, `typescript`, or `tsx` row, a top-level variable whose value is a `require` call with exactly one argument that is a string literal SHALL bind the module for an identifier, and SHALL bind each shorthand property and each renamed property of an object pattern to the export of that name. A `require` variable inside a function or a block SHALL bind no name of the module scope, and a call of a name that it binds SHALL give no proven target. Such a variable SHALL give no `Variable` node. A name that a top-level statement declares with its own definition and that also has an import binding SHALL give no proven target. A call of a parameter of an enclosing function SHALL give no proven target. A definition with the QN of a module-level name SHALL be a proven target only when a top-level statement declares that name and that definition belongs to the declaring node; a call of a name that an enclosing function body, block, `catch` clause, `for` header, or named expression declares SHALL give the definition of that declaring node or no proven target.
 
 The `javascript` row SHALL record `module.exports = { .. }`, `module.exports = f`, `module.exports.a = x`, and `exports.a = x` at the top level as exports of the module, in source order. A statement `module.exports = ..` SHALL remove each CommonJS export of an earlier statement. `exports.a = x` SHALL NOT be an export in a file that has a statement `module.exports = ..`. A file SHALL be a CommonJS file when it writes to `module.exports` or to a member of `module.exports` or `exports` at any depth, or calls `Object.assign` on one of them. In a CommonJS file, a top-level definition SHALL be an export only when a statement exports it, and an ES `export` declaration SHALL be such a statement. A call of a name that a `require` binds to a module SHALL give a `CALLS` edge to the function that the module assigns to `module.exports`, and to nothing else.
 
@@ -85,3 +85,15 @@ The candidates of a module path SHALL be, in this order: the path itself with a 
 #### Scenario: Block declaration hides a module name
 - **WHEN** `b.js` defines `function f() {}` and `function g() { const f = make(); f(); }`
 - **THEN** the call `f()` in `g` gives no `CALLS` edge
+
+#### Scenario: Declaration without its own definition
+- **WHEN** `a.js` contains `const h = function () {};`, `const o = { h(a) {} };`, and `function go() { h(); }`
+- **THEN** the call `h()` gives no `CALLS` edge
+
+#### Scenario: Import beside a nested definition
+- **WHEN** `a.js` contains `import { h } from './d';`, `function f() { function h() {} }`, and `function g() { h(); }`, and `d.js` exports `function h() {}`
+- **THEN** the call `h()` in `g` gives a `CALLS` edge to the node of `h` in `d.js`
+
+#### Scenario: Anonymous class body
+- **WHEN** `a.js` contains `const X = class { m(){ function h(){} h(); } }; const o = {h(){}};` on one line
+- **THEN** the call `h()` gives no `CALLS` edge

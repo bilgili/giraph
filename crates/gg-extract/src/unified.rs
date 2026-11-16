@@ -10,7 +10,7 @@
 //! infra bindings), and the lexical-binding table that only feeds the dropped
 //! semantic pass (`cbm_finalize_lexical_usages`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
@@ -34,7 +34,7 @@ struct Scope {
     qn: Option<String>,
     prev_func: String,
     prev_class: Option<String>,
-    prev_params: usize,
+    prev_bindings: usize,
 }
 
 /// `OS_TYPE_MAP_CAP` (extract_unified.h:26).
@@ -91,8 +91,12 @@ pub struct Walk {
     scopes: Vec<Scope>,
     pub enclosing_func_qn: String,
     pub enclosing_class_qn: Option<String>,
-    /// The open bindings of the function and block frames, outermost first.
-    params: Vec<(String, Binding)>,
+    /// The names of the open bindings of the function and block frames, in
+    /// push order: a frame pops back to its mark.
+    bindings: Vec<String>,
+    /// The open bindings per name, innermost last (`javascript-resolver`
+    /// D9): one lookup per call site, whatever the number of open bindings.
+    by_name: HashMap<String, Vec<Binding>>,
     /// The open parameter bindings per name (no block declaration).
     param_counts: BTreeMap<String, u32>,
     /// ObjectScript variable types (`WalkState.os_type_map`); empty for every other row.
@@ -191,7 +195,7 @@ impl Walk {
             qn: qn.clone(),
             prev_func: self.enclosing_func_qn.clone(),
             prev_class: self.enclosing_class_qn.clone(),
-            prev_params: self.params.len(),
+            prev_bindings: self.bindings.len(),
         });
         match kind {
             ScopeKind::Func => self.enclosing_func_qn = qn.unwrap_or_default(),
@@ -206,9 +210,10 @@ impl Walk {
             let f = self.scopes.pop().expect("checked non-empty");
             self.enclosing_func_qn = f.prev_func;
             self.enclosing_class_qn = f.prev_class;
-            while self.params.len() > f.prev_params {
-                let (name, b) = self.params.pop().expect("checked length");
-                if b == Binding::Param
+            while self.bindings.len() > f.prev_bindings {
+                let name = self.bindings.pop().expect("checked length");
+                let b = self.by_name.get_mut(&name).and_then(Vec::pop);
+                if b == Some(Binding::Param)
                     && let Some(c) = self.param_counts.get_mut(&name)
                 {
                     *c = c.saturating_sub(1);
@@ -237,22 +242,26 @@ impl Walk {
             return;
         }
         *self.param_counts.entry(name.clone()).or_default() += 1;
-        self.params.push((name, Binding::Param));
+        self.push_binding(name, Binding::Param);
     }
 
-    /// A name that the block of the top frame declares (`javascript-resolver`
-    /// D8), with the QN of its definition when it has one. It is no
-    /// parameter: `param_is_bound` does not see it.
+    fn push_binding(&mut self, name: String, b: Binding) {
+        self.by_name.entry(name.clone()).or_default().push(b);
+        self.bindings.push(name);
+    }
+
+    /// A name that the top frame declares (`javascript-resolver` D9), with
+    /// the QN of its definition when it has one. It is no parameter:
+    /// `param_is_bound` does not see it.
     pub fn bind_decl(&mut self, name: String, qn: Option<String>) {
         if !self.scopes.is_empty() && !name.is_empty() {
-            self.params.push((name, Binding::Decl(qn)));
+            self.push_binding(name, Binding::Decl(qn));
         }
     }
 
-    /// The innermost open binding of `name`. ponytail: a linear scan of the
-    /// open bindings; a map of stacks if deep nesting gets slow.
+    /// The innermost open binding of `name`.
     pub fn binding(&self, name: &str) -> Option<&Binding> {
-        self.params.iter().rev().find(|(n, _)| n == name).map(|(_, b)| b)
+        self.by_name.get(name).and_then(|v| v.last())
     }
 
     /// Whether a function frame is open (OCaml `outer_func_only`).
@@ -413,7 +422,8 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         scopes: Vec::new(),
         enclosing_func_qn: ctx.facts.module_qn.clone(),
         enclosing_class_qn: None,
-        params: Vec::new(),
+        bindings: Vec::new(),
+        by_name: HashMap::new(),
         param_counts: BTreeMap::new(),
         type_map: TypeMap::default(),
         py_scope_bindings: Vec::new(),

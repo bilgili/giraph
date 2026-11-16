@@ -293,7 +293,11 @@ pub enum EsNsFact {
     /// `declare` (`javascript-resolver` D8). An object-literal method and a
     /// function nested in a function also get the QN of a top-level name,
     /// but no such fact.
-    Decl { name: String },
+    /// `own`: the declaring node has its own Function or Class definition
+    /// with the QN of the top-level name (a function or class declaration, a
+    /// declarator whose value has one). Only such a fact proves; every fact
+    /// hides the name.
+    Decl { name: String, own: bool },
 }
 
 /// The CommonJS mark of a `javascript` file (`javascript-resolver` D4): the

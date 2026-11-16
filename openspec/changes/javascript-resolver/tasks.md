@@ -42,3 +42,23 @@
 - [x] 6.5 Bind the declarations of a block in the walk, and prove a call from `Call::local_def_qn` (design D9).
 - [x] 6.6 Measure again, and record the result and the known limits in `design.md`, `PORTING.md`, and `CHANGELOG.md`.
 - [x] 6.7 Run the four checks.
+
+## 7. Re-review fixes (Opus review of `e338f91`)
+
+- [x] 7.1 Write the probes first: a declaration without its own definition, the implicit export of one, an anonymous class body, a class merged with a namespace, a namespace `export`, a `catch` parameter, a `for` header, the own name of an expression, an import beside a nested definition, and the one-line bundle timing.
+- [x] 7.2 Record the node of each `Function` and `Class` definition in `ExtractCtx::def_nodes`. Give `EsNsFact::Decl` the flag `own` from that map (M1).
+- [x] 7.3 Take the QN of a block declaration from `def_nodes`. Remove the line check and the class guard (M2).
+- [x] 7.4 Look up a walk binding in O(1) through a map from a name to a stack (M3).
+- [x] 7.5 Bind `export` declarations of a block, `catch` parameters, `for` header variables, and the own name of a function or class expression (m1).
+- [x] 7.6 Read the import binding when no top-level statement declares the name (m2).
+- [x] 7.7 Port the property test `js_fold_equals_index` to `crates/giraph/src/graph/incremental_js_tests.rs`.
+- [x] 7.8 Measure the three repositories against `995b38b` and `e338f91`. Results, `JS-family CALLS`:
+
+  | Repository | `995b38b` | `e338f91` | now | lost from `995b38b` | gained |
+  |---|---|---|---|---|---|
+  | lse-terminal | 5309 | 5246 | 5246 | 64 | 1 |
+  | TencentDB-Agent-Memory | 8448 | 8439 | 8441 | 9 | 2 |
+  | rea | 12419 | 12413 | 12419 | 6 | 6 |
+
+  The fix loses no edge of `e338f91`. Each of the 8 new edges is a call in an object-literal member that wraps its imported namesake (m2).
+- [x] 7.9 Run the four checks.

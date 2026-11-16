@@ -39,7 +39,7 @@ use serde_json::Value;
 use crate::resolve::{
     Lang, Lookup, MAX_DEPTH, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn,
 };
-use crate::{EsNsFact, FileFacts, Import, Kind, kind_for_label};
+use crate::{EsNsFact, FileFacts, Import};
 
 pub(crate) struct TsResolver;
 
@@ -201,24 +201,25 @@ fn import_binding<'f>(f: &'f FileFacts, name: &str) -> Option<(&'f String, &'f O
     })
 }
 
-/// A definition (no Module) with the QN of the top-level name `name`.
-fn has_top_def(f: &FileFacts, name: &str) -> bool {
-    let qn = top_qn(f, name);
-    f.defs
-        .iter()
-        .any(|d| d.qn == qn && kind_for_label(&d.label).is_some_and(|k| k != Kind::Module))
+/// How a top-level statement declares `name` (`javascript-resolver` D8):
+/// `None` when none does; `Some(true)` when one of them has its own
+/// definition with the top-level QN; `Some(false)` when every one lacks it
+/// (a function expression, a destructuring, a `declare const`). An
+/// object-literal method or a function nested in a function gets the
+/// top-level QN with no declaration.
+fn declared(f: &FileFacts, name: &str) -> Option<bool> {
+    f.es_namespace.iter().fold(None, |acc, n| match n {
+        EsNsFact::Decl { name: d, own } if d == name => Some(acc == Some(true) || *own),
+        _ => acc,
+    })
 }
 
-/// The own definition `name` of the module scope of `f`: the one key with
-/// its top-level QN, when a top-level statement declares the name
-/// (`javascript-resolver` D8). An object-literal method or a function
-/// nested in a function also gets that QN, but no declaration.
+/// The definition that `name` proves at the module scope of `f`: the one
+/// key with its top-level QN, when a declaration owns a definition (D8).
 fn own_def(f: &FileFacts, name: &str) -> Option<Val> {
-    let declared = f
-        .es_namespace
-        .iter()
-        .any(|n| matches!(n, EsNsFact::Decl { name: d } if d == name));
-    declared.then(|| def_val(f, &top_qn(f, name))).flatten()
+    (declared(f, name) == Some(true))
+        .then(|| def_val(f, &top_qn(f, name)))
+        .flatten()
 }
 
 /// The single wildcard or exact match of `spec` in `paths` (TS rule).
@@ -349,11 +350,19 @@ impl Ts<'_> {
             return Lookup::Bound(None);
         };
         let bound = import_binding(&f, name);
-        if has_top_def(&f, name) {
+        let decl = declared(&f, name);
+        // W1: a declaration that owns a definition and an import binding of
+        // one name prove nothing.
+        if decl == Some(true) {
             return Lookup::Bound(own_def(&f, name).filter(|_| bound.is_none()));
         }
+        // m2: a definition with no own declaration (nested, an
+        // object-literal member) does not hide the import.
         let Some((module, member)) = bound else {
-            return Lookup::Unbound;
+            return match decl {
+                Some(_) => Lookup::Bound(None),
+                None => Lookup::Unbound,
+            };
         };
         let v = self.module_val(file, module).and_then(|m| match member {
             None => Some(Val::Module(m)),

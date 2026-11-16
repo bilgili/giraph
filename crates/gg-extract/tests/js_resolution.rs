@@ -381,20 +381,26 @@ fn require_bindings_give_no_variable_in_each_row() {
 
 const LOGGER_JS: &str = "function log(m) {}\nmodule.exports = { log };\n";
 
-/// W1: an object-literal method gets a QN of the module scope. A name with
-/// a definition and an import binding of the module scope proves nothing.
+/// W1, after the re-review (m2): an object-literal method gets a QN of the
+/// module scope but no declaration, and a method binds no name of its own.
+/// So `log` in it is the import: no self-edge, a proof to the logger.
 #[cfg(feature = "lang-javascript")]
 #[test]
 fn definition_and_import_binding_prove_nothing() {
+    let log = || Some("logger.js:logger.log".to_owned());
     let wrap = "const { log } = require('./logger');\nmodule.exports = {\n  log(msg) { log('[x] ' + msg); },\n};\n";
-    assert_eq!(all_targets(&[("wrap.js", wrap), ("logger.js", LOGGER_JS)]), [None]);
+    assert_eq!(all_targets(&[("wrap.js", wrap), ("logger.js", LOGGER_JS)]), [log()]);
     let wrap2 = "const { log } = require('./logger');\nconst api = { log: (m) => log(m) };\nfunction other() { log('y'); }\nmodule.exports = api;\n";
     assert_eq!(
         all_targets(&[("wrap2.js", wrap2), ("logger.js", LOGGER_JS)]),
-        [None, None]
+        [log(), log()]
     );
     let wrap3 = "import { log } from './logger';\nexport default { log(msg) { log(msg); } };\n";
-    assert_eq!(all_targets(&[("wrap3.js", wrap3), ("logger.js", LOGGER_JS)]), [None]);
+    assert_eq!(all_targets(&[("wrap3.js", wrap3), ("logger.js", LOGGER_JS)]), [log()]);
+    // W1 itself: a declaration that owns a definition and an import of one
+    // name prove nothing.
+    let clash = "import { log } from './logger';\nfunction log(m) {}\nfunction go() { log(1); }\n";
+    assert_eq!(all_targets(&[("clash.js", clash), ("logger.js", LOGGER_JS)]), [None]);
 }
 
 #[cfg(feature = "lang-typescript")]
@@ -406,10 +412,10 @@ fn definition_and_import_binding_prove_nothing_in_typescript() {
     for wrap in [req, es] {
         assert_eq!(
             all_targets(&[("wrap.ts", wrap), ("logger.ts", logger)]),
-            [None],
+            [Some("logger.ts:logger.log".to_owned())],
             "{wrap}"
         );
-        // The implicit export of `wrap.ts` has the same rule.
+        // The method is no implicit export of `wrap.ts`.
         let user = "const w = require('./wrap');\nfunction go() { w.log('a'); }\n";
         assert_eq!(
             all_targets(&[("user.ts", user), ("wrap.ts", wrap), ("logger.ts", logger)]),
@@ -757,14 +763,15 @@ fn top_level_declarations_stay_proven() {
 #[test]
 fn declaration_facts_in_each_row() {
     let js = "function f() {}\nfunction* gen() {}\nclass C {}\nconst g = () => {}, { a, b: [c, ...r] } = o;\nlet l;\nvar v = 1;\nexport function h() {}\nexport default function d() {}\nexport const e = 1;\nconst handlers = { fetch() {} };\nfunction outer() { function inner() {} }\n";
+    // `+`: the declaring node owns its definition (re-review M1).
     let want_js = [
-        "f", "gen", "C", "g", "a", "c", "r", "l", "v", "h", "d", "e", "handlers", "outer",
+        "f+", "gen+", "C+", "g+", "a", "c", "r", "l", "v", "h+", "d+", "e", "handlers", "outer+",
     ];
     let ts = format!(
         "{js}enum E {{}}\ninterface I {{}}\ntype T = 1;\nnamespace N {{ export function nf() {{}} }}\ndeclare function amb(): void;\nexport abstract class A {{}}\n"
     );
     let mut want_ts = want_js.to_vec();
-    want_ts.extend(["E", "I", "T", "N", "amb", "A"]);
+    want_ts.extend(["E+", "I+", "T+", "N", "amb+", "A+"]);
     let mut cases: Vec<(&str, String, &[&str])> = Vec::new();
     if cfg!(feature = "lang-javascript") {
         cases.push(("a.js", js.to_owned(), &want_js));
@@ -801,7 +808,7 @@ fn declaration_facts_in_each_row() {
             .es_namespace
             .into_iter()
             .filter_map(|n| match n {
-                gg_extract::EsNsFact::Decl { name } => Some(name),
+                gg_extract::EsNsFact::Decl { name, own } => Some(if own { format!("{name}+") } else { name }),
                 _ => None,
             })
             .collect();
@@ -831,13 +838,199 @@ fn exported_declarations_stay_proven() {
 /// D8 positive control: a function of a TypeScript namespace keeps its
 /// proof inside the namespace (the enclosing scope, not the module scope).
 /// The row gives `module M` no scope (a known limit), so `k` gets the QN of
-/// a top-level name with no declaration, and the call stays unproven.
+/// a top-level name; the body of `M` declares it, so the call proves that
+/// node (D9).
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn namespace_function_stays_proven() {
     let src = "namespace N {\n  function f() {}\n  export function g() { f(); function inner() {} inner(); }\n}\nmodule M { export function k() {} function j() { k(); } }\n";
     assert_eq!(
         all_targets(&[("n.ts", src)]),
-        [Some("n.ts:n.N.f".to_owned()), Some("n.ts:n.N.inner".to_owned()), None]
+        [
+            Some("n.ts:n.N.f".to_owned()),
+            Some("n.ts:n.N.inner".to_owned()),
+            Some("n.ts:n.k".to_owned())
+        ]
     );
+}
+
+// ---- re-review: the definitions pass owns "this node has a definition" ----
+
+/// M1: a declaration proves only its own definition. A top-level statement
+/// that declares the name but gives no definition (a function expression,
+/// a `declare const`, a destructuring, `let`) hides the name; an
+/// object-literal method of that name is no target.
+#[test]
+fn declaration_without_its_own_definition_proves_nothing() {
+    let mut cases: Vec<(&str, &str)> = Vec::new();
+    if cfg!(feature = "lang-javascript") {
+        cases.extend([
+            (
+                "a.js",
+                "const h = function () {};\nconst o = { h(a) {} };\nfunction go() { h(); }\n",
+            ),
+            (
+                "a.js",
+                "const { h } = obj;\nconst o = { h(u) {} };\nfunction go() { h(); }\n",
+            ),
+            ("a.js", "let h;\nconst o = { h(u) {} };\nfunction go() { h(); }\n"),
+            (
+                "a.js",
+                "var [h] = arr;\nconst o = { h(u) {} };\nfunction go() { h(); }\n",
+            ),
+            (
+                "a.js",
+                "const h = make();\nconst o = { h() {} };\nfunction go() { h(); }\n",
+            ),
+            (
+                "a.js",
+                "const { h } = obj;\nfunction f() { function h() {} }\nfunction go() { h(); }\n",
+            ),
+        ]);
+    }
+    if cfg!(feature = "lang-typescript") {
+        cases.extend([
+            (
+                "a.ts",
+                "declare const h: any;\nconst o = { h(u: string) {} };\nfunction go() { h(); }\n",
+            ),
+            (
+                "a.ts",
+                "type h = number;\nconst o = { h() {} };\nfunction go() { h(); }\n",
+            ),
+        ]);
+    }
+    for (p, src) in cases {
+        let calls = resolve(&[(p, src)]).calls;
+        let go: Vec<&Option<String>> = calls.iter().filter(|(c, _)| c == "h").map(|(_, t)| t).collect();
+        assert_eq!(go, [&None], "{src}");
+    }
+}
+
+/// M1 for the implicit export: `export const h = function () {}` exports
+/// no definition, so an object-literal method `h` is no export.
+#[cfg(feature = "lang-javascript")]
+#[test]
+fn implicit_export_needs_its_own_definition() {
+    let main = "import { h } from './a';\nfunction go() { h(); }\n";
+    for a in [
+        "export const h = function () {};\nconst o = { h(a) {} };\n",
+        "export let h;\nfunction f() { function h() {} }\n",
+        "export const { h } = obj;\nconst o = { h(u) {} };\n",
+    ] {
+        assert_eq!(target(&[("m.js", main), ("a.js", a)], "h"), None, "{a}");
+    }
+}
+
+/// m2: a nested definition with no declaration at the top level does not
+/// hide an import of the same name outside its scope.
+#[cfg(feature = "lang-javascript")]
+#[test]
+fn nested_definition_does_not_hide_an_import() {
+    let a = "import { h } from './d';\nfunction f() { function h() {} }\nfunction g() { h(); }\n";
+    let files = [("a.js", a), ("d.js", "export function h() {}\n")];
+    assert_eq!(target(&files, "h").as_deref(), Some("d.js:d.h"));
+}
+
+/// M2: a block in a class body has no definition, also in an anonymous
+/// class expression and in a class merged with a namespace; a definition
+/// on the same line is no target.
+#[test]
+fn class_body_blocks_never_carry_a_definition() {
+    let mut cases: Vec<(&str, &str)> = Vec::new();
+    if cfg!(feature = "lang-javascript") {
+        cases.extend([
+            (
+                "a.js",
+                "const X = class { m(){ function h(){} h(); } }; const o = {h(){}};\n",
+            ),
+            (
+                "a.js",
+                "foo(class { m(){ const h = () => 1; h(); } }); const o = {h: () => 2};\n",
+            ),
+            (
+                "a.js",
+                "const o = { k: class { m(){ function h(){} h(); } }, h(){} };\n",
+            ),
+            (
+                "a.js",
+                "class A { o = { m(){ function h(){} h(); } }; }\nfunction h(){}\n",
+            ),
+        ]);
+    }
+    if cfg!(feature = "lang-typescript") {
+        cases.push((
+            "a.ts",
+            "class C { m(){ function h(){} h(); } } namespace C { export function h(){} }\n",
+        ));
+    }
+    for (p, src) in cases {
+        let calls = resolve(&[(p, src)]).calls;
+        let hs: Vec<&Option<String>> = calls.iter().filter(|(c, _)| c == "h").map(|(_, t)| t).collect();
+        assert_eq!(hs, [&None], "{src}");
+    }
+}
+
+/// m1: an exported declaration of a namespace body binds in that body.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn namespace_export_binds_in_the_namespace() {
+    for src in [
+        "function h(a: number){}\nnamespace N { export function h(){} h(); }\n",
+        "function h(a: number){}\nnamespace N { export const h = () => 1; h(); }\n",
+    ] {
+        assert_eq!(target(&[("a.ts", src)], "h").as_deref(), Some("a.ts:a.N.h"), "{src}");
+    }
+}
+
+/// m1: a `catch` parameter, a `for` loop variable, and the own name of a
+/// function or class expression bind in their scope.
+#[cfg(feature = "lang-javascript")]
+#[test]
+fn catch_loop_and_expression_names_bind() {
+    for src in [
+        "function fetch(u){}\nfunction f(){ try {} catch (fetch) { fetch(); } }\n",
+        "function fetch(u){}\nfunction f(xs){ for (const fetch of xs) fetch(); }\n",
+        "function fetch(u){}\nfunction f(xs){ for (const fetch of xs) { fetch(); } }\n",
+        "function fetch(u){}\nfunction f(xs){ for (let fetch in xs) fetch(); }\n",
+        "function fetch(u){}\nfunction f(){ for (let fetch = 0; ; ) fetch(); }\n",
+        "function fetch(u){}\nconst x = function fetch(a, b){ fetch(); };\n",
+        "function fetch(u){}\nconst x = class fetch { m(){ fetch(); } };\n",
+    ] {
+        assert_eq!(target(&[("a.js", src)], "fetch"), None, "{src}");
+    }
+    // The own name of a function expression proves its own definition.
+    let src = "const x = function h(){ h(); };\n";
+    assert_eq!(target(&[("a.js", src)], "h").as_deref(), Some("a.js:a.h"));
+}
+
+/// M3: the block bindings of a one-line bundle cost a fixed time per
+/// definition. ponytail: a ratio of two sizes, not a wall-clock bound
+/// (calibrated in debug: the quadratic walk of `e338f91` gave 8.4x for 4x
+/// the size, so about 30x for 8x; the linear one gives about 8x).
+#[cfg(feature = "lang-javascript")]
+#[test]
+fn one_line_bundle_extracts_in_linear_time() {
+    let bundle = |n: usize| {
+        let parts: String = (0..n)
+            .map(|i| {
+                format!(
+                    "function f{i}(a){{var o={{m{i}_0(){{return 0}},m{i}_1(){{return 1}}}};if(a){{let t=a+1;g{}(t)}}f{}(a);fetch(a);return o}}",
+                    i % 97,
+                    (i * 7 + 1) % n
+                )
+            })
+            .collect();
+        format!("(function(){{{parts}}})();\n")
+    };
+    let time = |n: usize| {
+        let src = bundle(n);
+        let t = std::time::Instant::now();
+        let f = extract("bundle.js", src.as_bytes(), &QN).unwrap();
+        assert!(f.defs.len() > 3 * n);
+        t.elapsed().as_secs_f64()
+    };
+    time(500);
+    let (small, large) = (time(2000), time(16000));
+    assert!(large < 16.0 * small, "2000: {small:.3}s, 16000: {large:.3}s");
 }

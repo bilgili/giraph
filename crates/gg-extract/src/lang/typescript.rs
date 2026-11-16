@@ -218,9 +218,40 @@ fn pattern_names(ctx: &ExtractCtx, n: Node, out: &mut Vec<String>) {
 /// its own statements declare (D9).
 fn js_params(ctx: &ExtractCtx, walk: &mut Walk, node: Node) {
     let mut names = Vec::new();
-    if node.kind() == "statement_block" {
-        block_decls(ctx, walk, node);
-    } else if ctx.spec.function_node_types.contains(&node.kind()) {
+    // m1: the names a `catch`, a `for` header, and a function or class
+    // expression bind in their own frame (`javascript-resolver` D9).
+    let mut decls = Vec::new();
+    match node.kind() {
+        "statement_block" => block_decls(ctx, walk, node),
+        "catch_clause" => decls.extend(node.child_by_field_name("parameter")),
+        "for_in_statement" if node.child_by_field_name("kind").is_some() => {
+            decls.extend(node.child_by_field_name("left"))
+        }
+        "for_statement" => {
+            if let Some(init) = node.child_by_field_name("initializer") {
+                let mut out = Vec::new();
+                stmt_decls(ctx, init, false, &mut out);
+                for (n, _) in out {
+                    walk.bind_decl(n, None);
+                }
+            }
+        }
+        "function_expression" | "class" => {
+            if let Some(n) = node.child_by_field_name("name") {
+                let qn = ctx.def_nodes.get(&node.start_byte()).cloned();
+                walk.bind_decl(node_text(n, ctx.src), qn);
+            }
+        }
+        _ => {}
+    }
+    for d in decls {
+        let mut out = Vec::new();
+        pattern_names(ctx, d, &mut out);
+        for n in out {
+            walk.bind_decl(n, None);
+        }
+    }
+    if ctx.spec.function_node_types.contains(&node.kind()) {
         if let Some(ps) = node.child_by_field_name("parameters") {
             let mut c = ps.walk();
             let kids: Vec<Node> = ps.named_children(&mut c).collect();
@@ -246,76 +277,83 @@ fn js_params(ctx: &ExtractCtx, walk: &mut Walk, node: Node) {
     }
 }
 
-/// The names that the statements of a block (a function body included)
-/// declare, bound in the frame of the block (`javascript-resolver` D9). A
-/// function or class declaration and a declarator whose value is an arrow
-/// function carry the QN the walk gives them, when the definitions pass
-/// gave that node a definition with that QN and the block is in no class
-/// body; every other declared name
-/// binds with no definition, so it hides a module name and proves nothing.
-/// ponytail: a `var` of a nested block and a `switch` case declaration bind
-/// nothing (a known limit, as before); the definition check scans the defs
-/// of the file once per declaration.
-fn block_decls(ctx: &ExtractCtx, walk: &mut Walk, block: Node) {
-    let def_qn = |walk: &Walk, name: &str, node: Node| {
-        // The definitions pass does not walk a class body below its
-        // members, so no block there has a definition; a namespace (a
-        // `Module` definition) does not stop it.
-        if let Some(c) = &walk.enclosing_class_qn
-            && !ctx.facts.defs.iter().any(|d| &d.qn == c && d.label == "Module")
-        {
-            return None;
+/// The names that one statement declares, each with the QN of the
+/// definition that the definitions pass gave the declaring node
+/// (`ExtractCtx::def_nodes`; `javascript-resolver` D8, D9): a function or
+/// class declaration, an enum, and an identifier declarator whose value has
+/// one (an arrow function, a named function or class expression). A
+/// destructured name has none. The statement is read through `export`,
+/// `declare`, and an expression statement (a `namespace`). `types` also
+/// takes an interface, a type alias, and a namespace, which bind no value
+/// in a block.
+fn stmt_decls(ctx: &ExtractCtx, stmt: Node, types: bool, out: &mut Vec<(String, Option<String>)>) {
+    let def = |n: Node| ctx.def_nodes.get(&n.start_byte()).cloned();
+    let mut d = stmt;
+    while let Some(inner) = match d.kind() {
+        "export_statement" => d.child_by_field_name("declaration"),
+        "ambient_declaration" | "expression_statement" => {
+            let mut dc = d.walk();
+            d.named_children(&mut dc).find(|k| k.kind() != "comment")
         }
-        let qn = crate::unified::scope_qn(ctx, walk, name)?;
-        let line = crate::defs::line(node.start_position().row);
-        ctx.facts
-            .defs
-            .iter()
-            .any(|d| d.start_line == line && d.qn == qn && matches!(d.label.as_str(), "Function" | "Class"))
-            .then_some(qn)
+        _ => None,
+    } {
+        d = inner;
+    }
+    let name = |n: Node| {
+        n.child_by_field_name("name")
+            .filter(|n| matches!(n.kind(), "identifier" | "type_identifier"))
+            .map(|n| node_text(n, ctx.src))
     };
-    let mut c = block.walk();
-    let stmts: Vec<Node> = block.named_children(&mut c).collect();
-    for s in stmts {
-        let named = s.child_by_field_name("name").map(|n| node_text(n, ctx.src));
-        match s.kind() {
-            "function_declaration"
-            | "generator_function_declaration"
-            | "class_declaration"
-            | "abstract_class_declaration" => {
-                if let Some(n) = named {
-                    let qn = def_qn(walk, &n, s);
-                    walk.bind_decl(n, qn);
+    match d.kind() {
+        "lexical_declaration" | "variable_declaration" => {
+            let mut dc = d.walk();
+            let decls: Vec<Node> = d
+                .named_children(&mut dc)
+                .filter(|v| v.kind() == "variable_declarator")
+                .collect();
+            for v in decls {
+                let Some(pat) = v.child_by_field_name("name") else {
+                    continue;
+                };
+                if pat.kind() == "identifier" {
+                    let qn = v.child_by_field_name("value").and_then(def);
+                    out.push((node_text(pat, ctx.src), qn));
+                    continue;
                 }
+                let mut names = Vec::new();
+                pattern_names(ctx, pat, &mut names);
+                out.extend(names.into_iter().map(|n| (n, None)));
             }
-            "lexical_declaration" | "variable_declaration" => {
-                let mut dc = s.walk();
-                let decls: Vec<Node> = s
-                    .named_children(&mut dc)
-                    .filter(|v| v.kind() == "variable_declarator")
-                    .collect();
-                for d in decls {
-                    let Some(pat) = d.child_by_field_name("name") else {
-                        continue;
-                    };
-                    let arrow = d.child_by_field_name("value").filter(|v| v.kind() == "arrow_function");
-                    if let Some(a) = arrow.filter(|_| pat.kind() == "identifier") {
-                        let n = node_text(pat, ctx.src);
-                        let qn = def_qn(walk, &n, a);
-                        walk.bind_decl(n, qn);
-                        continue;
-                    }
-                    let mut names = Vec::new();
-                    pattern_names(ctx, pat, &mut names);
-                    for n in names {
-                        walk.bind_decl(n, None);
-                    }
-                }
-            }
-            // A type name is no value binding.
-            "enum_declaration" => walk.bind_decl(named.unwrap_or_default(), None),
-            _ => {}
         }
+        "function_declaration"
+        | "generator_function_declaration"
+        | "function_signature"
+        | "class_declaration"
+        | "abstract_class_declaration"
+        | "enum_declaration" => out.extend(name(d).map(|n| (n, def(d)))),
+        "interface_declaration" | "type_alias_declaration" | "internal_module" | "module" if types => {
+            out.extend(name(d).map(|n| (n, def(d))))
+        }
+        _ => {}
+    }
+}
+
+/// The names that the statements of a block (a function body and a
+/// namespace body included) declare, bound in the frame of the block
+/// (`javascript-resolver` D9), with the QN of their definition when the
+/// declaring node has one. A name with no definition hides a module name
+/// and proves nothing. The definitions pass does not walk a class body
+/// below its members, so a block there carries no definition. ponytail: a
+/// `var` of a nested block and a `switch` case declaration bind nothing (a
+/// known limit, as before).
+fn block_decls(ctx: &ExtractCtx, walk: &mut Walk, block: Node) {
+    let mut c = block.walk();
+    let mut out = Vec::new();
+    for s in block.named_children(&mut c) {
+        stmt_decls(ctx, s, false, &mut out);
+    }
+    for (n, qn) in out {
+        walk.bind_decl(n, qn);
     }
 }
 
@@ -897,55 +935,21 @@ fn parse_imports(ctx: &mut ExtractCtx) {
 }
 
 /// The [`EsNsFact::Decl`] facts of the top-level statements
-/// (`javascript-resolver` D8), through `export`, `export default`,
-/// `declare`, and the expression statement that holds a `namespace`. Only a
-/// declared name is a binding of the module scope.
+/// (`javascript-resolver` D8). `own`: the declaring node has its own
+/// definition, with the QN of the top-level name.
 fn module_decls(ctx: &mut ExtractCtx) {
-    let mut names = Vec::new();
+    let mut out = Vec::new();
     let mut c = ctx.root.walk();
     for stmt in ctx.root.named_children(&mut c) {
-        let mut d = stmt;
-        while let Some(inner) = match d.kind() {
-            "export_statement" => d.child_by_field_name("declaration"),
-            "ambient_declaration" | "expression_statement" => {
-                let mut dc = d.walk();
-                d.named_children(&mut dc).find(|k| k.kind() != "comment")
-            }
-            _ => None,
-        } {
-            d = inner;
-        }
-        match d.kind() {
-            "lexical_declaration" | "variable_declaration" => {
-                let mut dc = d.walk();
-                let pats: Vec<Node> = d
-                    .named_children(&mut dc)
-                    .filter(|v| v.kind() == "variable_declarator")
-                    .filter_map(|v| v.child_by_field_name("name"))
-                    .collect();
-                for p in pats {
-                    pattern_names(ctx, p, &mut names);
-                }
-            }
-            "function_declaration"
-            | "generator_function_declaration"
-            | "function_signature"
-            | "class_declaration"
-            | "abstract_class_declaration"
-            | "enum_declaration"
-            | "interface_declaration"
-            | "type_alias_declaration"
-            | "internal_module"
-            | "module" => {
-                let name = d
-                    .child_by_field_name("name")
-                    .filter(|n| matches!(n.kind(), "identifier" | "type_identifier"));
-                names.extend(name.map(|n| node_text(n, ctx.src)));
-            }
-            _ => {}
-        }
+        stmt_decls(ctx, stmt, true, &mut out);
     }
-    let facts = names.into_iter().map(|name| EsNsFact::Decl { name });
+    let facts: Vec<EsNsFact> = out
+        .into_iter()
+        .map(|(name, qn)| {
+            let own = qn.is_some_and(|q| q == ctx.fqn(Some(&name)));
+            EsNsFact::Decl { name, own }
+        })
+        .collect();
     ctx.facts.es_namespace.extend(facts);
 }
 

@@ -52,29 +52,44 @@ enum Op {
 }
 
 fn op() -> impl Strategy<Value = Op> {
+    op_in(PATHS.len(), BODIES.len())
+}
+
+/// An operation over `paths` paths and `bodies` bodies.
+fn op_in(paths: usize, bodies: usize) -> impl Strategy<Value = Op> {
     prop_oneof![
-        (0..PATHS.len(), 0..BODIES.len()).prop_map(|(p, b)| Op::Write(p, b)),
-        (0..PATHS.len()).prop_map(Op::Delete),
-        (0..PATHS.len(), 0..PATHS.len()).prop_map(|(a, b)| Op::Rename(a, b)),
+        (0..paths, 0..bodies).prop_map(|(p, b)| Op::Write(p, b)),
+        (0..paths).prop_map(Op::Delete),
+        (0..paths, 0..paths).prop_map(|(a, b)| Op::Rename(a, b)),
     ]
 }
 
 /// Applies `ops`; returns the renames that survive (old absent, new present).
 fn step(tree: &mut BTreeMap<String, Vec<u8>>, ops: &[Op]) -> BTreeMap<String, String> {
+    step_in(tree, ops, PATHS, BODIES)
+}
+
+/// `step` over another set of paths and bodies.
+fn step_in(
+    tree: &mut BTreeMap<String, Vec<u8>>,
+    ops: &[Op],
+    paths: &[&str],
+    bodies: &[&str],
+) -> BTreeMap<String, String> {
     let before = tree.clone();
     let mut renames = BTreeMap::new();
     for o in ops {
         match *o {
             Op::Write(p, b) => {
-                tree.insert(PATHS[p].into(), BODIES[b].into());
+                tree.insert(paths[p].into(), bodies[b].into());
             }
             Op::Delete(p) => {
-                tree.remove(PATHS[p]);
+                tree.remove(paths[p]);
             }
             Op::Rename(a, b) if a != b => {
-                if let Some(v) = tree.remove(PATHS[a]) {
-                    tree.insert(PATHS[b].into(), v);
-                    renames.insert(PATHS[a].to_string(), PATHS[b].to_string());
+                if let Some(v) = tree.remove(paths[a]) {
+                    tree.insert(paths[b].into(), v);
+                    renames.insert(paths[a].to_string(), paths[b].to_string());
                 }
             }
             Op::Rename(..) => {}
@@ -466,3 +481,8 @@ fn ac16_rename_in_dependency_replaces_calls_with_usage() {
     let f = fold_step(&old, &new);
     assert!(has(&f.graph, EdgeKind::Usage, "a.py:a.main", "name:f"));
 }
+
+/// The JS-family proof rules (`javascript-resolver` D8, D9 and the re-review)
+/// keep "fold equals full index".
+#[path = "incremental_js_tests.rs"]
+mod js;

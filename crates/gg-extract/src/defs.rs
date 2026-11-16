@@ -234,6 +234,7 @@ pub(crate) fn extract_func_def(ctx: &mut ExtractCtx, node: Node) -> Option<Strin
     }
     // The QN after the hook (Go puts the receiver type in it, `node-key-collisions` D1).
     let qn = def.qn.clone();
+    ctx.def_nodes.insert(node.start_byte(), qn.clone());
     ctx.facts.defs.push(def);
     Some(qn)
 }
@@ -340,6 +341,7 @@ fn extract_class_def<'t>(ctx: &mut ExtractCtx<'t>, node: Node<'t>) {
     }
     def.decorators = extract_decorators(ctx, node);
     let is_enum = def.label == "Enum";
+    ctx.def_nodes.insert(node.start_byte(), def.qn.clone());
     ctx.facts.defs.push(def);
     if is_enum {
         extract_enum_members(ctx, node, &class_qn);

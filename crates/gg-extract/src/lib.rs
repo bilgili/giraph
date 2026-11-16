@@ -123,6 +123,11 @@ pub struct ExtractCtx<'t> {
     /// last name, built once by the `import` hook of the row and read by its
     /// `callee_resolve` hook (`row-fixes-from-probe` D2). Empty for any other row.
     pub(crate) callee_aliases: std::collections::HashMap<String, String>,
+    /// The start byte of each node that the definitions pass gave a Function
+    /// or Class definition, with the QN of that definition: the one owner of
+    /// "this node has a definition" for the later passes (`javascript-resolver`
+    /// D8, D9). Transient; not part of the facts.
+    pub(crate) def_nodes: std::collections::HashMap<usize, String>,
 }
 
 impl<'t> ExtractCtx<'t> {
@@ -146,6 +151,7 @@ impl<'t> ExtractCtx<'t> {
             macros: Vec::new(),
             pp_line_map: None,
             callee_aliases: std::collections::HashMap::new(),
+            def_nodes: std::collections::HashMap::new(),
         }
     }
 }

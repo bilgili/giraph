@@ -573,6 +573,13 @@ fn a_conditional_class_binding_proves_nothing() {
         )),
         [some("m.t")]
     );
+    // A binding that only an except clause makes is conditional.
+    assert_eq!(
+        calls_of(&format!(
+            "{head}class K:\n    try:\n        pass\n    except ImportError:\n        from m import t\n    b = t()\n"
+        )),
+        [None]
+    );
     assert_eq!(
         calls_of(&format!(
             "{head}def f():\n    if not X:\n        from m import t\n    return t()\n"

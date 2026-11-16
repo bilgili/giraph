@@ -662,7 +662,13 @@ impl Bindings {
                 let cond = cond
                     || matches!(
                         k.kind(),
-                        "if_statement" | "while_statement" | "for_statement" | "match_statement" | "with_statement"
+                        "if_statement"
+                            | "while_statement"
+                            | "for_statement"
+                            | "match_statement"
+                            | "with_statement"
+                            | "except_clause"
+                            | "except_group_clause"
                     );
                 self.conditional = cond;
                 self.at = None;

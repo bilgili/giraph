@@ -27,6 +27,7 @@
 //!   or of the package's `__init__.py`, names it (D5 rule 3). `from . import
 //!   sub` in `pkg/__init__.py` takes the submodule step (D5 rule 4).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::resolve::{
@@ -64,6 +65,7 @@ impl Resolver for PyResolver {
                 roots: None,
                 importer: file.path.clone(),
                 named,
+                scopes: BTreeMap::new(),
             },
             file,
         )
@@ -78,6 +80,21 @@ struct Py<'v> {
     /// statements (D5 rule 3).
     importer: String,
     named: Vec<String>,
+    /// Per file: `(scope, name)` to the index of its one binding, or `None`
+    /// for two or more (P2 of the review), for this call only.
+    scopes: BTreeMap<String, Arc<ScopeIndex>>,
+}
+
+type ScopeIndex = BTreeMap<(String, String), Option<usize>>;
+
+fn scope_index(f: &FileFacts) -> ScopeIndex {
+    let mut idx = ScopeIndex::new();
+    for (i, b) in f.py_scope_bindings.iter().enumerate() {
+        idx.entry((b.scope_qn.clone(), b.name.clone()))
+            .and_modify(|e| *e = None)
+            .or_insert(Some(i));
+    }
+    idx
 }
 
 /// The first quoted string after `key` on a `key = ...` line.
@@ -359,20 +376,16 @@ impl Lang for Py<'_> {
     /// D3: one binding of `name` in the scope gives a nested definition or
     /// the target of an import; any other binding, or two, proves nothing.
     fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str) -> Lookup {
-        let mut hits = file
-            .py_scope_bindings
-            .iter()
-            .filter(|b| b.scope_qn == scope && b.name == name);
-        let (Some(b), None) = (hits.next(), hits.next()) else {
-            return if file
-                .py_scope_bindings
-                .iter()
-                .any(|b| b.scope_qn == scope && b.name == name)
-            {
-                Lookup::Bound(None)
-            } else {
-                Lookup::Unbound
-            };
+        let idx = self
+            .scopes
+            .entry(file.path.clone())
+            .or_insert_with(|| Arc::new(scope_index(file)))
+            .clone();
+        let Some(hit) = idx.get(&(scope.to_owned(), name.to_owned())) else {
+            return Lookup::Unbound;
+        };
+        let Some(b) = hit.map(|i| &file.py_scope_bindings[i]) else {
+            return Lookup::Bound(None);
         };
         Lookup::Bound(match &b.kind {
             PyBindingKind::Def => def_val(file, &format!("{scope}.{name}")),

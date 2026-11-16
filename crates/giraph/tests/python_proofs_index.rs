@@ -92,6 +92,25 @@ fn import_inside_a_function_is_an_imports_edge() {
     assert_eq!(imports, 1);
 }
 
+/// S1: the imports that the `TYPE_CHECKING` rule drops from `imports` (a
+/// rebound name, the alternatives) still give an `IMPORTS` edge.
+#[test]
+fn type_checking_imports_are_imports_edges() {
+    let g = build(&tree(&[
+        (
+            "a.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from x import A\n    from w import A\nelse:\n    from y import A\n",
+        ),
+        ("x.py", "class A:\n    pass\n"),
+        ("w.py", "class A:\n    pass\n"),
+        ("y.py", "class A:\n    pass\n"),
+    ]))
+    .unwrap();
+    for m in ["x.py:x", "w.py:w", "y.py:y"] {
+        assert!(has(&g, EdgeKind::Imports, "a.py:a", m), "{m}: {:?}", edges(&g));
+    }
+}
+
 fn sha(i: usize) -> String {
     format!("{i:040x}")
 }

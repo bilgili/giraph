@@ -16,7 +16,7 @@ For a Python file, a top-level `class` statement SHALL bind its name to the clas
 - **THEN** the graph has a `CALLS` edge from the caller to the node of `W.make`
 
 ### Requirement: Function-scope bindings
-For a Python file, an import statement at any depth SHALL give an `IMPORTS` edge from the Module node of the file. The resolver SHALL look up the head of a callee in the enclosing function scopes, innermost first, before the module scope. A scope that binds the name exactly one time, with a nested definition or with an import statement, SHALL give that definition or the target of that import. A scope that binds the name in any other way, or more than one time, SHALL give no proven target, and the resolver SHALL NOT look in an outer scope. A parameter, an assignment target, a loop target, a `with` or `except` target, a walrus target, a `match` capture, and a `del` target SHALL each be a binding. A name of a `global` or `nonlocal` statement SHALL NOT be a binding of that scope.
+For a Python file, an import statement at any depth SHALL give an `IMPORTS` edge from the Module node of the file. The resolver SHALL look up the head of a callee in the enclosing function scopes, innermost first, before the module scope. A scope that binds the name exactly one time, with a nested definition or with an import statement, SHALL give that definition or the target of that import. A scope that binds the name in any other way, or more than one time, SHALL give no proven target, and the resolver SHALL NOT look in an outer scope. A parameter, an assignment target, a loop target, a `with` or `except` target, a walrus target, a `match` capture, and a `del` target SHALL each be a binding. A name of a `global` or `nonlocal` statement SHALL NOT be a binding of that scope, unless the scope also assigns it. A call whose callee starts with a variable of an enclosing comprehension SHALL give no proven target. An import statement of an `if TYPE_CHECKING:` block, of each branch, SHALL give an `IMPORTS` edge.
 
 #### Scenario: Import inside a function
 - **WHEN** `a.py` defines `def run():` with the body `from b import f` and `f()`, and `b.py` defines `f`
@@ -43,10 +43,22 @@ For a Python file, an import statement at any depth SHALL give an `IMPORTS` edge
 - **WHEN** `def outer():` defines a nested `def f():` and a nested `def g():` with the body `from b import f` and `f()`
 - **THEN** the graph has a `CALLS` edge from `g` to the node of `b.f`
 
-### Requirement: Receiver calls inside a class
-For a Python file, a call `self.m()` or `cls.m()` with a direct receiver, inside a method of a class `C` or a function nested in that method, SHALL give a `CALLS` edge to the member `m` of `C` when the body of `C` binds `m` exactly one time and that binding is a method or function definition. When the body of `C` binds `m` in another way, the call SHALL give a `USAGE` edge. When the body of `C` does not bind `m`, the resolver SHALL apply the rule to the bases of `C` only if it proves every base, and SHALL give a `CALLS` edge only if the bases give exactly one distinct node. In every other case the call SHALL give a `USAGE` edge.
+#### Scenario: Comprehension variable
+- **WHEN** `a.py` contains `from b import f` at the top level and `def g(fs): return [f() for f in fs]`
+- **THEN** the call gives a `USAGE` edge with the callee text `f`
 
-For a TypeScript, TSX, or JavaScript file, the same rule SHALL apply to a call `this.m()` with a direct receiver when the nearest enclosing function that is not an arrow function is a method of a class body, or when the call is in a field initializer of a class. A call `this.m()` inside an object-literal method, a `function` declaration, or a `function` expression SHALL give a `USAGE` edge.
+#### Scenario: Global name that the function assigns
+- **WHEN** `a.py` contains `from b import f` at the top level, and `def h(g):` contains `global f`, `f = g`, and `f()`
+- **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Imports of a type-checking block
+- **WHEN** `a.py` contains `if TYPE_CHECKING:` with `from x import A`, and an `else:` branch with `from y import A`, and the tree has `x.py` and `y.py`
+- **THEN** the graph has `IMPORTS` edges from the Module node of `a.py` to the Module nodes of `x.py` and `y.py`
+
+### Requirement: Receiver calls inside a class
+For a Python file, a receiver call is a call `r.m()` whose direct receiver `r` is the first parameter of the nearest enclosing method of a class `C`, also from a function nested in that method. A call SHALL NOT be a receiver call when the method has a `staticmethod` decorator, when the method binds `r` a second time, or when a function between the method and the call binds `r`. A receiver call SHALL give a `CALLS` edge to the member `m` of `C` when the body of `C` binds `m` exactly one time and that binding is a method or function definition. When the body of `C` binds `m` in another way, the call SHALL give a `USAGE` edge. When the body of `C` does not bind `m`, the resolver SHALL apply the rule to the bases of `C` only if it proves every base, and SHALL give a `CALLS` edge only if the bases give exactly one distinct node. In every other case the call SHALL give a `USAGE` edge.
+
+For a TypeScript, TSX, or JavaScript file, the same rule SHALL apply to a call `this.m()` with a direct receiver when the nearest enclosing function that is not an arrow function is an instance method of a class body, or when the call is in an instance field initializer of a class. A call `this.m()` inside an object-literal method, a `function` declaration, a `function` expression, a static method, a static field initializer, or a static block SHALL give a `USAGE` edge. A class field that is not a method definition SHALL be a binding of the class body that is not a definition. A base that the class only declares as an implementation SHALL NOT count as a base for this rule.
 
 #### Scenario: Method of the same class
 - **WHEN** a Python class `W` defines `grow` and `bump`, and `grow` calls `self.bump()`
@@ -72,8 +84,40 @@ For a TypeScript, TSX, or JavaScript file, the same rule SHALL apply to a call `
 - **WHEN** the method `W.grow` of a TypeScript class contains `const o = { run() { this.bump(); } };`, and `W` defines `bump`
 - **THEN** the call `this.bump()` gives a `USAGE` edge
 
+#### Scenario: Static method with a parameter named self
+- **WHEN** a Python class `P` defines `m` and `@staticmethod def st(self): self.m()`
+- **THEN** the call gives a `USAGE` edge with the callee text `self.m`
+
+#### Scenario: Nested function with its own receiver
+- **WHEN** a method `def outer(self):` of a Python class contains `def helper(self): self.m()`
+- **THEN** the call in `helper` gives a `USAGE` edge
+
+#### Scenario: Receiver assigned again
+- **WHEN** a method `def r(self, other):` contains `self = other` and `self.build()`
+- **THEN** the call gives a `USAGE` edge
+
+#### Scenario: Renamed first parameter
+- **WHEN** a Python class `W` defines `n` and `def m(this): this.n()`
+- **THEN** the graph has a `CALLS` edge from `W.m` to `W.n`
+
+#### Scenario: Field that hides a base method
+- **WHEN** a TypeScript class `Base` defines the method `m`, and `class Shadow extends Base` has the field `m = 1` and a method `run` that calls `this.m()`
+- **THEN** the call gives a `USAGE` edge, and the graph has no `CALLS` edge from `Shadow.run` to `Base.m`
+
+#### Scenario: Static method
+- **WHEN** a TypeScript class `W` defines the instance method `bump` and `static s() { this.bump(); }`
+- **THEN** the call gives a `USAGE` edge
+
+#### Scenario: Interface that the class implements
+- **WHEN** a TypeScript class `C extends B implements OnInit` calls `this.m()` in a method, `B` defines `m`, the resolver proves `B`, and no file defines `OnInit`
+- **THEN** the graph has a `CALLS` edge from the caller to `B.m`
+
+#### Scenario: Deep class lattice
+- **WHEN** a Python class has two bases, each base has two bases, down to 16 levels, and a method calls `self.missing()`
+- **THEN** the resolution ends, and the call gives a `USAGE` edge
+
 ### Requirement: Probes of a call site
-A call site SHALL NOT add a probe for a callee segment unless an import statement on its binding chain names the dotted path that gives that probe. The binding chain SHALL be the import statements of the file under resolution and of each module file that the resolution reads. Every probe SHALL stay a resolution dependency of the file. A callee with a segment that holds a white space character, a bracket, a comma, `=`, or a quote SHALL give no proven target and SHALL cause no probe.
+A call site SHALL NOT add a probe for a callee segment unless an import statement on its binding chain names the dotted path that gives that probe. The binding chain SHALL be the import statements of the file under resolution and of each module file that the resolution reads. The resolver SHALL take the submodule step for a module value only when an import statement of the file under resolution, or of the `__init__.py` of that package, names the submodule. Every probe SHALL stay a resolution dependency of the file. A callee with a segment that holds a white space character, a bracket, `<`, `>`, a comma, `=`, a quote, or a backtick SHALL give no proven target and SHALL cause no probe.
 
 #### Scenario: Call chain on an external module
 - **WHEN** `a.py` contains `import numpy as np` and calls `np.array(n, dtype=np.float32).copy()`, and the tree has no `numpy` directory

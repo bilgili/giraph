@@ -40,8 +40,8 @@ Discarded: a change of `ns_statement`. It breaks the port and its pins, and the 
 
 The call fact gets `self_class_qn: Option<String>`. The hooks set it from the syntax tree:
 
-- Python: the callee is `self.<m>` or `cls.<m>` with a direct receiver, inside a method of a class. The value is the QN of that class. A function nested in the method keeps the class.
-- TypeScript, TSX, and JavaScript: the callee is `this.<m>` with a direct receiver, and the nearest function that is not an arrow function is a method of a class body, or the call is in a field initializer of a class. The value is the QN of that class. An object-literal method and a `function` declaration or expression rebind `this`, so they give no value.
+- Python: the callee is `<r>.<m>` with a direct receiver `<r>`, and `<r>` is the name of the first parameter of the nearest enclosing method (a `def` directly in a class body). The name can be `self`, `cls`, or any other name. The value is the QN of that class. Three cases give no value: the method has a `staticmethod` decorator; the method binds `<r>` a second time (`self = other`); a function between the method and the call binds `<r>` (a nested `def helper(self)`).
+- TypeScript, TSX, and JavaScript: the callee is `this.<m>` with a direct receiver, and the nearest function that is not an arrow function is an instance method of a class body, or the call is in an instance field initializer of a class. The value is the QN of that class. An object-literal method and a `function` declaration or expression rebind `this`, so they give no value. In a static method, a static field initializer, and a static block, `this` is the constructor, so they give no value.
 
 `receiver_is_self_attribute` keeps its upstream meaning.
 
@@ -54,6 +54,12 @@ The call fact gets `self_class_qn: Option<String>`. The hooks set it from the sy
 
 The depth limit `MAX_DEPTH` applies to step 3. The rule needs no resolution order: one unproven base, a binding that is not a definition, or two different candidates gives no proof. Step 2 covers `m = staticmethod(..)` in a class between the caller and the base that defines `m`.
 
+Three more rules make the walk correct and cheap:
+
+- A class field that is not a method definition is a binding of the class body. For the JavaScript family, the shared hooks record the names of such fields (`m = 1`, `m = makeHandler()`, a declared field `m: () => void`), and step 2 applies to them. An arrow-function field is a method definition and stays a target.
+- A base that the class only declares as an implementation (a TypeScript `implements` entry) gives no run-time method. The walk of step 3 skips it. So an external interface does not block the proof of an inherited method.
+- The walk keeps a memo for one call of `resolve`, with the class key and the member name as its key. A class lattice then costs one lookup for each distinct class, not one for each path.
+
 Discarded: derive the class from `enclosing_func_qn`. TypeScript gives an object-literal method inside `W.grow` the QN `W.<name>`, so a cut of the last segment names the wrong class. Also discarded: declaration-order depth-first search over the bases; it gives one answer for a diamond hierarchy, and Python can give another.
 
 ### D3. One binding fact for function and class scopes
@@ -64,9 +70,11 @@ Discarded: derive the class from `enclosing_func_qn`. TypeScript gives an object
 - `Import(PyNsFact)`: a name of an import statement in that scope, the root name of `import a.b` included.
 - `Other`: a parameter, an assignment target (also `+=` and a star target), a target of `for`, `with .. as`, or `except .. as`, a walrus target, a capture of a `match` pattern, a `del` target, and a type parameter.
 
-A name of a `global` or `nonlocal` statement of the scope is not a binding of the scope. A comprehension variable is not a binding of the function; a comprehension has its own scope.
+A name of a `global` or `nonlocal` statement that the scope only reads is not a binding of the scope. When the scope also assigns that name, it is an `Other` binding: the assignment changes the outer name at run time, so the outer binding proves nothing for a call in this scope.
 
-`value` looks up the head of a callee in one walk over the enclosing function scopes, innermost first. The trait `Lang` gets `scope_binding(file, scope_qn, head)`; the Python resolver answers from the fact, and the default gives "no binding". For each scope:
+A comprehension variable is not a binding of the function; a comprehension has its own scope. The walk has no frame for a comprehension. So the Python call hook sets `callee_is_locally_bound` when the head of the callee is a `for` target of an enclosing comprehension or generator expression, up to the nearest function boundary. Without this, `[f() for f in fs]` gets a proof through a module-level `f`.
+
+`value` looks up the head of a callee in one walk over the enclosing function scopes, innermost first. The trait `Lang` gets `scope_binding(file, scope_qn, head)`; the Python resolver answers from the fact, through a map with the scope and the name as its key, built one time for each resolved file. The default is the nested-definition step that `lexical` had, so the TypeScript resolver keeps its proofs; it gives "bound, nothing proven" when two definitions of one scope have the name. For each scope:
 
 1. No binding of the head: go on to the next outer scope.
 2. Exactly one binding, of kind `Def`: the nested definition, as `lexical` gives it today.
@@ -86,13 +94,15 @@ Discarded: a list of imports for each scope, checked after `lexical`. An assignm
 
 `FileFacts` gets `scoped_imports`: one `Import` fact for each import statement below the top level. `FileFacts::imports` keeps its content, so `receiver_is_exempt` and its parity pins do not change. `Resolution` gets a parallel vector for the new list. The builder turns each fact of both lists into an `IMPORTS` edge from the Module node of the file. Two imports of one module give one edge.
 
+The upstream rule for an `if TYPE_CHECKING:` block keeps only a part of its imports in `imports`: it drops the imports of the `else` branch and each import of the block that a later one rebinds. `scoped_imports` gets every import that the upstream rule drops, so each import statement of the block gives an `IMPORTS` edge. `imports` and its pins do not change.
+
 ### D5. The probes of a call site
 
 Four rules bound the probes and the proofs of a call site:
 
-1. `value` returns `None` at once when a segment of the callee holds a character that no name can hold: white space, a bracket, a comma, `=`, or a quote. It makes no lookup and no probe.
+1. `value` returns `None` at once when a segment of the callee holds a character that no name can hold: white space, a bracket, `<`, `>`, a comma, `=`, a quote, or a backtick. It makes no lookup and no probe.
 2. A method call on a receiver that is not a name chain proves nothing. Today rule 1 gives that result, because the callee of `d.items().update()` holds call text. The change `callee-name-chains` makes that callee `update` and adds the call field `receiver_is_expression` with its check in `run`, so the result stays the same. That change owns the field; this change adds no code for rule 2.
-3. The trait `Lang` gets `member_module(m, name, depth)`, which `member` calls for a module value. The default calls `attr`. The Python implementation reads the bindings of the module file first. It takes the submodule step only when an import statement on the binding chain names that submodule: an import statement of the file under resolution, or an import statement of the `__init__.py` of the package (`from .sub import x`, `from . import sub`, `import pkg.sub`). `Mod` carries its absolute dotted name for that check.
+3. The trait `Lang` gets `member_module(m, name, depth)`, which `member` calls for a module value. The default calls `attr`. The Python implementation reads the bindings of the module file first. It takes the submodule step only when an import statement on the binding chain names that submodule: an import statement of the file under resolution, or an import statement of the `__init__.py` of the package (`from .sub import x`, `from . import sub`, `import pkg.sub`). The check compares locations (`pkg/sub`), which `Mod` already carries; a dotted name would need the package root of each importer. An import statement of another module file does not count: `from b import pkg_alias` and `pkg_alias.sub.g()` stays unproven.
 4. In `lookup`, a from-import whose module is the file itself (`from . import sub` in `pkg/__init__.py`) takes the submodule step and does not read its own binding again.
 
 `attr` keeps its submodule step for the resolution of an import statement (`from pkg import mod`).
@@ -127,11 +137,15 @@ The plugin versions of `python`, `typescript`, `tsx`, and `javascript` and the v
 
 The changes `proven-variable-reads` and `javascript-resolver` need no model of their own: they use the same `value` and the same view.
 
+The model has a limit. Its `fixed` rule set is a table of the expected target and rows for each of its seven cases; it is not an encoding of the rules. It has no receiver rule, no class or decorator rule, no scoped `IMPORTS` edge, and no comprehension or `global` case. So the model proves the read set and the cases it lists, and it says nothing on the other rules. The fixture tests of D7 and a fold test over 13 two-commit scenarios, which the implementation review ran, cover those.
+
 ## Risks / Trade-offs
 
 - [D1 gives a `CALLS` edge to a definition that a decorator replaces at run time] → The edge names the definition that the source names. `PORTING.md` records the deviation.
 - [D2 gives a target that a subclass overrides at run time] → The same holds for every static call graph. The edge is the static target.
 - [An instance attribute `self.x = f` hides a method `x` of the class] → Rare. The call then gets a wrong proven target. A later change can read the assignments of `__init__`.
+- [A base that is an alias (`AliasBase = Base`) or a subscript (`Generic[T]`) is not proven] → An inherited method of such a class stays a `USAGE` edge. The rule gives no wrong proof.
+- [`Walk` holds the Python scope bindings while it walks] → It follows the pattern of the parameter scope and the type map of the same struct. A slot for each row is a later refactor.
 - [Rule 3 of D5 removes a `CALLS` edge that giraph 1.0.1 gives: `import pkg` and `pkg.sub.g()` when no import statement names `pkg.sub`] → Python raises an error for that code unless another module imported `pkg.sub` first. A scenario pins the new result.
 - [D3 removes a `CALLS` edge that giraph 1.0.1 gives through the module scope when the function binds the name] → That edge was wrong. A scenario pins the new result.
 - [More `CALLS` edges make `impact` answers larger] → The answers are also more complete. The limit of 1,000 nodes stays.

@@ -91,6 +91,7 @@ const JS_BASE: LangHooks = LangHooks {
     import: Some(parse_imports),
     chain: Some(&JS_CHAIN),
     call: Some(call_flags),
+    node_calls: Some(class_field),
     usage_site: Some(usage_site),
     keywords: JS_KEYWORDS,
     descend_func: true,
@@ -106,7 +107,7 @@ const TS_BASE: LangHooks = LangHooks {
 };
 
 pub(crate) static JS_HOOKS: LangHooks = LangHooks {
-    node_calls: Some(jsx_component_ref),
+    node_calls: Some(fields_and_jsx),
     ..JS_BASE
 };
 // The type names hook sits on the two TypeScript rows, not on `TS_BASE`
@@ -117,7 +118,7 @@ static TS_HOOKS: LangHooks = LangHooks {
     ..TS_BASE
 };
 pub(super) static TSX_HOOKS: LangHooks = LangHooks {
-    node_calls: Some(jsx_component_ref),
+    node_calls: Some(fields_and_jsx),
     type_refs: Some(type_refs),
     ..TS_BASE
 };
@@ -630,6 +631,10 @@ fn this_class(walk: &Walk, call: Node) -> Option<String> {
         match p.kind() {
             "arrow_function" => {}
             "method_definition" | "public_field_definition" | "field_definition" => {
+                // In a static member `this` is the constructor (W5).
+                if is_static(p) {
+                    return None;
+                }
                 let class = p.parent().filter(|b| b.kind() == "class_body")?.parent()?;
                 return walk
                     .frame_qn(crate::unified::ScopeKind::Class, crate::helpers::node_depth(class))
@@ -648,6 +653,51 @@ fn this_class(walk: &Walk, call: Node) -> Option<String> {
         n = p;
     }
     None
+}
+
+/// A member with the `static` keyword.
+fn is_static(member: Node) -> bool {
+    let mut c = member.walk();
+    member.children(&mut c).any(|k| k.kind() == "static")
+}
+
+/// The `node_calls` hook of the JS family (`python-proof-coverage` D2): a
+/// class field that is no Method definition (`m = 1`, `m: () => void;`)
+/// is a binding of the class body, recorded in `FileFacts::class_fields`.
+/// An arrow-function field is a Method definition of the defs walk.
+fn class_field(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
+    if !matches!(node.kind(), "public_field_definition" | "field_definition") {
+        return;
+    }
+    let Some(class) = node
+        .parent()
+        .filter(|b| b.kind() == "class_body")
+        .and_then(|b| b.parent())
+    else {
+        return;
+    };
+    let Some(name) = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("property"))
+        .map(|n| node_text(n, ctx.src))
+    else {
+        return;
+    };
+    let Some(class_qn) = walk
+        .frame_qn(crate::unified::ScopeKind::Class, crate::helpers::node_depth(class))
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let qn = format!("{class_qn}.{name}");
+    if !ctx.facts.defs.iter().any(|d| d.qn == qn && d.label == "Method") {
+        ctx.facts.class_fields.push((class_qn, name));
+    }
+}
+
+fn fields_and_jsx(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
+    class_field(ctx, walk, node);
+    jsx_component_ref(ctx, walk, node);
 }
 
 /// `extract_jsx_component_ref` (extract_calls.c:3169): an uppercase JSX tag is

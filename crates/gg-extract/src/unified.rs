@@ -97,6 +97,9 @@ pub struct Walk {
     /// Python scope bindings (`python-proof-coverage` D3): the `boundary`
     /// hook adds them, `extract_unified` moves them into the facts.
     pub py_scope_bindings: Vec<crate::facts::PyScopeBinding>,
+    /// The range of `py_scope_bindings` that each scope node (by
+    /// `Node::id`) added: two defs with one QN keep apart.
+    pub py_scope_ranges: BTreeMap<usize, std::ops::Range<usize>>,
 }
 
 impl Walk {
@@ -156,14 +159,13 @@ impl Walk {
         self.scopes.iter().any(|s| s.kind == ScopeKind::Func)
     }
 
-    /// QN of the innermost `kind` frame when the node at `depth` opened it:
-    /// the frame of exactly that node, not of an outer one.
+    /// QN of the open `kind` frame that the node at `depth` opened: the
+    /// frame of exactly that node, not of an outer or inner one.
     pub fn frame_qn(&self, kind: ScopeKind, depth: u32) -> Option<&str> {
         self.scopes
             .iter()
             .rev()
-            .find(|f| f.kind == kind && f.qn.is_some())
-            .filter(|f| f.depth == depth)
+            .find(|f| f.kind == kind && f.depth == depth)
             .and_then(|f| f.qn.as_deref())
     }
 
@@ -309,6 +311,7 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         param_counts: BTreeMap::new(),
         type_map: TypeMap::default(),
         py_scope_bindings: Vec::new(),
+        py_scope_ranges: BTreeMap::new(),
     };
     let mut cursor = ctx.root.walk();
     let mut depth: u32 = 0;

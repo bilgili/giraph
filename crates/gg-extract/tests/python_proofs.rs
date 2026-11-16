@@ -196,6 +196,89 @@ fn self_in_a_function_nested_in_a_method() {
     assert_eq!(target(&files, "m.W.grow", "inner"), some("m.W.grow.inner"));
 }
 
+/// W1: in a static method `self` is a plain argument.
+#[test]
+fn self_in_a_staticmethod_is_an_argument() {
+    let files = [(
+        "m.py",
+        "class Plain:\n    @staticmethod\n    def st(self):\n        self.m()\n    def m(self):\n        pass\n",
+    )];
+    assert_eq!(target(&files, "m.Plain.st", "self.m"), None);
+}
+
+/// W2: a nested function that binds the name rebinds it.
+#[test]
+fn nested_function_rebinds_self() {
+    let files = [(
+        "m.py",
+        "class Plain:\n    def outer(self):\n        def helper(self):\n            self.m()\n        def other():\n            self = 1\n            self.m()\n        helper(self)\n    def m(self):\n        pass\n",
+    )];
+    assert_eq!(target(&files, "m.Plain.outer.helper", "self.m"), None);
+    assert_eq!(target(&files, "m.Plain.outer.other", "self.m"), None);
+}
+
+/// W3: an assignment of the first parameter is a second binding.
+#[test]
+fn reassigned_self() {
+    let files = [(
+        "m.py",
+        "class Cls:\n    def r(self, other):\n        self = other\n        self.build()\n    def build(self):\n        pass\n",
+    )];
+    assert_eq!(target(&files, "m.Cls.r", "self.build"), None);
+}
+
+/// The receiver is the first parameter, whatever its name; another
+/// parameter is no receiver.
+#[test]
+fn renamed_first_parameter() {
+    let files = [(
+        "m.py",
+        "class W:\n    def m(this, self):\n        this.n()\n        self.n()\n    def n(this):\n        pass\n",
+    )];
+    assert_eq!(target(&files, "m.W.m", "this.n"), some("m.W.n"));
+    assert_eq!(target(&files, "m.W.m", "self.n"), None);
+}
+
+/// A property getter and setter share one QN; each `def` still binds its
+/// first parameter once (skinny `PlaybackClock.normalized`).
+#[test]
+fn property_setter_keeps_self() {
+    let files = [(
+        "m.py",
+        "class C:\n    @property\n    def v(self):\n        return 1\n    @v.setter\n    def v(self, t):\n        self.set_v(t)\n    def set_v(self, t):\n        pass\n",
+    )];
+    assert_eq!(target(&files, "m.C.v", "self.set_v"), some("m.C.set_v"));
+}
+
+/// P1: the base walk visits each class once. A lattice of two classes per
+/// level, 16 levels deep, over one root that defines `m`.
+#[test]
+fn base_lattice_is_linear() {
+    let mut src = String::from("class Root:\n    def m(self):\n        pass\n");
+    src.push_str("class L15a(Root):\n    pass\nclass L15b(Root):\n    pass\n");
+    for k in (0..15).rev() {
+        let n = k + 1;
+        src.push_str(&format!(
+            "class L{k}a(L{n}a, L{n}b):\n    pass\nclass L{k}b(L{n}a, L{n}b):\n    pass\n"
+        ));
+    }
+    src.push_str("class Top(L0a, L0b):\n    def run(self):\n        self.m()\n");
+    for i in 0..20 {
+        src.push_str(&format!("        self.missing{i}()\n"));
+    }
+    let start = std::time::Instant::now();
+    let files = [("m.py", src.as_str())];
+    let (calls, _) = resolve(&files);
+    // Top is at distance 17 from Root: past `MAX_DEPTH` (16), no proof.
+    assert!(calls.iter().all(|c| c.2.is_none()), "{calls:?}");
+    let within = src.replace("class Top(L0a, L0b)", "class Top(L1a, L1b)");
+    let files = [("m.py", within.as_str())];
+    let (calls, _) = resolve(&files);
+    assert_eq!(calls[0], ("self.m".into(), "m.Top.run".into(), some("m.Root.m")));
+    assert!(calls[1..].iter().all(|c| c.2.is_none()), "{calls:?}");
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+}
+
 #[test]
 fn self_outside_a_method_has_no_class() {
     let f = facts(
@@ -283,18 +366,31 @@ fn each_binding_form_hides_the_module_name() {
         "def run():\n    del f\n    f()\n",
         "def run[f]():\n    f()\n",
         "def run():\n    import f\n    f()\n",
+        // W8: a `global` name that the scope also assigns is a binding.
+        "def run():\n    global f\n    f = g\n    f()\n",
+        // W7: a comprehension target is the callee of the comprehension.
+        "def run(fs):\n    return [f() for f in fs]\n",
+        "def run(fs):\n    return list(f() for f in fs)\n",
     ];
     for src in forms {
         let a = format!("from b import f\n{src}");
         let files = [("a.py", a.as_str()), ("b.py", "def f():\n    pass\n")];
-        assert_eq!(target(&files, "a.run", "f"), None, "{src}");
+        let (calls, _) = resolve(&files);
+        let fs: Vec<_> = calls
+            .iter()
+            .filter(|c| c.1 == "a.run" && c.0.starts_with('f'))
+            .collect();
+        assert!(!fs.is_empty(), "{src}: {calls:?}");
+        assert!(fs.iter().all(|c| c.2.is_none()), "{src}: {calls:?}");
     }
-    // A comprehension variable, a lambda parameter, and a `global` name are
-    // no bindings of the function.
+    // A comprehension variable outside its comprehension, a lambda
+    // parameter, a `global` name that the scope only reads, and a call in a
+    // comprehension whose head is no target are no bindings of the function.
     let free = [
         "def run():\n    [f for f in xs]\n    f()\n",
         "def run():\n    g = lambda f: f\n    f()\n",
-        "def run():\n    global f\n    f = g\n    f()\n",
+        "def run():\n    global f\n    f()\n",
+        "def run(xs):\n    return [f(x) for x in xs]\n",
     ];
     for src in free {
         let a = format!("from b import f\n{src}");

@@ -106,6 +106,55 @@ fn javascript_this_facts() {
     check_facts("a.js");
 }
 
+/// W4: a class field that is no method definition is a binding of the
+/// class body; an arrow-function field is a method and stays provable.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_field_hides_a_base_method() {
+    for field in ["m = 1;", "m = makeHandler();", "m: () => void;"] {
+        let src = format!(
+            "class Base {{\n  m() {{}}\n}}\nclass Shadow extends Base {{\n  {field}\n  run() {{ this.m(); }}\n}}\n"
+        );
+        assert_eq!(this_targets("typescript", &[("a.ts", &src)]), [None], "{field}");
+    }
+    let src =
+        "class Base {\n  m() {}\n}\nclass K extends Base {\n  h = () => { this.m(); };\n  run() { this.h(); }\n}\n";
+    assert_eq!(
+        this_targets("typescript", &[("a.ts", src)]),
+        [Some("a.Base.m".to_owned()), Some("a.K.h".to_owned())]
+    );
+}
+
+/// W5: in a static member `this` is the constructor.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_static_members_give_no_class() {
+    let src = "class W {\n  static s() { this.bump(); }\n  static f = this.bump();\n  static { this.bump(); }\n  static k() {}\n  run() { this.bump(); }\n  bump() {}\n}\n";
+    let f = facts("a.ts", src);
+    let got: Vec<Option<&str>> = f
+        .calls
+        .iter()
+        .filter(|c| c.callee_name == "this.bump")
+        .map(|c| c.self_class_qn.as_deref())
+        .collect();
+    assert_eq!(got, [None, None, None, Some("a.W")], "{:?}", f.calls);
+    assert_eq!(
+        this_targets("typescript", &[("a.ts", src)]),
+        [None, None, None, Some("a.W.bump".to_owned())]
+    );
+}
+
+/// M1: a base from an `implements` clause supplies no method at run time.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_implemented_interface_is_no_base() {
+    let src = "import { OnInit } from \"@angular/core\";\nclass Base {\n  m() {}\n}\nclass C extends Base implements OnInit {\n  run() { this.m(); }\n}\n";
+    assert_eq!(
+        this_targets("typescript", &[("a.ts", src)]),
+        [Some("a.Base.m".to_owned())]
+    );
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_this_in_a_proven_base() {

@@ -38,3 +38,14 @@
 - [x] 5.2 Run `sany` and `tlc` on `design.tla` with `design.cfg`.
 - [x] 5.3 Index `skinny` at `fe91152f`. Record the counts of `CALLS`, `USAGE`, and dependency rows before and after in `notes.md`.
 - [x] 5.4 Run `openspec validate python-proof-coverage --strict`.
+
+## 6. Review fixes
+
+- [x] 6.1 Set the Python receiver class only for the first parameter of a method that is not a static method, with one binding in the method and none in a nested function or lambda (W1, W2, W3).
+- [x] 6.2 Record the JS-family class fields that are not Method definitions, and treat them as class-body bindings (W4).
+- [x] 6.3 Give no receiver class in a static method, a static field, or a static block (W5).
+- [x] 6.4 Mark a callee whose head name is a comprehension target as locally bound (W7).
+- [x] 6.5 Make a `global` or `nonlocal` name that the scope also assigns one `Other` binding (W8).
+- [x] 6.6 Skip a declared implementation in the base walk of the receiver rule (M1).
+- [x] 6.7 Put the imports that the `TYPE_CHECKING` rule drops into `scoped_imports` (S1).
+- [x] 6.8 Walk the bases breadth first over distinct classes, and index the Python scope bindings per file (P1, P2).

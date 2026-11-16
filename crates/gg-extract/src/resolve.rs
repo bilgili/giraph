@@ -35,6 +35,7 @@
 //! inference: `self.x.m()` and `obj.m()` with an unbound receiver stay
 //! unproven.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::{FileFacts, Import, Kind, NodeKey, kind_for_label};
@@ -115,9 +116,13 @@ pub(crate) trait Lang {
     fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String>;
     /// `name` in the function or class scope `scope` of `file`: `Unbound`
     /// when the scope does not bind it, else its value (`None` when the
-    /// binding proves nothing). The default reads the definitions only: a
-    /// definition `scope.name` binds it (`lexical` of `add-giraph-v1`).
+    /// binding proves nothing). The default reads the definitions: a
+    /// definition `scope.name` binds it (`lexical` of `add-giraph-v1`); a
+    /// class field that is no definition binds it with no proof.
     fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str) -> Lookup {
+        if file.class_fields.iter().any(|(c, n)| c == scope && n == name) {
+            return Lookup::Bound(None);
+        }
         let qn = format!("{scope}.{name}");
         match def_val(file, &qn) {
             Some(v) => Lookup::Bound(Some(v)),
@@ -269,26 +274,20 @@ fn kind_in(r: Option<Resolved>, kinds: &[Kind]) -> Option<Resolved> {
     r.filter(|r| kinds.contains(&r.key.kind))
 }
 
-/// What the receiver rule finds for `m` in a class and its bases.
-enum Found {
+/// One class of the receiver rule: it binds `m` as a definition, binds it
+/// in another way or cannot be read, or passes the rule to its bases.
+enum Step {
     Key(Resolved),
-    /// Neither the class nor a base binds `m`.
-    Nothing,
-    /// A binding that is no definition, two candidates, an unproven base.
     Unknown,
+    Bases(Vec<Resolved>),
 }
 
-/// The receiver rule (`python-proof-coverage` D2) for `m` in the class
-/// `class_qn` of `file`.
-fn receiver<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str, depth: u32) -> Found {
-    if depth > MAX_DEPTH {
-        return Found::Unknown;
-    }
+fn class_step<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str) -> Step {
     match cx.scope_binding(file, class_qn, m) {
         Lookup::Bound(Some(Val::Def(r))) if matches!(r.key.kind, Kind::Function | Kind::Method) => {
-            return Found::Key(r);
+            return Step::Key(r);
         }
-        Lookup::Bound(_) => return Found::Unknown,
+        Lookup::Bound(_) => return Step::Unknown,
         Lookup::Unbound => {}
     }
     let mut class = file
@@ -296,23 +295,57 @@ fn receiver<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str, dept
         .iter()
         .filter(|d| d.qn == class_qn && kind_for_label(&d.label) == Some(Kind::Class));
     let (Some(d), None) = (class.next(), class.next()) else {
-        return Found::Unknown;
+        return Step::Unknown;
     };
     let encl = d.qn.rsplit_once('.').map_or("", |(s, _)| s);
-    let mut found = Found::Nothing;
+    let mut bases = Vec::new();
     for b in &d.bases {
-        let Some(base) = kind_in(value(cx, file, encl, b), &[Kind::Class]) else {
-            return Found::Unknown;
-        };
-        let Some(f) = cx.view().facts(&base.key.file) else {
-            return Found::Unknown;
-        };
-        match (receiver(cx, &f, &base.key.qn, m, depth + 1), &found) {
-            (Found::Unknown, _) => return Found::Unknown,
-            (Found::Nothing, _) => {}
-            (Found::Key(k), Found::Key(old)) if k.key != old.key => return Found::Unknown,
-            (k, _) => found = k,
+        // A declared implementation (`implements I`) supplies no method.
+        if file.impls.iter().any(|i| i.type_qn == class_qn && i.trait_name == *b) {
+            continue;
         }
+        match kind_in(value(cx, file, encl, b), &[Kind::Class]) {
+            Some(base) => bases.push(base),
+            None => return Step::Unknown,
+        }
+    }
+    Step::Bases(bases)
+}
+
+/// The receiver rule (`python-proof-coverage` D2) for `m` in the class
+/// `class_qn` of `file`: a breadth-first walk over distinct classes, so a
+/// lattice of bases costs one step per class. `MAX_DEPTH` bounds the
+/// distance from `class_qn`. Every class the walk reaches must be read and
+/// must not bind `m` in another way; the classes that bind it must give one
+/// key.
+fn receiver<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str) -> Option<Resolved> {
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::from([(file.path.clone(), class_qn.to_owned())]);
+    let mut level = match class_step(cx, file, class_qn, m) {
+        Step::Key(r) => return Some(r),
+        Step::Unknown => return None,
+        Step::Bases(b) => b,
+    };
+    let mut found: Option<Resolved> = None;
+    let mut dist = 1;
+    while !level.is_empty() {
+        if dist > MAX_DEPTH {
+            return None;
+        }
+        let mut next = Vec::new();
+        for base in level {
+            if !seen.insert((base.key.file.clone(), base.key.qn.clone())) {
+                continue;
+            }
+            let f = cx.view().facts(&base.key.file)?;
+            match class_step(cx, &f, &base.key.qn, m) {
+                Step::Unknown => return None,
+                Step::Key(k) if found.as_ref().is_some_and(|o| o.key != k.key) => return None,
+                Step::Key(k) => found = Some(k),
+                Step::Bases(b) => next.extend(b),
+            }
+        }
+        level = next;
+        dist += 1;
     }
     found
 }
@@ -333,10 +366,7 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
             }
             if let Some(class) = &c.self_class_qn {
                 let (_, m) = c.callee_name.split_once('.')?;
-                return match receiver(cx, file, class, m, 0) {
-                    Found::Key(r) => Some(r),
-                    _ => None,
-                };
+                return receiver(cx, file, class, m);
             }
             kind_in(value(cx, file, &c.enclosing_func_qn, &c.callee_name), &callable)
         })

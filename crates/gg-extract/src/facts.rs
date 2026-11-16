@@ -245,6 +245,10 @@ pub struct FileFacts {
     pub py_namespace: PyNamespace,
     /// Bindings of the Python function and class scopes (`python-proof-coverage` D3).
     pub py_scope_bindings: Vec<PyScopeBinding>,
+    /// JS-family class fields that are no Method definition, as `(class
+    /// QN, field name)`: bindings of the class body for the receiver rule
+    /// (`python-proof-coverage` D2). Not an upstream field.
+    pub class_fields: Vec<(String, String)>,
     /// ES import and export bindings (TypeScript / TSX).
     pub es_namespace: Vec<EsNsFact>,
     /// `root.has_error()`; upstream `error_ranges` is dropped.

@@ -81,6 +81,31 @@ fn sqlite_rebuilds_a_slot_of_another_row_table() {
     });
 }
 
+/// A slot whose stored `lang_table` differs only in the routing part (a path
+/// rule of `Registry::for_path`) has no revision: the server builds it again.
+#[test]
+fn sqlite_rebuilds_a_slot_of_another_routing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("index");
+    let opts = ConnectOptions::default();
+    let g = fixed(3);
+    let mut other = gg_extract::plugin::routing_probe();
+    other[0].push('x');
+    let old = giraph::store::sqlite::lang_table_with(&other);
+    let now = giraph::store::sqlite::lang_table();
+    assert_ne!(old, now);
+    block_on(async {
+        let a = SqliteStore::open_with_lang_table(&dir, &opts, old).unwrap();
+        reset(&a, &slot("main"), "g1", &folded(&g, 1)).await.unwrap();
+        a.close().await;
+        let b = SqliteStore::open_with_lang_table(&dir, &opts, now).unwrap();
+        let r = b.read(&slot("main")).await.unwrap();
+        assert_eq!(r.rev(), None, "another routing: no revision");
+        drop(r);
+        b.close().await;
+    });
+}
+
 /// Mode 0700 on Unix, as giraph creates the state directory; no-op elsewhere.
 fn private(dir: &std::path::Path) {
     #[cfg(unix)]

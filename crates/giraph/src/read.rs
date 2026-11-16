@@ -141,12 +141,16 @@ pub fn last_name_hit(names: &[LastName], to: &Target, lang: impl Fn() -> Option<
     let Target::Name(n) = to else { return false };
     let last = last_segment(n);
     let src = std::cell::OnceCell::new();
-    names.iter().any(|(m, langs)| {
-        m == last
-            && langs
-                .as_ref()
-                .is_none_or(|ls| src.get_or_init(&lang).is_some_and(|s| ls.iter().any(|l| l == s)))
-    })
+    names
+        .iter()
+        .any(|(m, langs)| m == last && langs_admit(langs.as_deref(), || *src.get_or_init(&lang)))
+}
+
+/// Whether a language set admits a source node of the language `lang()`:
+/// `None` admits every node; a set admits only a node that is there and has
+/// a row of the set. `lang` runs only when a set needs it.
+pub fn langs_admit(langs: Option<&[String]>, lang: impl FnOnce() -> Option<&'static str>) -> bool {
+    langs.is_none_or(|ls| lang().is_some_and(|s| ls.iter().any(|l| l == s)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

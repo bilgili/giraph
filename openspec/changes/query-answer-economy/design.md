@@ -108,7 +108,7 @@ A node row of the index store carries `lang`: the name of the language row of it
 
 `count_nodes` stops at the `limit` of its query. The tool passes 10,000. A fixed stop inside the store would make the count of the overlay wrong when the count of the base store stopped; with the limit as the stop, the overlay widens it by the number of removed nodes, as `find_nodes` does.
 
-The `lang` column depends on the row table of the binary that wrote it: a row can be behind a cargo feature, and a plugin can claim other extensions in another version. So the sqlite slot records a digest of the row table (the extraction inputs of the engine fingerprint). When a binary opens a slot with another digest, the slot has no revision, and the server builds it again. The schema version alone does not catch this, because it is a constant of the code.
+The `lang` column depends on the row table of the binary that wrote it: a row can be behind a cargo feature, and a plugin can claim other extensions in another version. So the sqlite slot records a digest of the row table: the plugin names and extensions, and the routing probe, which gives the row of a fixed list of paths and so covers the path rules (`.env.*`, Dockerfile variants, known and compound extensions). When a binary opens a slot with another digest, the slot has no revision, and the server builds it again. The schema version alone does not catch this, because it is a constant of the code.
 
 The memory store computes the language of a file one time for each read call, not one time for each node.
 

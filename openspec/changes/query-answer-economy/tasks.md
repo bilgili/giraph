@@ -29,3 +29,9 @@
 - [x] 5.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
 - [x] 5.2 Run the 20 tasks of the `skinny` benchmark with the new arguments and record the token counts in `notes.md`.
 - [x] 5.3 Run `openspec validate query-answer-economy --strict`.
+
+## 6. Review fixes (branch review)
+
+- [x] 6.1 Add the routing probe of `gg-extract` to the digest of the row table and to the engine fingerprint inputs; add a test for a slot with another routing part.
+- [x] 6.2 Name `READS` in the tool descriptions of `impact` and `file_graph`.
+- [x] 6.3 Run `openspec validate query-answer-economy --strict`.

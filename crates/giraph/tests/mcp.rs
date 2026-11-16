@@ -480,6 +480,23 @@ fn late_open_with_a_closed_stderr() {
     }
 }
 
+/// A log line never panics on a closed standard error: a bad
+/// `WORKING.jsonl` takes the "not applied" path, and the call still answers.
+#[test]
+fn not_applied_working_delta_with_a_closed_stderr() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "a.py", "def f():\n    return 1\n");
+    e.commit(&src, "one");
+    let graph = e.init(&src);
+    std::fs::create_dir_all(graph.join("deltas/WORKING.jsonl")).unwrap();
+    let mut m = Mcp::spawn(&e, &src, &["mcp", "--store", "memory:"], &[], Stdio::piped());
+    drop(m.child.stderr.take());
+    m.handshake();
+    let st = m.call(1, "graph_status", json!({}));
+    assert_eq!(st["result"]["isError"], json!(false), "{st}");
+}
+
 /// D4: a start with a graph repository logs `serving` and one `opened`.
 #[test]
 fn start_with_a_graph_logs_serving() {

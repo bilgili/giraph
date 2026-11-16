@@ -104,7 +104,7 @@ where
         }
         // Input closed before `initialize`, or a bad handshake: rmcp has
         // answered what it could; the server still ends cleanly.
-        Err(e) => eprintln!("giraph mcp: session ended: {e}"),
+        Err(e) => super::log(format_args!("session ended: {e}")),
     }
     f.done.await.map_err(io::Error::other)??;
     session.close().await;

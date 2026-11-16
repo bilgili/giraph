@@ -87,7 +87,7 @@ impl Tool {
         let settings = match model::Settings::resolve(&repo.source, flags) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("giraph mcp: semantic search off: {e}");
+                super::log(format_args!("semantic search off: {e}"));
                 return Ok(None);
             }
         };

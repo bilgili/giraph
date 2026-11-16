@@ -61,7 +61,7 @@ A tool call that arrives while `giraph init` runs can find the marker before the
 
 ### D4. Log lines
 
-The server writes one line to standard error at the start: `giraph mcp: serving <source worktree>` or `giraph mcp: no graph repository for <cwd>; tools return an error until "giraph init"`. It writes `giraph mcp: opened <graph repository>` one time for each successful open.
+The server writes one line to standard error at the start: `giraph mcp: serving <source worktree>` or `giraph mcp: no graph repository for <cwd>; tools return an error until "giraph init"`. It writes `giraph mcp: opened <graph repository>` one time for each successful open. Every line goes through one function that ignores a failed write, so a closed standard error never panics a tool call.
 
 ### D5. Tests
 

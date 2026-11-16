@@ -23,7 +23,10 @@ pub const DEPTH_MAX: usize = 8;
 /// `impact` visits at most this many nodes.
 pub const IMPACT_MAX: usize = 1_000;
 /// One `impact` call reads at most this many name-targeted edges over all
-/// depths (unproven-match-scope D4).
+/// depths (unproven-match-scope D4). The budget counts every edge read:
+/// edges from nodes that the walk already reached, and edges that the
+/// dotted-name check later drops, count too. At the last level the cut
+/// follows the edge order of the read (kind, then source id).
 pub const IMPACT_NAME_EDGES: usize = 8_000;
 
 #[derive(Debug)]
@@ -197,16 +200,28 @@ pub async fn same_name<R: GraphRead>(r: &mut R, id: &NodeId) -> Result<Option<u6
     if kinds.is_empty() {
         return Ok(None);
     }
+    let family = gg_extract::plugin::family_of_path(&n.file);
+    // The store filters by family before the limit cuts: every row outside
+    // the family is excluded, and `""` (no plugin) too unless it is the family.
+    let own = gg_extract::plugin::family_rows(family);
+    let mut exclude_langs: Vec<String> = gg_extract::plugin::registry()
+        .plugins()
+        .iter()
+        .map(|p| p.name().to_owned())
+        .filter(|r| !own.contains(r))
+        .collect();
+    if !own.iter().any(String::is_empty) {
+        exclude_langs.push(String::new());
+    }
     let q = NodeQuery {
         text: n.name.clone(),
         field: Field::Name,
         mode: Match::Exact,
         kinds: kinds.to_vec(),
         file_prefix: None,
-        exclude_langs: vec![],
+        exclude_langs,
         limit: 1_001,
     };
-    let family = gg_extract::plugin::family_of_path(&n.file);
     let count = r
         .find_nodes(&q)
         .await?
@@ -650,10 +665,7 @@ pub async fn impact<R: GraphRead>(
                 let lang = src.get(&e.from).map(Node::lang);
                 let hit = by_key.get(last_segment(to)).is_some_and(|v| {
                     v.iter().any(|(name, langs)| {
-                        name_hit(&e.to, name)
-                            && langs
-                                .as_ref()
-                                .is_none_or(|ls| lang.is_some_and(|l| ls.iter().any(|x| x == l)))
+                        name_hit(&e.to, name) && crate::read::langs_admit(langs.as_deref(), || lang)
                     })
                 });
                 if hit {

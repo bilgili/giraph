@@ -423,3 +423,71 @@ fn same_name_stops_at_100() {
     );
     assert_eq!(v[0]["same_name"], json!(100));
 }
+
+/// Review fix: `same_name` filters the family in the store, before the
+/// limit of 1,001 cuts. 1,001 TypeScript nodes sort before the two Python
+/// ones, so a filter after the cut would count 0.
+#[test]
+fn same_name_after_the_cut() {
+    let ts: Vec<Node> = (0..1_001)
+        .map(|i| func(&format!("a{i:04}.ts"), &format!("a{i:04}.get")))
+        .collect();
+    let p1 = func("z1.py", "z1.get");
+    let p2 = func("z2.py", "z2.get");
+    let mut refs: Vec<&Node> = ts.iter().collect();
+    refs.extend([&p1, &p2]);
+    let g = graph(&refs, vec![]);
+    let v = on_all(&g, &[("callers", json!({"id": id(&p1), "include_unproven": true}))]);
+    assert_eq!(v[0]["same_name"], json!(1), "{}", v[0]);
+}
+
+/// Review fix: the unlimited read of `edges_to_last` keeps an edge for the
+/// last segment of a name; the post-check keeps only an edge to the whole
+/// dotted name (D13). The expected answer, on every backend.
+#[test]
+fn dotted_name_post_check() {
+    // A node named `Foo.f`: `x.Foo.f` and `Foo.f` hit; `g.f` and `f` miss.
+    let t = Node::new(
+        NodeKey::new(Kind::Function, "t.py", "t.Foo.f", "()"),
+        "Foo.f".into(),
+        Kind::Function.as_str().into(),
+        [1, 2],
+        [0; 16],
+        true,
+    );
+    let (a, b, c, d) = (
+        func("a.py", "a.a"),
+        func("b.py", "b.b"),
+        func("c.py", "c.c"),
+        func("d.py", "d.d"),
+    );
+    let g = graph(
+        &[&t, &a, &b, &c, &d],
+        vec![
+            usage(&a, "Foo.f"),
+            usage(&b, "x.Foo.f"),
+            usage(&c, "g.f"),
+            usage(&d, "f"),
+        ],
+    );
+    let call = |n: &Node| {
+        (
+            "impact",
+            json!({"id": id(n), "include_unproven": true, "shape": "names"}),
+        )
+    };
+    let v = on_all(&g, &[call(&t)]);
+    let mut got = files(&v[0]);
+    got.sort();
+    assert_eq!(got, ["a.py", "b.py"], "{}", v[0]);
+    // A node named `f`: a name equal to `f` or ending in `.f` hits.
+    let f = func("f.py", "f.f");
+    let g = graph(
+        &[&f, &a, &b, &c, &d],
+        vec![usage(&a, "Foo.f"), usage(&b, "g.f"), usage(&c, "f"), usage(&d, "ff")],
+    );
+    let v = on_all(&g, &[call(&f)]);
+    let mut got = files(&v[0]);
+    got.sort();
+    assert_eq!(got, ["a.py", "b.py", "c.py"], "{}", v[0]);
+}

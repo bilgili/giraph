@@ -419,9 +419,41 @@ pub fn fingerprint_inputs_of(plugins: &[&dyn LanguagePlugin]) -> Vec<String> {
     out
 }
 
-/// Fingerprint inputs of the linked plugins.
+/// The paths of the routing probe: one path for each rule of
+/// [`Registry::for_path`] that no extension table holds.
+fn routing_paths() -> Vec<String> {
+    let mut paths: Vec<String> = COMPOUND_EXTENSIONS.iter().map(|(e, _)| format!("a{e}")).collect();
+    paths.extend(
+        [
+            ".env.x",
+            "Dockerfile.dev",
+            "Dockerfile.j2",
+            "Containerfile-arm64",
+            ".ssh/config",
+            "Makefile",
+            "a.blade.php",
+        ]
+        .map(str::to_owned),
+    );
+    paths
+}
+
+/// The row that [`Registry::for_path`] gives each path of a fixed probe list,
+/// as `path=row` (`path=-` for no plugin). A change of a path rule (the
+/// `.env.*` rule, the Dockerfile variants, the known extensions, the
+/// compound extensions) changes this list.
+pub fn routing_probe() -> Vec<String> {
+    routing_paths()
+        .into_iter()
+        .map(|p| format!("{p}={}", registry().for_path(&p).map_or("-", |pl| pl.name())))
+        .collect()
+}
+
+/// Fingerprint inputs of the linked plugins, then the routing probe.
 pub fn fingerprint_inputs() -> Vec<String> {
-    fingerprint_inputs_of(registry().plugins())
+    let mut out = fingerprint_inputs_of(registry().plugins());
+    out.extend(routing_probe().into_iter().map(|l| format!("route {l}")));
+    out
 }
 
 #[cfg(test)]
@@ -600,6 +632,10 @@ mod tests {
             ("arkts", 6),
             ("go", 3),
             ("templ", 3),
+            ("c", 4),
+            ("cpp", 5),
+            ("cuda", 5),
+            ("java", 4),
         ] {
             assert!(
                 inputs
@@ -608,6 +644,22 @@ mod tests {
                 "{row} v{v}: {inputs:?}"
             );
         }
+    }
+
+    /// The routing probe names the row of each path rule.
+    #[test]
+    fn routing_probe_names_the_path_rules() {
+        let probe = routing_probe();
+        for want in [
+            ".env.x=dotenv",
+            "Dockerfile.dev=dockerfile",
+            "a.blade.php=blade",
+            "Makefile=makefile",
+        ] {
+            assert!(probe.iter().any(|l| l == want), "{want}: {probe:?}");
+        }
+        assert!(probe.iter().any(|l| l.starts_with("Dockerfile.j2=")), "{probe:?}");
+        assert!(fingerprint_inputs().iter().any(|l| l == "route .env.x=dotenv"));
     }
 
     /// query-answer-economy D7: each data row is a row of the registry, and

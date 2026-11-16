@@ -29,3 +29,9 @@
 - [x] 6.2 Rewrite an alias only when the function of the call is a plain identifier or a macro name; a path call keeps its callee.
 - [x] 6.3 Pin the known limit: a local variable or a parameter with the alias name is rewritten.
 - [x] 6.4 Accept a Kotlin member access in parentheses as a direct call argument.
+
+## 7. Review fixes (branch review)
+
+- [x] 7.1 Change the C# first-base requirement into a MODIFIED "Declared implementations", so the archive does not hold two rules.
+- [x] 7.2 Pin the row versions c 4, cpp 5, cuda 5, and java 4 in the fingerprint test.
+- [x] 7.3 Run `openspec validate row-fixes-from-probe --strict`.

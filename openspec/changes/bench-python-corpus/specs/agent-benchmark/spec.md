@@ -18,7 +18,7 @@ For each call the script SHALL record the wall time, the input bytes and tokens 
 - **AND** the first line of `summary.md` says that the token numbers are estimates
 
 ### Requirement: One recipe per backend and question type
-Each backend SHALL answer a question type with one fixed sequence of calls that depends only on `args`. A backend with no recipe for a type SHALL record the row with `supported: false` and a reason, and SHALL make no call. The giraph backend SHALL have a recipe for every history type (`commit`, `history`, `first`, `removed`, `renamed`, `at_rev`). The giraph recipes of `callers`, `callees`, `impact`, `tests`, `inherits`, `typeref`, and `at_rev` SHALL name the node with `qn` and `file`, and SHALL make no `search_nodes` call. The recipes of `callers`, `impact`, `tests`, and `inherits` SHALL send proven edges only, unless the header of the corpus has `"include_unproven": true`. The recipe of `typeref` SHALL always send unproven edges, because a `TYPE_REF` edge targets a name. A question with a `skip` field SHALL get `supported: false` with that reason and no call. A question of one of these types with no `args.file` SHALL be a corpus error, which the script SHALL report before it calls a backend.
+Each backend SHALL answer a question type with one fixed sequence of calls that depends only on `args`. A backend with no recipe for a type SHALL record the row with `supported: false` and a reason, and SHALL make no call. The giraph backend SHALL have a recipe for every history type (`commit`, `history`, `first`, `removed`, `renamed`, `at_rev`). The giraph recipes of `callers`, `callees`, `impact`, `tests`, `inherits`, `typeref`, and `at_rev` SHALL name the node with `qn` and `file`, and SHALL make no `search_nodes` call. The giraph recipe of `importers` SHALL name the file with `file`. The recipes of `callers`, `impact`, `tests`, and `inherits` SHALL send proven edges only, unless the header of the corpus has `"include_unproven": true`. The recipe of `typeref` SHALL always send unproven edges, because a `TYPE_REF` edge targets a name. A question with a `skip` field SHALL get `supported: false` with that reason and no call. A question of one of these types, or of the type `importers`, with no `args.file` SHALL be a corpus error, which the script SHALL report before it calls a backend.
 
 #### Scenario: Unsupported type
 - **WHEN** the GitNexus backend gets a question of type `history`
@@ -31,6 +31,24 @@ Each backend SHALL answer a question type with one fixed sequence of calls that 
 #### Scenario: Question with no file
 - **WHEN** a corpus has a `callers` question with no `args.file`
 - **THEN** the script stops with an error that names the question id, and calls no backend
+
+### Requirement: Type-reference questions
+The corpus SHALL be able to ask which functions take or return a type, with the question type `typeref` and the arguments `name` (the type) and `file` (the file that defines the type). The argument `file` SHALL be required. The key SHALL be the set of function and method names whose signature names the type, including generic bounds and `where` clauses. Each backend SHALL answer `typeref` with one fixed recipe: the git backend with `git grep -n -w -p` of the name, the GitNexus backend with `impact` upstream of the name, and the giraph backend with one `impact` call that has `qn` and `file`, the edge kind `TYPE_REF`, unproven edges, and depth 1.
+
+#### Scenario: A trait used through generic bounds
+- **WHEN** the question asks which functions take the trait `IndexStore`
+- **AND** most of those functions name it only in a bound such as `S: IndexStore`
+- **THEN** the key holds those functions
+- **AND** a backend that records no edge for a bound misses the question
+
+#### Scenario: A parameter on its own line
+- **WHEN** a free function lists the type on a parameter line below its `fn` line
+- **THEN** the git recipe still names the function, because `-p` prints the function header above the match
+- **AND** for a line inside a method body, `-p` can print the `impl` line instead, so the recipe does not name every function that uses the type
+
+#### Scenario: Giraph recipe of a type question
+- **WHEN** the giraph backend gets a `typeref` question with `name` and `file`
+- **THEN** it makes one `impact` call with `qn`, `file`, `kinds` `["TYPE_REF"]`, `include_unproven` true, and `depth` 1, and no `search_nodes` call
 
 ## ADDED Requirements
 

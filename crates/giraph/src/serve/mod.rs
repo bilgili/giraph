@@ -314,7 +314,7 @@ impl Server {
         }
         match self.call_once(name, args).await {
             Err(e) if e.0.contains(crate::store::CORRUPT) => {
-                eprintln!("giraph mcp: {}; rebuilding slot {}", e.0, self.slot.worktree);
+                log(format_args!("{}; rebuilding slot {}", e.0, self.slot.worktree));
                 self.store.mark_corrupt(&self.slot).await;
                 self.call_once(name, args).await
             }
@@ -391,7 +391,7 @@ impl Server {
             Ok(records) => ((*records).clone(), "applied".to_owned()),
             Err(skip) => {
                 if let Skip::ProbeError(e) | Skip::Invalid(e) = &skip {
-                    eprintln!("giraph mcp: WORKING.jsonl not applied ({}): {e}", skip.as_str());
+                    log(format_args!("WORKING.jsonl not applied ({}): {e}", skip.as_str()));
                 }
                 (Records::default(), skip.as_str().to_owned())
             }
@@ -403,7 +403,7 @@ impl Server {
         let mut overlay = match Overlay::new(&mut txn, w).await {
             Ok(o) => o,
             Err(e) => {
-                eprintln!("giraph mcp: WORKING.jsonl not applied (invalid): {e}");
+                log(format_args!("WORKING.jsonl not applied (invalid): {e}"));
                 working = "invalid".into();
                 #[cfg(feature = "embed")]
                 {
@@ -609,7 +609,7 @@ async fn open_late(cwd: PathBuf, flag: Option<String>) -> Result<Arc<Server>, St
 
 /// A log line on standard error. A failed write (a closed pipe) is ignored,
 /// so it never fails the open (D2 step 8).
-fn log(line: std::fmt::Arguments) {
+pub(crate) fn log(line: std::fmt::Arguments) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "giraph mcp: {line}");
 }

@@ -19,3 +19,12 @@
 
 - [x] 4.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
 - [x] 4.2 Run `openspec validate unproven-match-scope --strict`.
+
+## 5. Review fixes (branch review)
+
+- [x] 5.1 Make `same_name` exclude every row outside the family in the store, before the limit of 1,001 (design D5); add the test `same_name_after_the_cut`.
+- [x] 5.2 Use one function, `langs_admit`, for the language-set check of `last_name_hit` and of `impact`.
+- [x] 5.3 Add the test `dotted_name_post_check` with expected answers on every backend.
+- [x] 5.4 Document in `IMPACT_NAME_EDGES` what the budget counts and where the last-level cut falls.
+- [x] 5.5 Add `line` to `get_node` in the delta of "Query tools"; name `tests/unproven_scope.rs` in design D6.
+- [x] 5.6 Run `openspec validate unproven-match-scope --strict`.

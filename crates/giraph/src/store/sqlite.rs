@@ -149,11 +149,18 @@ fn push_limit(q: &mut QueryBuilder<Sqlite>, limit: Option<usize>) {
 }
 
 /// The digest of the row table that [`Node::lang`] reads (query-answer-economy
-/// D7): the name and the extensions of each linked plugin, sorted by name.
-/// These are the registry inputs of `Registry::for_path`; its other rules are
-/// code. The plugin versions, the resolvers, and the grammar versions of the
+/// D7): the name and the extensions of each linked plugin, sorted by name,
+/// then the routing probe, which the path rules of `Registry::for_path`
+/// (`.env.*`, Dockerfile variants, known and compound extensions) change.
+/// The plugin versions, the resolvers, and the grammar versions of the
 /// engine fingerprint do not change a language, so they stay out.
 pub fn lang_table() -> Hash16 {
+    lang_table_with(&gg_extract::plugin::routing_probe())
+}
+
+/// [`lang_table`] with a given routing probe (a test seam for a binary with
+/// other path rules).
+pub fn lang_table_with(routing: &[String]) -> Hash16 {
     let mut h = blake3::Hasher::new();
     for p in gg_extract::registry().plugins() {
         let mut exts = p.extensions().to_vec();
@@ -162,6 +169,10 @@ pub fn lang_table() -> Hash16 {
             h.update(&(s.len() as u64).to_le_bytes());
             h.update(s.as_bytes());
         }
+    }
+    for l in routing {
+        h.update(&(l.len() as u64).to_le_bytes());
+        h.update(l.as_bytes());
     }
     let mut out = [0; 16];
     out.copy_from_slice(&h.finalize().as_bytes()[..16]);

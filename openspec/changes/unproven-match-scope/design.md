@@ -63,17 +63,17 @@ Discarded: a filter in the query layer after the read, with a page loop. `GraphR
 
 For each depth, `impact` makes one `edges_to_last` call with the names of all frontier nodes, each with the language set of the family of its node. It then gives each returned edge to each frontier node that has the last segment as its name and the language of the source node in its family. Two frontier nodes of one name and different families give two entries of that name with different sets.
 
-One call of `impact` reads at most 8,000 name-targeted edges over all depths. When the budget ends, the walk stops and `truncated` is true. The limit of 1,000 nodes stays.
+One call of `impact` reads at most 8,000 name-targeted edges over all depths. When the budget ends, the walk stops and `truncated` is true. The budget counts every edge that the read returns, also an edge from a node that the walk already reached and an edge that the dotted-name check drops. At the last level, the cut follows the edge order (kind, then source id). The limit of 1,000 nodes stays.
 
 ### D5. `same_name`
 
-When `include_unproven` is true and the target is not a File, Folder, or Module node, the server counts the other nodes of the view that have the name of the target, a kind of the same class, and a language of the family of the target. The kind classes are callable (`Function`, `Method`), type (`Class`), and value (`Variable`). The read is `find_nodes` on the name, with the exact mode, the kinds of the class, and a limit of 1,001; the query layer keeps the nodes of the family. The count stops at 100. The result carries `same_name: <count>` at the top level when the count is not 0, in each shape, the `brief` shape included.
+When `include_unproven` is true and the target is not a File, Folder, or Module node, the server counts the other nodes of the view that have the name of the target, a kind of the same class, and a language of the family of the target. The kind classes are callable (`Function`, `Method`), type (`Class`), and value (`Variable`). The read is `find_nodes` on the name, with the exact mode, the kinds of the class, and `exclude_langs` with every row outside the family (and `""` unless the family is `""`), and a limit of 1,001; the store keeps the nodes of the family before the limit cuts. The count stops at 100. The result carries `same_name: <count>` at the top level when the count is not 0, in each shape, the `brief` shape included.
 
 The server makes the read for `callers`, and for the start node of `impact`.
 
 ### D6. Tests and documents
 
-- `crates/giraph/tests/query.rs`, against the `memory` and the `sqlite` backends:
+- `crates/giraph/tests/unproven_scope.rs`, against the `memory` and the `sqlite` backends:
   - A C++ method and a Java method of one name with one caller each (`w.bump()`): `callers` with `include_unproven` gives one caller for each node, and both with `cross_language`.
   - 60 Java call sites and 5 C++ call sites of one name: `callers` of the C++ node with `limit` 50 gives 5 hits and `truncated` false.
   - A working delta that adds a Java call site: it is not in the answer for the C++ node.

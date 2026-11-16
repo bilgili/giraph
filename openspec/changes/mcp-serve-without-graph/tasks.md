@@ -28,3 +28,8 @@
 - [x] 4.6 Run the slot list and the slot file removal of the SQLite store on the blocking pool (design D2 step 9).
 - [x] 4.7 Document the exit status, the two error texts, and the argument check in the closed state.
 - [x] 4.8 Add tests: a deadline during a late open, a closed standard error, a bad `GIRAPH_INDEX_URL`, and the `serving` line.
+
+## 5. Review fixes (branch review)
+
+- [x] 5.1 Send every log line of the server through `serve::log`, which ignores a failed write; no `eprintln!` stays in `serve/`.
+- [x] 5.2 Add a test: a closed standard error and a `WORKING.jsonl` that is a directory; `graph_status` still answers.

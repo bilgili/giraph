@@ -3,6 +3,8 @@
 //! `extract_imports.c`, `extract_calls.c`, `extract_unified.c`, and
 //! `extract_usages.c` as `LangHooks` (codebase-memory-mcp @ d4980ad7570b, MIT).
 
+use std::rc::Rc;
+
 use tree_sitter::Node;
 
 use crate::ExtractCtx;
@@ -15,7 +17,7 @@ use crate::facts::{
 use crate::helpers::{PYTHON_KEYWORDS, PYTHON_RESOLVABLE_BUILTINS, is_exported_python, node_text, path_last};
 use crate::spec::{Flow, LangHooks, LangSpec};
 use crate::type_refs::TypeNames;
-use crate::unified::Walk;
+use crate::unified::{PyRecv, PySite, Walk};
 use crate::usages::{is_direct_argument_value, paren_wrapped_direct_argument};
 
 pub static PYTHON: LangSpec = LangSpec {
@@ -65,7 +67,7 @@ static HOOKS: LangHooks = LangHooks {
     call_dispatch: Some(string_dispatch),
     qn_outer: Some(Walk::nearest_func_or_class_qn),
     params: Some(bind_params),
-    boundary: Some(scope_bindings),
+    boundary: Some(boundary),
     usage_site: Some(usage_site),
     pre_node: Some(read_site),
     exported: Some(is_exported_python),
@@ -432,10 +434,17 @@ fn scoped_imports(ctx: &mut ExtractCtx, root: Node) {
 
 // ---- scope bindings (`python-proof-coverage` D3) ----
 
-/// The `boundary` hook: after the walk opened the scope of a `def` or
-/// `class`, record the names that scope binds. A nested def, a lambda, and
-/// a comprehension are scopes of their own; only a walrus in a comprehension
-/// binds in the enclosing scope.
+/// The `boundary` hook: the scope bindings of a `def` or `class`, then the
+/// site context that the node opens for its children.
+fn boundary(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
+    scope_bindings(ctx, walk, node, depth);
+    site_boundary(ctx, walk, node, depth);
+}
+
+/// After the walk opened the scope of a `def` or `class`, record the names
+/// that scope binds. A nested def, a lambda, and a comprehension are scopes
+/// of their own; only a walrus in a comprehension binds in the enclosing
+/// scope.
 fn scope_bindings(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
     use crate::unified::ScopeKind;
     let kind = match node.kind() {
@@ -473,9 +482,11 @@ fn scope_bindings(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
         })
         .collect();
     let start = walk.py_scope_bindings.len();
+    let span = [line_of(node), node.end_position().row as u32 + 1];
     walk.py_scope_bindings
         .extend(names.into_iter().map(|(name, kind)| PyScopeBinding {
             scope_qn: qn.clone(),
+            span,
             name,
             kind,
         }));
@@ -1221,101 +1232,6 @@ fn first_param(ctx: &ExtractCtx, def: Node) -> Option<String> {
     (id.kind() == "identifier").then(|| node_text(id, ctx.src))
 }
 
-/// `python-proof-coverage` D2: for a direct receiver `r`, the QN of the
-/// nearest enclosing class when `r` is the instance or class object of a
-/// method of it. All of: a `def` lies between the class and the call (the
-/// outermost one is the method); `r` is the first parameter of the method;
-/// the method has no `staticmethod` decorator; the method scope binds `r`
-/// once (the parameter); no function or lambda between the method and the
-/// call binds `r`. The scope bindings of the walk are complete for every
-/// open frame, because the `boundary` hook records a scope when it opens.
-fn self_class(ctx: &ExtractCtx, walk: &Walk, call: Node, receiver: Option<Node>) -> Option<String> {
-    use crate::helpers::node_depth;
-    use crate::unified::ScopeKind;
-    let r = receiver.filter(|r| r.kind() == "identifier")?;
-    let name = node_text(r, ctx.src);
-    let mut funcs: Vec<Node> = Vec::new();
-    let mut n = call;
-    let class = loop {
-        let p = n.parent()?;
-        match p.kind() {
-            "function_definition" => funcs.push(p),
-            "lambda" => {
-                let mut b = Bindings::default();
-                if let Some(ps) = p.child_by_field_name("parameters") {
-                    b.params(ctx, ps);
-                }
-                if b.names.iter().any(|(n, _)| *n == name) {
-                    return None;
-                }
-            }
-            "class_definition" => break p,
-            _ => {}
-        }
-        n = p;
-    };
-    let (&method, nested) = funcs.split_last()?;
-    if first_param(ctx, method)? != name {
-        return None;
-    }
-    if let Some(d) = method.parent().filter(|d| d.kind() == "decorated_definition") {
-        let mut c = d.walk();
-        let static_method = d.named_children(&mut c).filter(|k| k.kind() == "decorator").any(|k| {
-            node_text(k, ctx.src)
-                .trim_start_matches('@')
-                .trim()
-                .ends_with("staticmethod")
-        });
-        if static_method {
-            return None;
-        }
-    }
-    // The bindings of each `def` node itself: a getter and a setter share
-    // one QN but are two scopes.
-    let binds = |f: Node| {
-        let r = walk.py_scope_ranges.get(&f.id())?.clone();
-        Some(walk.py_scope_bindings[r].iter().filter(|b| b.name == name).count())
-    };
-    if binds(method)? != 1 {
-        return None;
-    }
-    for &f in nested {
-        if binds(f)? != 0 {
-            return None;
-        }
-    }
-    walk.frame_qn(ScopeKind::Class, node_depth(class)).map(str::to_owned)
-}
-
-/// W7 of the review: `head` is a `for` target of a comprehension around the
-/// site (`up`: its ancestors, nearest first, up to the nearest function or
-/// class), so the site names the comprehension variable. A lambda inside a
-/// comprehension sees its targets (`proven-variable-reads` W1); a lambda
-/// parameter is a parameter binding already.
-fn comprehension_target<'t>(ctx: &ExtractCtx, up: impl Iterator<Item = Node<'t>>, head: &str) -> bool {
-    for p in up {
-        match p.kind() {
-            "function_definition" | "class_definition" => return false,
-            "list_comprehension" | "set_comprehension" | "dictionary_comprehension" | "generator_expression" => {
-                let mut c = p.walk();
-                let clauses: Vec<Node> = p
-                    .named_children(&mut c)
-                    .filter(|k| k.kind() == "for_in_clause")
-                    .collect();
-                let mut b = Bindings::default();
-                for cl in clauses {
-                    b.targets(ctx, cl.child_by_field_name("left"));
-                }
-                if b.names.iter().any(|(n, _)| n == head) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 /// `CBM_QUOTE_PAIR`, `MAX_STRING_ARG_LEN`, `MIN_PRINTABLE` (extract_calls.c:24-28)
 /// in `strip_and_validate_string_arg` (extract_calls.c:2316).
 fn strip_and_validate(text: String) -> Option<String> {
@@ -1368,7 +1284,14 @@ fn iris_cls_callee(ctx: &ExtractCtx, node: Node) -> Option<String> {
 
 /// `handle_calls` Python flags (extract_calls.c:4463) and the IRIS callee
 /// rewrite (extract_calls.c:4579).
+/// The scope of the call is the scope of its site (`PySite`), the same rule
+/// as for a read; `enclosing_func_qn` stays the source of the edge.
 fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
+    let site = walk.py_sites.last();
+    if let Some(s) = site {
+        (call.scope_qn, call.scope_line) = scope_of(ctx, s);
+        call.class_first = s.class_first;
+    }
     if node.kind() == "call"
         && let Some(f) = node.child_by_field_name("function")
     {
@@ -1376,7 +1299,7 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
             let obj = f.child_by_field_name("object");
             call.is_method = !receiver_is_exempt(ctx, obj);
             call.receiver_is_self_attribute = receiver_rooted_at_self(ctx, obj);
-            call.self_class_qn = self_class(ctx, walk, node, obj);
+            call.self_class_qn = self_class(ctx, site, obj);
         } else if f.kind() == "identifier" {
             call.callee_is_locally_bound = walk.param_is_bound(&node_text(f, ctx.src));
         }
@@ -1386,8 +1309,7 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
         {
             head = o;
         }
-        let up = std::iter::successors(node.parent(), |n| n.parent());
-        if head.kind() == "identifier" && comprehension_target(ctx, up, &node_text(head, ctx.src)) {
+        if head.kind() == "identifier" && site.is_some_and(|s| comp_bound(walk, s, &node_text(head, ctx.src))) {
             call.callee_is_locally_bound = true;
         }
     }
@@ -1434,6 +1356,9 @@ fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
         receiver_is_self_attribute: false,
         receiver_is_expression: false,
         self_class_qn: None,
+        scope_qn: call.scope_qn.clone(),
+        scope_line: call.scope_line,
+        class_first: call.class_first,
     })
 }
 
@@ -1453,19 +1378,25 @@ fn parameter_name(ctx: &ExtractCtx, param: Node) -> Option<String> {
         .map(|n| node_text(n, ctx.src))
 }
 
+/// The parameter names of a `def` or `lambda` that the walk binds.
+fn param_names(ctx: &ExtractCtx, node: Node) -> Vec<String> {
+    let Some(params) = node.child_by_field_name("parameters") else {
+        return Vec::new();
+    };
+    let mut c = params.walk();
+    params
+        .named_children(&mut c)
+        .filter_map(|p| parameter_name(ctx, p))
+        .collect()
+}
+
 /// `py_bind_scope_parameters` (extract_unified.c:291).
 fn bind_params(ctx: &ExtractCtx, walk: &mut Walk, node: Node) {
     if !walk.has_scope() || !matches!(node.kind(), "function_definition" | "lambda") {
         return;
     }
-    let Some(params) = node.child_by_field_name("parameters") else {
-        return;
-    };
-    let mut c = params.walk();
-    for p in params.named_children(&mut c) {
-        if let Some(n) = parameter_name(ctx, p) {
-            walk.bind_param(n);
-        }
+    for n in param_names(ctx, node) {
+        walk.bind_param(n);
     }
 }
 
@@ -1516,120 +1447,255 @@ fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
 
 // ---- proven-variable-reads ----
 
-/// The `pre_node` hook (`proven-variable-reads` D3): a read of a name or of a
-/// chain of names inside a function or class gives one fact. The reader is
-/// the definition that holds the read. A header read (a parameter default,
-/// a decorator, a class base or keyword) runs in the frame around that
-/// definition, so that frame is its scope; the resolver owns the lookup. A
-/// head that a lambda parameter or a comprehension target binds names no
-/// outer variable; the scope bindings hold neither scope.
-fn read_site<'t>(ctx: &ExtractCtx<'t>, walk: &mut Walk, node: Node<'t>, ancestors: &[Node<'t>], _depth: u32) {
+// ---- site contexts (branch review M1, M3, m2, m4, m5) ----
+//
+// One owner gives every call and read site its context: the `boundary`
+// hook pushes a `PySite` for a node whose children evaluate in another
+// context, and `Walk::pop_expired` pops it with the node. The hooks of a
+// site read the top entry only. A check reads the node, the top entry, or
+// a field of the node, never an ancestor chain, so a site costs O(1) and a
+// deep expression extracts in linear time.
+
+/// The 1-based first line of a node.
+fn line_of(node: Node) -> u32 {
+    node.start_position().row as u32 + 1
+}
+
+/// The scope QN and the first line of its definition for a site; the
+/// module QN and 0 at the module level.
+fn scope_of(ctx: &ExtractCtx, s: &PySite) -> (String, u32) {
+    match &s.scope {
+        Some((q, l)) => (q.to_string(), *l),
+        None => (ctx.facts.module_qn.clone(), 0),
+    }
+}
+
+/// `head` is a comprehension target that the site sees: the site names the
+/// comprehension variable (W7 of the review). A lambda inside a
+/// comprehension sees its targets (`proven-variable-reads` W1); the first
+/// iterable does not.
+fn comp_bound(walk: &Walk, s: &PySite, head: &str) -> bool {
+    walk.py_targets[..s.visible].iter().any(|t| t == head)
+}
+
+/// `head` names a local of the site, no outer variable: a parameter of an
+/// enclosing `def` or `lambda` (not a parameter of the `def` whose header
+/// holds the site), or a comprehension target. One rule for the body and the
+/// header of a definition.
+fn head_bound(walk: &Walk, s: &PySite, head: &str) -> bool {
+    let own = s.own_params.iter().filter(|p| *p == head).count() as u32;
+    walk.param_count(head) > own || comp_bound(walk, s, head)
+}
+
+/// `python-proof-coverage` D2: for a direct receiver `r`, the QN of the
+/// class whose method body holds the site, when `r` is the instance or
+/// class object of it. The site entry of the method body holds the rule
+/// (`method_recv`); a nested `def` or `lambda` that binds `r` clears it.
+fn self_class(ctx: &ExtractCtx, site: Option<&PySite>, receiver: Option<Node>) -> Option<String> {
+    let r = receiver.filter(|r| r.kind() == "identifier")?;
+    let recv = site?.recv.as_ref()?;
+    (node_text(r, ctx.src) == *recv.param).then(|| recv.class.to_string())
+}
+
+/// The receiver context of the body of the `def` at `node`, from the
+/// context `top` where the `def` stands. A `def` directly in a class body is
+/// a method: its first parameter `r` names the instance or class object,
+/// unless a `staticmethod` decorator marks it or the method scope binds `r`
+/// a second time. A `def` nested in a method keeps the context when its
+/// scope does not bind `r`. The scope bindings of the `def` are recorded
+/// before this runs.
+fn method_recv(ctx: &ExtractCtx, walk: &Walk, top: Option<&PySite>, node: Node) -> Option<Rc<PyRecv>> {
+    let binds = |name: &str| {
+        let r = walk.py_scope_ranges.get(&node.id())?.clone();
+        Some(walk.py_scope_bindings[r].iter().filter(|b| b.name == name).count())
+    };
+    let top = top?;
+    if let Some(class) = &top.class_body {
+        let param = first_param(ctx, node)?;
+        if top.static_method || binds(&param)? != 1 {
+            return None;
+        }
+        return Some(Rc::new(PyRecv {
+            class: class.clone(),
+            param: param.into(),
+        }));
+    }
+    let recv = top.recv.clone()?;
+    (binds(&recv.param)? == 0).then_some(recv)
+}
+
+/// The entry that `node` opens for its children, if any.
+fn site_boundary(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
     use crate::unified::ScopeKind;
+    let mark = walk.py_targets.len();
+    let top = walk.py_sites.last();
+    // A new entry from the context `t`: the fields of one node only reset.
+    let derived = |t: Option<&PySite>| PySite {
+        body: None,
+        first_clause: None,
+        static_method: false,
+        ..t.cloned().unwrap_or_default()
+    };
+    let kind = node.kind();
+    let mut site = match kind {
+        // The body of the definition whose header is the top entry.
+        _ if top.and_then(|t| t.body.as_ref()).is_some_and(|(b, _)| *b == node.id()) => {
+            let body = top.and_then(|t| t.body.as_ref()).map(|(_, b)| (**b).clone());
+            body.unwrap_or_default()
+        }
+        // A decorator runs in the context of the definition; the reader is
+        // the definition (its frame is not open yet).
+        "decorated_definition" => {
+            let def = node.child_by_field_name("definition");
+            let mut s = derived(top);
+            s.reader = def.and_then(|d| {
+                let name = node_text(d.child_by_field_name("name")?, ctx.src);
+                let qn = crate::unified::scope_qn(ctx, walk, &name)?;
+                Some((Rc::from(qn), line_of(d)))
+            });
+            let mut c = node.walk();
+            s.static_method = node
+                .named_children(&mut c)
+                .filter(|k| k.kind() == "decorator")
+                .any(|k| {
+                    node_text(k, ctx.src)
+                        .trim_start_matches('@')
+                        .trim()
+                        .ends_with("staticmethod")
+                });
+            s.no_read = false;
+            s.del_target = false;
+            s
+        }
+        // The header (parameters, bases, annotations) runs in the context of
+        // the definition; the body runs in its own scope.
+        "function_definition" | "class_definition" => {
+            let class = kind == "class_definition";
+            let frame = if class { ScopeKind::Class } else { ScopeKind::Func };
+            let reader = walk.frame_qn(frame, depth).map(|q| (Rc::<str>::from(q), line_of(node)));
+            let body = PySite {
+                scope: reader.clone().or_else(|| top.and_then(|t| t.scope.clone())),
+                class_first: class && reader.is_some(),
+                reader: reader.clone(),
+                visible: top.map_or(0, |t| t.visible),
+                recv: if class { None } else { method_recv(ctx, walk, top, node) },
+                class_body: if class {
+                    reader.as_ref().map(|r| r.0.clone())
+                } else {
+                    None
+                },
+                ..PySite::default()
+            };
+            let mut h = derived(top);
+            h.reader = reader;
+            h.own_params = if class {
+                Rc::from([])
+            } else {
+                param_names(ctx, node).into()
+            };
+            h.class_body = None;
+            h.no_read = false;
+            h.del_target = false;
+            h.body = node.child_by_field_name("body").map(|b| (b.id(), Rc::new(body)));
+            h
+        }
+        // A lambda body does not see the class scope.
+        "lambda" => {
+            let mut s = derived(top);
+            s.class_first = false;
+            s.class_body = None;
+            s.no_read = false;
+            s.del_target = false;
+            if s.recv
+                .as_ref()
+                .is_some_and(|r| param_names(ctx, node).iter().any(|p| **p == *r.param))
+            {
+                s.recv = None;
+            }
+            s
+        }
+        // A comprehension sees its targets and not the class scope; its
+        // first iterable runs in the enclosing context.
+        "list_comprehension" | "set_comprehension" | "dictionary_comprehension" | "generator_expression" => {
+            let mut b = Bindings::default();
+            let mut first = None;
+            let mut c = node.walk();
+            for cl in node.named_children(&mut c).filter(|k| k.kind() == "for_in_clause") {
+                first.get_or_insert(cl.id());
+                b.targets(ctx, cl.child_by_field_name("left"));
+            }
+            let mut s = derived(top);
+            s.class_first = false;
+            s.class_body = None;
+            s.del_target = false;
+            s.first_clause = first;
+            walk.py_targets.extend(b.names.into_iter().map(|(n, _)| n));
+            s.visible = walk.py_targets.len();
+            s
+        }
+        "for_in_clause" if top.and_then(|t| t.first_clause) == Some(node.id()) => {
+            let n = walk.py_sites.len();
+            derived(n.checked_sub(2).and_then(|i| walk.py_sites.get(i)))
+        }
+        "type" | "import_statement" | "import_from_statement" | "future_import_statement" | "case_pattern" => {
+            let mut s = derived(top);
+            s.no_read = true;
+            s
+        }
+        "delete_statement" => {
+            let mut s = derived(top);
+            s.del_target = true;
+            s
+        }
+        // A `del` chain ends at a node that is no tuple, list, or
+        // parentheses: `Z` of `del Z[0]` is a read.
+        _ if top.is_some_and(|t| t.del_target)
+            && node.named_child_count() > 0
+            && !matches!(kind, "tuple" | "list" | "parenthesized_expression" | "expression_list") =>
+        {
+            let mut s = derived(top);
+            s.del_target = false;
+            s
+        }
+        _ => return,
+    };
+    site.depth = depth;
+    site.targets_mark = mark;
+    walk.py_sites.push(site);
+}
+
+/// The `pre_node` hook (`proven-variable-reads` D3): a read of a name or of a
+/// chain of names inside a function or class gives one fact. The site entry
+/// gives the reader, the scope, and the class-first flag. A head that a
+/// parameter or a comprehension target binds names no outer variable.
+fn read_site<'t>(ctx: &ExtractCtx<'t>, walk: &mut Walk, node: Node<'t>, ancestors: &[Node<'t>], _depth: u32) {
     let Some(name) = read_name(ctx, node, ancestors) else {
         return;
     };
-    let head = name.split('.').next().unwrap_or_default();
-    if head.is_empty() || ctx.spec.hooks.keyword_table().contains(&head) {
-        return;
-    }
-    let Some(owner) = read_owner(node, ancestors) else {
+    let Some(site) = walk.py_sites.last() else {
         return; // a module-level read
     };
-    let def = match owner {
-        Owner::Decorator(i) => ancestors[i].child_by_field_name("definition"),
-        Owner::Header(i) | Owner::Body(i) => Some(ancestors[i]),
-    };
-    let Some(def) = def else {
-        return;
-    };
-    let kind = match def.kind() {
-        "class_definition" => ScopeKind::Class,
-        _ => ScopeKind::Func,
-    };
-    let (reader, scope, from) = match owner {
-        // The frame of the definition is not open yet.
-        Owner::Decorator(i) => {
-            let Some(n) = def.child_by_field_name("name") else {
-                return;
-            };
-            let Some(reader) = crate::unified::scope_qn(ctx, walk, &node_text(n, ctx.src)) else {
-                return;
-            };
-            let scope = walk
-                .nearest_func_or_class_qn()
-                .unwrap_or_else(|| ctx.facts.module_qn.clone());
-            (reader, scope, i)
-        }
-        Owner::Header(i) => {
-            let Some(reader) = walk.frame_qn(kind, i as u32).map(str::to_owned) else {
-                return;
-            };
-            let scope = walk
-                .func_or_class_qn_below(i as u32)
-                .unwrap_or_else(|| ctx.facts.module_qn.clone());
-            (reader, scope, i)
-        }
-        Owner::Body(i) => {
-            if walk.param_is_bound(head) {
-                return;
-            }
-            let Some(reader) = walk.frame_qn(kind, i as u32).map(str::to_owned) else {
-                return;
-            };
-            (reader.clone(), reader, i)
-        }
-    };
-    // A header read sees no parameter of its own definition, only those of
-    // a lambda between the read and the definition.
-    let lambda_binds = ancestors[from + 1..].iter().any(|a| {
-        a.kind() == "lambda"
-            && a.child_by_field_name("parameters").is_some_and(|ps| {
-                let mut b = Bindings::default();
-                b.params(ctx, ps);
-                b.names.iter().any(|(n, _)| n == head)
-            })
-    });
-    if lambda_binds || comprehension_target(ctx, ancestors.iter().rev().copied(), head) {
+    if site.no_read || site.del_target {
         return;
     }
-    let line = def.start_position().row as u32 + 1;
-    walk.py_reads.insert((name, reader, line, scope));
-}
-
-/// The definition that holds a read, by its index in `ancestors`: the body of
-/// the nearest `def` or `class`, its header (parameters, bases), or a
-/// decorator of a `decorated_definition`. `None`: a module-level read.
-#[derive(Clone, Copy)]
-enum Owner {
-    Body(usize),
-    Header(usize),
-    Decorator(usize),
-}
-
-fn read_owner<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> Option<Owner> {
-    let mut child = node;
-    for (i, a) in ancestors.iter().enumerate().rev() {
-        match a.kind() {
-            "function_definition" | "class_definition" => {
-                return Some(if a.child_by_field_name("body") == Some(child) {
-                    Owner::Body(i)
-                } else {
-                    Owner::Header(i)
-                });
-            }
-            "decorated_definition" if child.kind() == "decorator" => return Some(Owner::Decorator(i)),
-            _ => {}
-        }
-        child = *a;
+    let Some((reader, line)) = site.reader.clone() else {
+        return;
+    };
+    let head = name.split('.').next().unwrap_or_default();
+    if head.is_empty() || ctx.spec.hooks.keyword_table().contains(&head) || head_bound(walk, site, head) {
+        return;
     }
-    None
+    let (scope, scope_line) = scope_of(ctx, site);
+    let class_first = site.class_first;
+    walk.py_reads
+        .insert((name, reader.to_string(), line, scope, scope_line, class_first));
 }
 
 /// The text of a read site at `node`: an identifier, or the outermost
 /// `attribute` of a chain of identifiers, in an expression position. No
 /// callee, keyword-argument name, attribute member alone, definition or
-/// parameter name, binding target, `global` name, import name, annotation,
-/// or `match` pattern.
+/// parameter name, binding target, or `global` name. The site entry rules
+/// out an annotation, an import, a `match` pattern, and a `del` target.
 fn read_name<'t>(ctx: &ExtractCtx, node: Node<'t>, ancestors: &[Node<'t>]) -> Option<String> {
     let parent = *ancestors.last()?;
     match node.kind() {
@@ -1662,25 +1728,10 @@ fn read_name<'t>(ctx: &ExtractCtx, node: Node<'t>, ancestors: &[Node<'t>]) -> Op
         | "list_pattern"
         | "as_pattern_target"
         | "global_statement"
-        | "nonlocal_statement"
-        | "delete_statement" => true,
-        // `del a, b`.
-        "expression_list" => ancestors.len() >= 2 && ancestors[ancestors.len() - 2].kind() == "delete_statement",
+        | "nonlocal_statement" => true,
         _ => false,
     };
-    if target {
-        return None;
-    }
-    for a in ancestors.iter().rev() {
-        match a.kind() {
-            "type" | "import_statement" | "import_from_statement" | "future_import_statement" | "case_pattern" => {
-                return None;
-            }
-            "block" | "module" | "function_definition" | "class_definition" | "lambda" => break,
-            _ => {}
-        }
-    }
-    Some(node_text(node, ctx.src))
+    (!target).then(|| node_text(node, ctx.src))
 }
 
 // ---- signature-type-edges ----

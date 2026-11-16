@@ -16,7 +16,7 @@ For a Python file, a top-level `class` statement SHALL bind its name to the clas
 - **THEN** the graph has a `CALLS` edge from the caller to the node of `W.make`
 
 ### Requirement: Function-scope bindings
-For a Python file, an import statement at any depth SHALL give an `IMPORTS` edge from the Module node of the file. The resolver SHALL look up the head of a callee in the enclosing function scopes, innermost first, before the module scope. A scope that binds the name exactly one time, with a nested definition or with an import statement, SHALL give that definition or the target of that import. A scope that binds the name in any other way, or more than one time, SHALL give no proven target, and the resolver SHALL NOT look in an outer scope. A parameter, an assignment target, a loop target, a `with` or `except` target, a walrus target, a `match` capture, and a `del` target SHALL each be a binding. A name of a `global` or `nonlocal` statement SHALL NOT be a binding of that scope, unless the scope also assigns it. A call whose callee starts with a variable of an enclosing comprehension SHALL give no proven target. An import statement of an `if TYPE_CHECKING:` block, of each branch, SHALL give an `IMPORTS` edge.
+For a Python file, an import statement at any depth SHALL give an `IMPORTS` edge from the Module node of the file. The resolver SHALL look up the head of a callee in the enclosing function scopes, innermost first, before the module scope. A scope that binds the name exactly one time, with a nested definition or with an import statement, SHALL give that definition or the target of that import. A scope that binds the name in any other way, or more than one time, SHALL give no proven target, and the resolver SHALL NOT look in an outer scope. A parameter, an assignment target, a loop target, a `with` or `except` target, a walrus target, a `match` capture, and a `del` target SHALL each be a binding. A name of a `global` or `nonlocal` statement SHALL NOT be a binding of that scope, unless the scope also assigns it. A call whose callee starts with a variable of an enclosing comprehension SHALL give no proven target. An import statement of an `if TYPE_CHECKING:` block, of each branch, SHALL give an `IMPORTS` edge. A call in a parameter default, a decorator, or a class base SHALL be resolved in the scope that encloses the definition. A call directly in a class body SHALL see the class scope first. A lambda, or a comprehension except its first iterable, between the call and the class body SHALL skip it. Two definitions with one qualified name, such as a property getter and setter, SHALL be two scopes.
 
 #### Scenario: Import inside a function
 - **WHEN** `a.py` defines `def run():` with the body `from b import f` and `f()`, and `b.py` defines `f`
@@ -50,6 +50,18 @@ For a Python file, an import statement at any depth SHALL give an `IMPORTS` edge
 #### Scenario: Global name that the function assigns
 - **WHEN** `a.py` contains `from b import f` at the top level, and `def h(g):` contains `global f`, `f = g`, and `f()`
 - **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Call in a parameter default
+- **WHEN** `r.py` defines `def helper():` at the top level and `def g(a=helper()):`, whose body defines a nested `def helper():`
+- **THEN** the graph has a `CALLS` edge from `g` to the node of `r.helper` and none to `r.g.helper`
+
+#### Scenario: Call in a class body
+- **WHEN** `r.py` defines `def f():` at the top level and `class C:` with a method `def f():` and the statement `y = f()`
+- **THEN** the call gives a `CALLS` edge from the Module node of `r.py` to the node of `r.C.f`
+
+#### Scenario: Property getter and setter
+- **WHEN** a class defines a property getter `x` with a nested `def helper():`, and a setter `x` that calls `helper()`, and the module defines `helper`
+- **THEN** the call of the setter gives a `CALLS` edge to the node of the module `helper`
 
 #### Scenario: Imports of a type-checking block
 - **WHEN** `a.py` contains `if TYPE_CHECKING:` with `from x import A`, and an `else:` branch with `from y import A`, and the tree has `x.py` and `y.py`

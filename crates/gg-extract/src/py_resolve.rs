@@ -83,19 +83,24 @@ struct Py<'v> {
     /// statements (D5 rule 3).
     importer: String,
     named: Vec<String>,
-    /// Per file: `(scope, name)` to the index of its one binding, or `None`
-    /// for two or more (P2 of the review), for this call only.
+    /// Per file: `(scope, name)` to the scope nodes that bind it, each with
+    /// its span and the index of its one binding, or `None` for two or more
+    /// (P2 of the review), for this call only.
     scopes: BTreeMap<String, Arc<ScopeIndex>>,
 }
 
-type ScopeIndex = BTreeMap<(String, String), Option<usize>>;
+type ScopeIndex = BTreeMap<(String, String), Vec<([u32; 2], Option<usize>)>>;
 
+/// Two scope nodes of one QN (a property getter and setter) are two scopes
+/// (branch review m1): the span of the node keeps their bindings apart.
 fn scope_index(f: &FileFacts) -> ScopeIndex {
     let mut idx = ScopeIndex::new();
     for (i, b) in f.py_scope_bindings.iter().enumerate() {
-        idx.entry((b.scope_qn.clone(), b.name.clone()))
-            .and_modify(|e| *e = None)
-            .or_insert(Some(i));
+        let nodes = idx.entry((b.scope_qn.clone(), b.name.clone())).or_default();
+        match nodes.iter_mut().find(|(span, _)| *span == b.span) {
+            Some(n) => n.1 = None,
+            None => nodes.push((b.span, Some(i))),
+        }
     }
     idx
 }
@@ -388,16 +393,26 @@ impl Lang for Py<'_> {
         self.lookup(file, name, depth)
     }
 
-    /// D3: one binding of `name` in the scope gives a nested definition or
-    /// the target of an import; any other binding, or two, proves nothing.
-    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str) -> Lookup {
+    /// D3: one binding of `name` in the scope node that holds `line` gives a
+    /// nested definition or the target of an import; any other binding, or
+    /// two, proves nothing. With no line, two scope nodes that bind the name
+    /// prove nothing.
+    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str, line: Option<u32>) -> Lookup {
         let idx = self
             .scopes
             .entry(file.path.clone())
             .or_insert_with(|| Arc::new(scope_index(file)))
             .clone();
-        let Some(hit) = idx.get(&(scope.to_owned(), name.to_owned())) else {
+        let Some(nodes) = idx.get(&(scope.to_owned(), name.to_owned())) else {
             return Lookup::Unbound;
+        };
+        let mut hits = nodes
+            .iter()
+            .filter(|(s, _)| line.is_none_or(|l| s[0] <= l && l <= s[1]));
+        let hit = match (hits.next(), hits.next()) {
+            (None, _) => return Lookup::Unbound,
+            (Some((_, h)), None) => *h,
+            (Some(_), Some(_)) => None,
         };
         let Some(b) = hit.map(|i| &file.py_scope_bindings[i]) else {
             return Lookup::Bound(None);

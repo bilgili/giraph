@@ -43,6 +43,14 @@ pub struct Call {
     /// JS-family class method or field initializer (`python-proof-coverage`
     /// D2). Not an upstream field.
     pub self_class_qn: Option<String>,
+    /// The scope where the callee head is evaluated, with the first line of
+    /// the definition that opens it and the class-first flag: one rule for
+    /// a call and a read (`Read::scope_qn`). `enclosing_func_qn` stays the
+    /// source of the edge. The default is `enclosing_func_qn`, line 0, no
+    /// class first. Not an upstream field.
+    pub scope_qn: String,
+    pub scope_line: u32,
+    pub class_first: bool,
 }
 
 /// `CBMImport` subset.
@@ -70,14 +78,20 @@ pub struct Usage {
 /// definitions of one QN apart (a property getter and setter). `scope_qn` is
 /// the scope where Python evaluates the read: the reader, or for a header
 /// read (a parameter default, a decorator, a class base or keyword) the frame
-/// around the definition (the module QN at the top level). One fact for one
-/// read site of a name in a reader. Not an upstream record.
+/// around the definition (the module QN at the top level). `scope_line` is
+/// the first line of the definition that opens `scope_qn` (0 at the module).
+/// `class_first`: the site is directly in the class body `scope_qn`, so the
+/// class scope comes first; a lambda or a comprehension (not its first
+/// iterable) clears it. A call carries the same three fields. One fact for
+/// one read site of a name in a reader and a scope. Not an upstream record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Read {
     pub name: String,
     pub reader_qn: String,
     pub reader_line: u32,
     pub scope_qn: String,
+    pub scope_line: u32,
+    pub class_first: bool,
 }
 
 /// A declared implementation: Rust `impl Trait for Type`
@@ -206,12 +220,15 @@ pub enum PyBindingKind {
 }
 
 /// A name that a Python function or class scope binds (`python-proof-coverage`
-/// D3). `scope_qn` is the QN the unified walk gives the scope. A name of a
-/// `global` or `nonlocal` statement of the scope is no binding of it. Not an
-/// upstream record.
+/// D3). `scope_qn` is the QN the unified walk gives the scope; `span` is the
+/// first and last line of the scope node, so two scopes of one QN (a
+/// property getter and setter) keep apart. A name of a `global` or
+/// `nonlocal` statement of the scope is no binding of it. Not an upstream
+/// record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PyScopeBinding {
     pub scope_qn: String,
+    pub span: [u32; 2],
     pub name: String,
     pub kind: PyBindingKind,
 }

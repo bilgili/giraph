@@ -362,9 +362,72 @@ fn a_call_in_a_lambda_in_a_comprehension_stays_unproven() {
     assert_eq!(calls, [None, Some("r.h".to_owned())]);
 }
 
-/// A `del` target is no read, also in a list of targets.
+/// A `del` target is no read, also in a list, tuple, or parenthesized
+/// list of targets, and as an attribute. A subscript target reads its value.
 #[test]
 fn a_del_target_is_no_read() {
-    let f = facts("r.py", "def f():\n    del X\ndef g():\n    del A, B\n");
+    let f = facts(
+        "r.py",
+        "def f():\n    del X\ndef g():\n    del A, B\ndef h():\n    del (A, B)\n    del [A, (B, C)]\n    del X.y\n",
+    );
     assert!(f.reads.is_empty(), "{:?}", f.reads);
+    let f = facts("r.py", "def k():\n    del Z[0]\n    del (W[0], V)\n");
+    let names: Vec<&str> = f.reads.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["W", "Z"], "{:?}", f.reads);
+}
+
+/// Branch review m2: a class scope is visible only to code directly in the
+/// class body. A lambda, or a comprehension except its first iterable,
+/// reads the module name.
+#[test]
+fn a_lambda_or_comprehension_in_a_class_body_skips_the_class() {
+    let body = |stmt: &str| format!("V = 0\nclass C:\n    from m import V\n    {stmt}\n");
+    let m = ("m.py", "V = 1\n");
+    for (stmt, want) in [
+        ("f = lambda: V", "r.py:r.V"),
+        ("g = [V for _ in range(2)]", "r.py:r.V"),
+        ("h = [x for x in V]", "m.py:m.V"),
+        ("k = V", "m.py:m.V"),
+    ] {
+        let s = body(stmt);
+        assert_eq!(proven(&[("r.py", s.as_str()), m], "r.C"), one(want), "{stmt}");
+    }
+}
+
+/// The first iterable of a comprehension runs in the enclosing scope, so a
+/// target of the same name does not hide it.
+#[test]
+fn the_first_iterable_is_no_comprehension_read() {
+    let s = src("def f():\n    return [LIMIT for LIMIT in LIMIT]\n");
+    assert_eq!(proven(&[("r.py", s.as_str())], "r.f"), one("r.py:r.LIMIT"));
+}
+
+/// Branch review M3: the read and call hooks cost O(1) for each node, so a
+/// deep expression extracts in linear time. A walk that scans the ancestors
+/// for each identifier takes minutes in a debug build here.
+/// ponytail: wall-clock bound calibrated in a debug build; raise it if CI
+/// machines are slower.
+#[test]
+fn a_deep_expression_extracts_in_linear_time() {
+    let n = 20_000;
+    let mut s = String::from("X0 = 1\ndef f(o):\n    return 0");
+    for i in 0..n {
+        s.push_str(&format!(" + X{}", i % 7));
+    }
+    s.push_str("\ndef g(o):\n    return ");
+    let calls = 2_000;
+    for _ in 0..calls {
+        s.push_str("o.m(");
+    }
+    s.push('0');
+    for _ in 0..calls {
+        s.push(')');
+    }
+    s.push('\n');
+    let t = std::time::Instant::now();
+    let f = facts("deep.py", &s);
+    let took = t.elapsed();
+    assert_eq!(f.reads.iter().filter(|r| r.reader_qn == "deep.f").count(), 7);
+    assert_eq!(f.calls.len(), calls);
+    assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
 }

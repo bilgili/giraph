@@ -49,3 +49,11 @@
 - [x] 6.6 Skip a declared implementation in the base walk of the receiver rule (M1).
 - [x] 6.7 Put the imports that the `TYPE_CHECKING` rule drops into `scoped_imports` (S1).
 - [x] 6.8 Walk the bases breadth first over distinct classes, and index the Python scope bindings per file (P1, P2).
+
+## 7. Review fixes (branch review)
+
+- [x] 7.1 Resolve a call from the scope of its site (design D3, review M1). A header call uses the scope around the definition. A call in a class body sees the class scope first. Keep `enclosing_func_qn` as the edge source.
+- [x] 7.2 Keep the site context as a stack of the unified walk, so a site costs O(1) (design D3, review M3).
+- [x] 7.3 Give each scope binding the span of its scope node (design D3, review m1). Select the scope node by the line of the site.
+- [x] 7.4 Compute the receiver class from the site context of the method body (design D2).
+- [x] 7.5 Make the comprehension filter of `each_binding_form_hides_the_module_name` exact, and add the dictionary and set comprehension forms (review m7).

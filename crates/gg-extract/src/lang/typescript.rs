@@ -1130,6 +1130,9 @@ fn jsx_component_ref(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
             receiver_is_self_attribute: false,
             receiver_is_expression: false,
             self_class_qn: None,
+            scope_qn: walk.enclosing_func_qn.clone(),
+            scope_line: 0,
+            class_first: false,
         });
     }
 }

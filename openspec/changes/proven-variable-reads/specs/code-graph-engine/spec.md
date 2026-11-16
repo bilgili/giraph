@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Proven variable reads
-For a Python file, a read of a name inside a function, a method, or a class body SHALL give a `READS` edge from the node of the nearest enclosing function, method, or class to a `Variable` node when the resolver proves that the name is exactly that one node of a module scope. A read that is a call argument SHALL count. The resolver SHALL look up the name in the enclosing scopes by the rule of "Function-scope bindings", with the class scope first for a read in a class body. A name that an enclosing scope binds with a parameter or an assignment SHALL give no edge. A read that the resolver does not prove SHALL give no edge. Two reads of one variable in one function SHALL give one edge. A module-level assignment of one name SHALL prove the `Variable` node of that name. A parameter default, a parameter annotation, a decorator, and a class base SHALL be read in the scope that encloses the definition. The edge SHALL come from the node of the definition that holds the read.
+For a Python file, a read of a name inside a function, a method, or a class body SHALL give a `READS` edge from the node of the nearest enclosing function, method, or class to a `Variable` node when the resolver proves that the name is exactly that one node of a module scope. A read that is a call argument SHALL count. The resolver SHALL look up the name in the enclosing scopes by the rule of "Function-scope bindings", with the class scope first for a read directly in a class body. A lambda, or a comprehension except its first iterable, between the read and the class body SHALL skip the class scope. A name that an enclosing scope binds with a parameter or an assignment SHALL give no edge. A read that the resolver does not prove SHALL give no edge. Two reads of one variable in one function SHALL give one edge. A module-level assignment of one name SHALL prove the `Variable` node of that name. A parameter default, a decorator, and a class base SHALL be read in the scope that encloses the definition. The edge SHALL come from the node of the definition that holds the read.
 
 #### Scenario: Read in a comparison and as an operand
 - **WHEN** `r.py` defines `LIMIT = 2` at module level, `def a(n): return n < LIMIT + 1`, and `def b(f): return (f + 1) % LIMIT`
@@ -43,3 +43,7 @@ For a Python file, a read of a name inside a function, a method, or a class body
 #### Scenario: Property setter
 - **WHEN** a class defines a property getter `v` and a setter `v` that reads `OTHER`
 - **THEN** the `READS` edge to `OTHER` comes from the node of the setter
+
+#### Scenario: Lambda in a class body
+- **WHEN** `r.py` defines `V = 0` at module level and `class C:` with the body `from m import V` and `f = lambda: V`
+- **THEN** the delta has a `READS` edge from `C` to the Variable node `V` of `r.py`, and none to `m.V`

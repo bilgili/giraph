@@ -28,3 +28,12 @@
 - [x] 5.2 Let the comprehension search pass a lambda, for reads and calls (design D3, review W1).
 - [x] 5.3 Write a read from the definition that holds it, by its line (design D3, review W6).
 - [x] 5.4 Exclude `del a, b`, and correct the README and the CHANGELOG.
+
+## 6. Review fixes (branch review)
+
+- [x] 6.1 Give the call fact `scope_qn`, `scope_line`, and `class_first` from the site context (design D3, review M1). Resolve a call and a read with one `value` (design D4).
+- [x] 6.2 Push the site context in the `boundary` hook, and read only the top context in the read and call hooks (review M3). Add a test with 20,000 operands and 2,000 nested calls.
+- [x] 6.3 Clear `class_first` for a lambda and for a comprehension except its first iterable (review m2).
+- [x] 6.4 Use one rule for a parameter or comprehension binding of a head (review m4). Delete the lambda scan and the second comprehension search.
+- [x] 6.5 Give no read for a `del` target in a tuple, a list, or parentheses (review m5).
+- [x] 6.6 Remove the parameter annotation from the header reads of the spec and of design D3 (review m6).

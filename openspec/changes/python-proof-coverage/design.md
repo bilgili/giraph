@@ -40,7 +40,7 @@ Discarded: a change of `ns_statement`. It breaks the port and its pins, and the 
 
 The call fact gets `self_class_qn: Option<String>`. The hooks set it from the syntax tree:
 
-- Python: the callee is `<r>.<m>` with a direct receiver `<r>`, and `<r>` is the name of the first parameter of the nearest enclosing method (a `def` directly in a class body). The name can be `self`, `cls`, or any other name. The value is the QN of that class. Three cases give no value: the method has a `staticmethod` decorator; the method binds `<r>` a second time (`self = other`); a function between the method and the call binds `<r>` (a nested `def helper(self)`).
+- Python: the callee is `<r>.<m>` with a direct receiver `<r>`, and `<r>` is the name of the first parameter of the nearest enclosing method (a `def` directly in a class body). The site context of the method body holds this rule (D3); a nested `def` or lambda that binds `<r>` clears it. The name can be `self`, `cls`, or any other name. The value is the QN of that class. Three cases give no value: the method has a `staticmethod` decorator; the method binds `<r>` a second time (`self = other`); a function between the method and the call binds `<r>` (a nested `def helper(self)`).
 - TypeScript, TSX, and JavaScript: the callee is `this.<m>` with a direct receiver, and the nearest function that is not an arrow function is an instance method of a class body, or the call is in an instance field initializer of a class. The value is the QN of that class. An object-literal method and a `function` declaration or expression rebind `this`, so they give no value. In a static method, a static field initializer, and a static block, `this` is the constructor, so they give no value.
 
 `receiver_is_self_attribute` keeps its upstream meaning.
@@ -72,7 +72,7 @@ Discarded: derive the class from `enclosing_func_qn`. TypeScript gives an object
 
 A name of a `global` or `nonlocal` statement that the scope only reads is not a binding of the scope. When the scope also assigns that name, it is an `Other` binding: the assignment changes the outer name at run time, so the outer binding proves nothing for a call in this scope.
 
-A comprehension variable is not a binding of the function; a comprehension has its own scope. The walk has no frame for a comprehension. So the Python call hook sets `callee_is_locally_bound` when the head of the callee is a `for` target of an enclosing comprehension or generator expression, up to the nearest function boundary. Without this, `[f() for f in fs]` gets a proof through a module-level `f`.
+A comprehension variable is not a binding of the function; a comprehension has its own scope. The site context (below) holds the `for` targets of each open comprehension. The Python call hook sets `callee_is_locally_bound` when the head of the callee is one of these targets. Without this, `[f() for f in fs]` gets a proof through a module-level `f`.
 
 `value` looks up the head of a callee in one walk over the enclosing function scopes, innermost first. The trait `Lang` gets `scope_binding(file, scope_qn, head)`; the Python resolver answers from the fact, through a map with the scope and the name as its key, built one time for each resolved file. The default is the nested-definition step that `lexical` had, so the TypeScript resolver keeps its proofs; it gives "bound, nothing proven" when two definitions of one scope have the name. For each scope:
 
@@ -82,6 +82,30 @@ A comprehension variable is not a binding of the function; a comprehension has i
 4. Any other case (an `Other` binding, or more than one binding): the head is bound and nothing is proven.
 
 After the last function scope, the module scope applies as today. A class scope binds names for the class body only; a method does not see them, which is the scope rule of Python.
+
+**The scope of a site.** One rule gives each call site and each read site its scope (branch review M1). The unified walk keeps a stack of site contexts, `Walk::py_sites`. The `boundary` hook pushes a context for a node whose children evaluate in another context. `pop_expired` removes the context with its node. A context holds these fields:
+
+- `scope`: the QN of the scope where Python evaluates the site, and the first line of its definition. `None` is the module.
+- `class_first`: the site is directly in the class body `scope`, so the class scope comes first.
+- `reader`: the definition that holds the site (the source of a `READS` edge).
+- `own_params`: the parameters of the `def` whose header holds the site.
+- the visible `for` targets of the open comprehensions.
+- `recv`: the receiver context of a method body (D2).
+- `no_read` and `del_target`: the subtree gives no read (`proven-variable-reads` D3).
+
+The contexts are:
+
+1. The body of a `def` or `class`: the scope is the definition. `class_first` is true for a class.
+2. The header of a definition (parameters, annotations, bases, keywords) and its decorators: the context around the definition. A default runs outside the `def`, so the parameters of the `def` do not bind a name of its header.
+3. A lambda: the context around it, with `class_first` false.
+4. A comprehension: the context around it, with `class_first` false and its `for` targets visible.
+5. The first iterable of a comprehension: the context around the comprehension. Python evaluates it there.
+
+The call fact gets `scope_qn`, `scope_line`, and `class_first`, as the read fact has. `resolve::run` resolves a call and a read with the same `value` from these fields. `enclosing_func_qn` stays the source of a `CALLS` or `USAGE` edge. For a call directly in a class body, that source is the enclosing function, or the Module node at the top level. The Module or the function runs the class body, and the `USAGE` edges keep their upstream source.
+
+Each hook reads the top context and the node only. The only parent checks look at the direct parent and the grandparent. So a site costs O(1), and a deep expression extracts in linear time (branch review M3). Discarded: a scan of the ancestors for each identifier. It is O(depth) for each site, and `Node::parent` of tree-sitter is O(depth) itself.
+
+**Two scopes with one QN.** A property getter and its setter have one QN, but they are two scopes (branch review m1). `PyScopeBinding` holds the span of its scope node. The scope index of the resolver keys the scope nodes by QN and name and keeps the span of each node. The site gives a line inside its scope node: the first line of the definition of its scope. Each outer scope node holds that line too, so the span selects the correct node at each step of the walk. The receiver rule gives no line; it reads every scope node of the QN, and two nodes that bind the name prove nothing. Discarded: no proof when two scope nodes share a QN. It is correct, but it removes every proof through a property.
 
 The rule ignores the order of statements inside a scope.
 `ponytail: no statement order inside a scope; a use before the binding is a run-time error in Python. Add a line check if a false proof appears.`

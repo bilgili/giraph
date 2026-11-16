@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use tree_sitter::Node;
 
@@ -100,10 +101,72 @@ pub struct Walk {
     /// The range of `py_scope_bindings` that each scope node (by
     /// `Node::id`) added: two defs with one QN keep apart.
     pub py_scope_ranges: BTreeMap<usize, std::ops::Range<usize>>,
-    /// Python read sites as `(name, reader QN, reader line, scope QN)`
-    /// (`proven-variable-reads` D3): the `pre_node` hook adds them, the set
-    /// keeps one of each.
-    pub py_reads: std::collections::BTreeSet<(String, String, u32, String)>,
+    /// Python read sites as `(name, reader QN, reader line, scope QN, scope
+    /// line, class first)` (`proven-variable-reads` D3): the `pre_node` hook
+    /// adds them, the set keeps one of each.
+    pub py_reads: std::collections::BTreeSet<PyRead>,
+    /// The Python site contexts, innermost last: the `boundary` hook pushes
+    /// one for a node whose children evaluate in another context,
+    /// `pop_expired` pops it with its node. The read and call hooks read the
+    /// top only, so a site costs O(1) (branch review M3).
+    pub py_sites: Vec<PySite>,
+    /// The comprehension targets of the open `py_sites`; each site sees the
+    /// prefix `..PySite::visible`.
+    pub py_targets: Vec<String>,
+}
+
+pub type PyRead = (String, String, u32, String, u32, bool);
+
+/// A QN and the first line of the definition that has it.
+pub type QnLine = (Rc<str>, u32);
+
+/// The method context of a Python site (`python-proof-coverage` D2): the
+/// direct receiver `param` names the instance or class object of `class`.
+#[derive(Clone, Debug)]
+pub struct PyRecv {
+    pub class: Rc<str>,
+    pub param: Rc<str>,
+}
+
+/// The context in which Python evaluates a site (`python-proof-coverage`
+/// D3, `proven-variable-reads` D3 and D4): one owner for a call and a read.
+/// The default is the module level.
+#[derive(Clone, Debug, Default)]
+pub struct PySite {
+    /// Depth of the node that pushed the entry; it covers the descendants.
+    pub depth: u32,
+    /// The scope of the site; `None`: the module.
+    pub scope: Option<QnLine>,
+    /// The site is directly in the class body `scope`.
+    pub class_first: bool,
+    /// The definition that holds the site (the source of a READS edge);
+    /// `None`: a module-level site, which gives no read.
+    pub reader: Option<QnLine>,
+    /// The parameters of the `def` whose header holds the site: they do not
+    /// bind a name of the header (a default runs outside the `def`).
+    pub own_params: Rc<[String]>,
+    /// The end of the visible prefix of `Walk::py_targets`.
+    pub visible: usize,
+    /// The length of `Walk::py_targets` before this entry; its pop truncates
+    /// to it.
+    pub targets_mark: usize,
+    /// No read in the subtree: an annotation, an import, a `match` pattern.
+    pub no_read: bool,
+    /// The node is a `del` target: its chain of tuples, lists, and
+    /// parentheses ends at a `delete_statement`.
+    pub del_target: bool,
+    /// The receiver context of a method body.
+    pub recv: Option<Rc<PyRecv>>,
+    /// The class whose body this is (a `def` here is a method of it).
+    pub class_body: Option<Rc<str>>,
+    /// A `decorated_definition` with a `staticmethod` decorator.
+    pub static_method: bool,
+    /// The body node of the `def` or `class` whose header this is, and the
+    /// entry that the body opens.
+    pub body: Option<(usize, Rc<PySite>)>,
+    /// The first `for_in_clause` of a comprehension: its iterable runs in
+    /// the enclosing context.
+    pub first_clause: Option<usize>,
 }
 
 impl Walk {
@@ -137,6 +200,10 @@ impl Walk {
                 }
             }
         }
+        while self.py_sites.last().is_some_and(|s| s.depth >= depth) {
+            let s = self.py_sites.pop().expect("checked non-empty");
+            self.py_targets.truncate(s.targets_mark);
+        }
     }
 
     /// `py_nearest_scope_qn` (extract_unified.c:924): the nearest function or
@@ -146,17 +213,6 @@ impl Walk {
             .iter()
             .rev()
             .find(|f| matches!(f.kind, ScopeKind::Func | ScopeKind::Class) && f.qn.is_some())
-            .and_then(|f| f.qn.clone())
-    }
-
-    /// The nearest function or class frame QN that a node above `depth`
-    /// opened: the frame around the node at `depth` (`proven-variable-reads`
-    /// D3, the scope of a header read).
-    pub fn func_or_class_qn_below(&self, depth: u32) -> Option<String> {
-        self.scopes
-            .iter()
-            .rev()
-            .find(|f| f.depth < depth && matches!(f.kind, ScopeKind::Func | ScopeKind::Class) && f.qn.is_some())
             .and_then(|f| f.qn.clone())
     }
 
@@ -190,7 +246,12 @@ impl Walk {
 
     /// `cbm_walk_python_param_is_bound` (extract_unified.c:257).
     pub fn param_is_bound(&self, name: &str) -> bool {
-        self.param_counts.get(name).is_some_and(|c| *c > 0)
+        self.param_count(name) > 0
+    }
+
+    /// How many open parameter bindings have `name`.
+    pub fn param_count(&self, name: &str) -> u32 {
+        self.param_counts.get(name).copied().unwrap_or(0)
     }
 }
 
@@ -328,6 +389,8 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         py_scope_bindings: Vec::new(),
         py_scope_ranges: BTreeMap::new(),
         py_reads: Default::default(),
+        py_sites: Vec::new(),
+        py_targets: Vec::new(),
     };
     let mut cursor = ctx.root.walk();
     let mut depth: u32 = 0;
@@ -367,14 +430,14 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         }
     }
     ctx.facts.py_scope_bindings.append(&mut walk.py_scope_bindings);
-    ctx.facts.reads.extend(
-        walk.py_reads
-            .into_iter()
-            .map(|(name, reader_qn, reader_line, scope_qn)| crate::facts::Read {
-                name,
-                reader_qn,
-                reader_line,
-                scope_qn,
-            }),
-    );
+    ctx.facts.reads.extend(walk.py_reads.into_iter().map(
+        |(name, reader_qn, reader_line, scope_qn, scope_line, class_first)| crate::facts::Read {
+            name,
+            reader_qn,
+            reader_line,
+            scope_qn,
+            scope_line,
+            class_first,
+        },
+    ));
 }

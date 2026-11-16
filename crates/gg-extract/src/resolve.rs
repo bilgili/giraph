@@ -119,10 +119,12 @@ pub(crate) trait Lang {
     fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String>;
     /// `name` in the function or class scope `scope` of `file`: `Unbound`
     /// when the scope does not bind it, else its value (`None` when the
-    /// binding proves nothing). The default reads the definitions: a
+    /// binding proves nothing). `line` is a line inside the scope node of
+    /// the site, so two scope nodes of one QN keep apart; `None` reads every
+    /// scope node of the QN. The default reads the definitions: a
     /// definition `scope.name` binds it (`lexical` of `add-giraph-v1`); a
     /// class field that is no definition binds it with no proof.
-    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str) -> Lookup {
+    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str, _line: Option<u32>) -> Lookup {
         if file.class_fields.iter().any(|(c, n)| c == scope && n == name) {
             return Lookup::Bound(None);
         }
@@ -221,13 +223,14 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
 
 /// `head` in the enclosing function scopes of a site, innermost first
 /// (`python-proof-coverage` D3). A class scope is no scope of the code
-/// nested in it; with `class_body`, a site directly in the class `encl`
-/// sees that class scope first (`proven-variable-reads` D4). `Unbound`: the
-/// module scope decides.
-fn enclosing<L: Lang>(cx: &mut L, facts: &FileFacts, encl: &str, head: &str, class_body: bool) -> Lookup {
+/// nested in it; with `class_first`, a site directly in the class body
+/// `encl` sees that class scope first (`proven-variable-reads` D4). `line`
+/// lies inside the scope node of `encl` and of each scope around it.
+/// `Unbound`: the module scope decides.
+fn enclosing<L: Lang>(cx: &mut L, facts: &FileFacts, site: Site, head: &str) -> Lookup {
     let top = top_scope(facts);
-    let mut scope = encl;
-    let mut first = class_body;
+    let mut scope = site.scope;
+    let mut first = site.class_first;
     while scope.len() > top.len() && scope.starts_with(top) {
         let is_scope = facts.defs.iter().any(|d| {
             d.qn == scope
@@ -238,7 +241,7 @@ fn enclosing<L: Lang>(cx: &mut L, facts: &FileFacts, encl: &str, head: &str, cla
                 }
         });
         first = false;
-        if is_scope && let Lookup::Bound(v) = cx.scope_binding(facts, scope, head) {
+        if is_scope && let Lookup::Bound(v) = cx.scope_binding(facts, scope, head, site.line) {
             return Lookup::Bound(v);
         }
         let Some((outer, _)) = scope.rsplit_once('.') else {
@@ -259,20 +262,25 @@ fn member<L: Lang>(cx: &mut L, v: Val, seg: &str) -> Option<Val> {
     }
 }
 
-/// The definition a dotted name proves at a site enclosed by `encl`.
-fn value<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str) -> Option<Resolved> {
-    value_at(cx, file, encl, dotted, false)
+/// The scope of a site: where the head of a name is evaluated, a line
+/// inside its scope node (`None`: any), and the class-first flag. One rule
+/// for a call, a read, and a base (branch review M1).
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    scope: &'a str,
+    line: Option<u32>,
+    class_first: bool,
 }
 
-/// `value`, where `class_body` marks a site directly in the class `encl`.
-fn value_at<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str, class_body: bool) -> Option<Resolved> {
+/// The definition a dotted name proves at a site.
+fn value<L: Lang>(cx: &mut L, file: &FileFacts, site: Site, dotted: &str) -> Option<Resolved> {
     // D5 rule 1: call text is no name; no lookup, no probe.
     if dotted.contains(|c: char| c.is_whitespace() || "()[]{}<>,=\"'`".contains(c)) {
         return None;
     }
     let mut segs = dotted.split('.');
     let head = segs.next().filter(|h| !h.is_empty())?;
-    let bound = match enclosing(cx, file, encl, head, class_body) {
+    let bound = match enclosing(cx, file, site, head) {
         Lookup::Unbound => cx.scope(&file.path, head, 0),
         b => b,
     };
@@ -296,6 +304,17 @@ fn kind_in(r: Option<Resolved>, kinds: &[Kind]) -> Option<Resolved> {
     r.filter(|r| kinds.contains(&r.key.kind))
 }
 
+/// The site of the bases of the class `d`: the scope around the class, a
+/// line inside it. ponytail: no class-first flag; a base of a class nested
+/// in a class body that names a sibling stays unproven.
+fn base_site(d: &crate::Def) -> Site<'_> {
+    Site {
+        scope: d.qn.rsplit_once('.').map_or("", |(s, _)| s),
+        line: Some(d.start_line),
+        class_first: false,
+    }
+}
+
 /// One class of the receiver rule: it binds `m` as a definition, binds it
 /// in another way or cannot be read, or passes the rule to its bases.
 enum Step {
@@ -305,7 +324,7 @@ enum Step {
 }
 
 fn class_step<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str) -> Step {
-    match cx.scope_binding(file, class_qn, m) {
+    match cx.scope_binding(file, class_qn, m, None) {
         Lookup::Bound(Some(Val::Def(r))) if matches!(r.key.kind, Kind::Function | Kind::Method) => {
             return Step::Key(r);
         }
@@ -319,14 +338,14 @@ fn class_step<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str) ->
     let (Some(d), None) = (class.next(), class.next()) else {
         return Step::Unknown;
     };
-    let encl = d.qn.rsplit_once('.').map_or("", |(s, _)| s);
+    let site = base_site(d);
     let mut bases = Vec::new();
     for b in &d.bases {
         // A declared implementation (`implements I`) supplies no method.
         if file.impls.iter().any(|i| i.type_qn == class_qn && i.trait_name == *b) {
             continue;
         }
-        match kind_in(value(cx, file, encl, b), &[Kind::Class]) {
+        match kind_in(value(cx, file, site, b), &[Kind::Class]) {
             Some(base) => bases.push(base),
             None => return Step::Unknown,
         }
@@ -375,8 +394,9 @@ fn receiver<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str) -> O
 /// Shared driver: a call proves a Function, Method, or Class (a constructor
 /// call); an import proves the Module of the imported file; a base proves a
 /// Class (Interface, Enum, and Type labels fold to Class, D2); a read proves
-/// a Variable, from its scope with the class scope first for a read in a
-/// class body (`proven-variable-reads` D4).
+/// a Variable. A call and a read resolve from the scope of their site, with
+/// the class scope first for a site directly in a class body
+/// (`proven-variable-reads` D4, branch review M1).
 pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
     let callable = [Kind::Function, Kind::Method, Kind::Class];
     let calls = file
@@ -392,7 +412,12 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
                 let (_, m) = c.callee_name.split_once('.')?;
                 return receiver(cx, file, class, m);
             }
-            kind_in(value(cx, file, &c.enclosing_func_qn, &c.callee_name), &callable)
+            let site = Site {
+                scope: &c.scope_qn,
+                line: Some(c.scope_line),
+                class_first: c.class_first,
+            };
+            kind_in(value(cx, file, site, &c.callee_name), &callable)
         })
         .collect();
     let mut import = |i: &Import| {
@@ -404,16 +429,22 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
     let reads = file
         .reads
         .iter()
-        .map(|r| kind_in(value_at(cx, file, &r.scope_qn, &r.name, true), &[Kind::Variable]))
+        .map(|r| {
+            let site = Site {
+                scope: &r.scope_qn,
+                line: Some(r.scope_line),
+                class_first: r.class_first,
+            };
+            kind_in(value(cx, file, site, &r.name), &[Kind::Variable])
+        })
         .collect();
     let bases = file
         .defs
         .iter()
         .map(|d| {
-            let encl = d.qn.rsplit_once('.').map_or("", |(s, _)| s);
             d.bases
                 .iter()
-                .map(|b| kind_in(value(cx, file, encl, b), &[Kind::Class]))
+                .map(|b| kind_in(value(cx, file, base_site(d), b), &[Kind::Class]))
                 .collect()
         })
         .collect();

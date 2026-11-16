@@ -371,15 +371,14 @@ fn each_binding_form_hides_the_module_name() {
         // W7: a comprehension target is the callee of the comprehension.
         "def run(fs):\n    return [f() for f in fs]\n",
         "def run(fs):\n    return list(f() for f in fs)\n",
+        "def run(fs):\n    return {f: f() for f in fs}\n",
+        "def run(fs):\n    return {f() for f in fs}\n",
     ];
     for src in forms {
         let a = format!("from b import f\n{src}");
         let files = [("a.py", a.as_str()), ("b.py", "def f():\n    pass\n")];
         let (calls, _) = resolve(&files);
-        let fs: Vec<_> = calls
-            .iter()
-            .filter(|c| c.1 == "a.run" && c.0.starts_with('f'))
-            .collect();
+        let fs: Vec<_> = calls.iter().filter(|c| c.1 == "a.run" && c.0 == "f").collect();
         assert!(!fs.is_empty(), "{src}: {calls:?}");
         assert!(fs.iter().all(|c| c.2.is_none()), "{src}: {calls:?}");
     }
@@ -397,6 +396,51 @@ fn each_binding_form_hides_the_module_name() {
         let files = [("a.py", a.as_str()), ("b.py", "def f():\n    pass\n")];
         assert_eq!(target(&files, "a.run", "f"), some("b.f"), "{src}");
     }
+}
+
+// ---- one scope owner for every site (branch review M1, m1, m2) ----
+
+/// A parameter default runs in the scope around the `def`: the nested
+/// `helper` of the body is no binding of the default.
+#[test]
+fn header_call_uses_the_enclosing_scope() {
+    let s = "LIMIT = 1\ndef helper():\n    return 1\ndef g(a=helper(), b=LIMIT):\n    LIMIT = 3\n    def helper():\n        return 2\n    return a\n";
+    assert_eq!(target(&[("r.py", s)], "r.g", "helper"), some("r.helper"));
+}
+
+/// A call directly in a class body sees the class scope first. The source
+/// of the edge stays the enclosing function, here the module.
+#[test]
+fn class_body_call_sees_the_class_scope() {
+    let s = "def f():\n    return 1\nclass C:\n    def f():\n        return 2\n    y = f()\n";
+    assert_eq!(target(&[("r.py", s)], "r", "f"), some("r.C.f"));
+    let s = "def f():\n    return 1\ndef outer():\n    class K:\n        def f():\n            return 2\n        y = f()\n    return K\n";
+    assert_eq!(target(&[("r.py", s)], "r.outer", "f"), some("r.outer.K.f"));
+}
+
+/// A lambda, or a comprehension except its first iterable, does not see
+/// the class scope.
+#[test]
+fn class_scope_ends_at_a_lambda_and_a_comprehension() {
+    let a = "def f():\n    return 0\nclass C:\n    from m import f\n    a = f()\n    g = lambda: f()\n    h = [f() for _ in range(2)]\n    i = [x for x in f()]\n";
+    let files = [("r.py", a), ("m.py", "def f():\n    return 1\n")];
+    let (calls, _) = resolve(&files);
+    let fs: Vec<Option<String>> = calls.into_iter().filter(|c| c.0 == "f").map(|c| c.2).collect();
+    assert_eq!(fs, [some("m.f"), some("r.f"), some("r.f"), some("m.f")]);
+}
+
+/// A property getter and its setter share one QN but are two scopes: the
+/// nested `helper` of the getter is no binding of the setter.
+#[test]
+fn getter_and_setter_scopes_stay_apart() {
+    let s = "def helper():\n    return 0\nclass C:\n    @property\n    def x(self):\n        def helper():\n            return 1\n        return helper()\n    @x.setter\n    def x(self, v):\n        return helper()\n";
+    let (calls, _) = resolve(&[("r.py", s)]);
+    let hs: Vec<Option<String>> = calls
+        .into_iter()
+        .filter(|c| c.0 == "helper" && c.1 == "r.C.x")
+        .map(|c| c.2)
+        .collect();
+    assert_eq!(hs, [some("r.C.x.helper"), some("r.helper")]);
 }
 
 #[test]
@@ -546,6 +590,9 @@ fn callee_with_call_text_gives_no_probe() {
         receiver_is_self_attribute: false,
         receiver_is_expression: false,
         self_class_qn: None,
+        scope_qn: "a".into(),
+        scope_line: 0,
+        class_first: false,
     });
     let mut view = View {
         files: BTreeMap::new(),

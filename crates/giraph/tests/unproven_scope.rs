@@ -409,6 +409,25 @@ fn same_name_counts_the_family() {
     }
 }
 
+/// D5: files with no plugin form the family `""`. Their nodes count each
+/// other, and no node of a language row.
+#[test]
+fn same_name_in_the_family_with_no_plugin() {
+    let a = func("a.unknownext", "a.run");
+    let b = func("b.unknownext", "b.run");
+    let p = func("p.py", "p.run");
+    let g = graph(&[&a, &b, &p], vec![]);
+    let v = on_all(
+        &g,
+        &[
+            ("callers", json!({"id": id(&a), "include_unproven": true})),
+            ("callers", json!({"id": id(&p), "include_unproven": true})),
+        ],
+    );
+    assert_eq!(v[0]["same_name"], json!(1), "{}", v[0]);
+    assert!(v[1].get("same_name").is_none(), "{}", v[1]);
+}
+
 /// D5: the count stops at 100.
 #[test]
 fn same_name_stops_at_100() {

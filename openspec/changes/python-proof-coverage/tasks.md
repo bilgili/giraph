@@ -57,3 +57,12 @@
 - [x] 7.3 Give each scope binding the span of its scope node (design D3, review m1). Select the scope node by the line of the site.
 - [x] 7.4 Compute the receiver class from the site context of the method body (design D2).
 - [x] 7.5 Make the comprehension filter of `each_binding_form_hides_the_module_name` exact, and add the dictionary and set comprehension forms (review m7).
+
+## 8. Re-check fixes (branch re-check)
+
+- [x] 8.1 Record the header site of each class, and resolve its bases from it (design D3, re-check B1).
+- [x] 8.2 Treat a lambda as a header with no name (design D3, re-check B2). Its defaults keep the context around it. Its body skips the class scope.
+- [x] 8.3 Give each scope binding its line, and count a class binding only when it starts before the site (design D3, re-check m1).
+- [x] 8.4 Scan the header of a nested definition or lambda for walrus targets (design D3, re-check m2).
+- [x] 8.5 Keep the kind of each scope node in the scope index (design D3, re-check m3).
+- [x] 8.6 Use one parameter rule for calls and reads (re-check m4).

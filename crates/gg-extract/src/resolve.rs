@@ -102,10 +102,24 @@ pub(crate) enum Val {
 }
 
 /// A module-scope lookup: the name has a binding (proven or not), or none,
-/// so a package may fall back to a submodule.
+/// so a package may fall back to a submodule. `Later`: a class body binds
+/// the name only after the site, so Python reads the module scope
+/// (`LOAD_NAME`, re-check m1); only `scope_binding` gives it.
 pub(crate) enum Lookup {
     Bound(Option<Val>),
     Unbound,
+    Later,
+}
+
+/// Where a scope lookup stands: a line inside the scope node of the site
+/// (`None`: every scope node of the QN), whether a class scope node counts,
+/// and the line of a class-first site (a class binding counts only when it
+/// runs before it).
+#[derive(Clone, Copy)]
+pub(crate) struct At {
+    pub line: Option<u32>,
+    pub class_ok: bool,
+    pub before: Option<u32>,
 }
 
 /// Language half of the core: module-scope bindings and module attributes.
@@ -119,12 +133,12 @@ pub(crate) trait Lang {
     fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String>;
     /// `name` in the function or class scope `scope` of `file`: `Unbound`
     /// when the scope does not bind it, else its value (`None` when the
-    /// binding proves nothing). `line` is a line inside the scope node of
-    /// the site, so two scope nodes of one QN keep apart; `None` reads every
-    /// scope node of the QN. The default reads the definitions: a
-    /// definition `scope.name` binds it (`lexical` of `add-giraph-v1`); a
-    /// class field that is no definition binds it with no proof.
-    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str, _line: Option<u32>) -> Lookup {
+    /// binding proves nothing). `at` selects the scope node of the site, so
+    /// two scope nodes of one QN keep apart. The default reads the
+    /// definitions: a definition `scope.name` binds it (`lexical` of
+    /// `add-giraph-v1`); a class field that is no definition binds it with no
+    /// proof.
+    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str, _at: At) -> Lookup {
         if file.class_fields.iter().any(|(c, n)| c == scope && n == name) {
             return Lookup::Bound(None);
         }
@@ -225,7 +239,8 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
 /// (`python-proof-coverage` D3). A class scope is no scope of the code
 /// nested in it; with `class_first`, a site directly in the class body
 /// `encl` sees that class scope first (`proven-variable-reads` D4). `line`
-/// lies inside the scope node of `encl` and of each scope around it.
+/// lies inside the scope node of `encl` and of each scope around it. A
+/// class binding after the site gives the module scope (re-check m1).
 /// `Unbound`: the module scope decides.
 fn enclosing<L: Lang>(cx: &mut L, facts: &FileFacts, site: Site, head: &str) -> Lookup {
     let top = top_scope(facts);
@@ -240,9 +255,18 @@ fn enclosing<L: Lang>(cx: &mut L, facts: &FileFacts, site: Site, head: &str) -> 
                     _ => false,
                 }
         });
+        let at = At {
+            line: site.line,
+            class_ok: first,
+            before: if first { site.pos } else { None },
+        };
         first = false;
-        if is_scope && let Lookup::Bound(v) = cx.scope_binding(facts, scope, head, site.line) {
-            return Lookup::Bound(v);
+        if is_scope {
+            match cx.scope_binding(facts, scope, head, at) {
+                Lookup::Bound(v) => return Lookup::Bound(v),
+                Lookup::Later => return Lookup::Unbound,
+                Lookup::Unbound => {}
+            }
         }
         let Some((outer, _)) = scope.rsplit_once('.') else {
             break;
@@ -270,6 +294,19 @@ struct Site<'a> {
     scope: &'a str,
     line: Option<u32>,
     class_first: bool,
+    /// The line of a class-first site.
+    pos: Option<u32>,
+}
+
+impl<'a> Site<'a> {
+    fn new(scope: &'a str, line: u32, class_first: bool, site_line: u32) -> Site<'a> {
+        Site {
+            scope,
+            line: Some(line),
+            class_first,
+            pos: class_first.then_some(site_line),
+        }
+    }
 }
 
 /// The definition a dotted name proves at a site.
@@ -286,7 +323,7 @@ fn value<L: Lang>(cx: &mut L, file: &FileFacts, site: Site, dotted: &str) -> Opt
     };
     match bound {
         Lookup::Bound(v) => steps(cx, v?, segs),
-        Lookup::Unbound => None,
+        Lookup::Unbound | Lookup::Later => None,
     }
 }
 
@@ -309,14 +346,19 @@ fn kind_in(r: Option<Resolved>, kinds: &[Kind]) -> Option<Resolved> {
     r.filter(|r| kinds.contains(&r.key.kind))
 }
 
-/// The site of the bases of the class `d`: the scope around the class, a
-/// line inside it. ponytail: no class-first flag; a base of a class nested
-/// in a class body that names a sibling stays unproven.
-fn base_site(d: &crate::Def) -> Site<'_> {
-    Site {
-        scope: d.qn.rsplit_once('.').map_or("", |(s, _)| s),
-        line: Some(d.start_line),
-        class_first: false,
+/// The site of the bases of the class `d` of `file`: the header site that
+/// the extractor records (`FileFacts::class_sites`, re-check B1), else the
+/// scope around the class (a row with no such record).
+fn base_site<'a>(file: &'a FileFacts, d: &'a crate::Def) -> Site<'a> {
+    match file
+        .class_sites
+        .binary_search_by(|s| (s.class_qn.as_str(), s.line).cmp(&(d.qn.as_str(), d.start_line)))
+    {
+        Ok(i) => {
+            let s = &file.class_sites[i];
+            Site::new(&s.scope_qn, s.scope_line, s.class_first, d.start_line)
+        }
+        Err(_) => Site::new(d.qn.rsplit_once('.').map_or("", |(s, _)| s), d.start_line, false, 0),
     }
 }
 
@@ -329,11 +371,16 @@ enum Step {
 }
 
 fn class_step<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str) -> Step {
-    match cx.scope_binding(file, class_qn, m, None) {
+    let at = At {
+        line: None,
+        class_ok: true,
+        before: None,
+    };
+    match cx.scope_binding(file, class_qn, m, at) {
         Lookup::Bound(Some(Val::Def(r))) if matches!(r.key.kind, Kind::Function | Kind::Method) => {
             return Step::Key(r);
         }
-        Lookup::Bound(_) => return Step::Unknown,
+        Lookup::Bound(_) | Lookup::Later => return Step::Unknown,
         Lookup::Unbound => {}
     }
     let mut class = file
@@ -343,7 +390,7 @@ fn class_step<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str) ->
     let (Some(d), None) = (class.next(), class.next()) else {
         return Step::Unknown;
     };
-    let site = base_site(d);
+    let site = base_site(file, d);
     let mut bases = Vec::new();
     for b in &d.bases {
         // A declared implementation (`implements I`) supplies no method.
@@ -424,11 +471,7 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
                 let (_, m) = c.callee_name.split_once('.')?;
                 return receiver(cx, file, class, m);
             }
-            let site = Site {
-                scope: &c.scope_qn,
-                line: Some(c.scope_line),
-                class_first: c.class_first,
-            };
+            let site = Site::new(&c.scope_qn, c.scope_line, c.class_first, c.site_line);
             kind_in(value(cx, file, site, &c.callee_name), &callable)
         })
         .collect();
@@ -442,11 +485,7 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
         .reads
         .iter()
         .map(|r| {
-            let site = Site {
-                scope: &r.scope_qn,
-                line: Some(r.scope_line),
-                class_first: r.class_first,
-            };
+            let site = Site::new(&r.scope_qn, r.scope_line, r.class_first, r.site_line);
             kind_in(value(cx, file, site, &r.name), &[Kind::Variable])
         })
         .collect();
@@ -456,7 +495,7 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
         .map(|d| {
             d.bases
                 .iter()
-                .map(|b| kind_in(value(cx, file, base_site(d), b), &[Kind::Class]))
+                .map(|b| kind_in(value(cx, file, base_site(file, d), b), &[Kind::Class]))
                 .collect()
         })
         .collect();

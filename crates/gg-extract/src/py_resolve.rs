@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::resolve::{
-    Lang, Lookup, MAX_DEPTH, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn,
+    At, Lang, Lookup, MAX_DEPTH, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn,
 };
 use crate::{FileFacts, Import, Kind, PyBindingKind, PyNsFact, PyNsKind, PyNsReason};
 
@@ -83,23 +83,41 @@ struct Py<'v> {
     /// statements (D5 rule 3).
     importer: String,
     named: Vec<String>,
-    /// Per file: `(scope, name)` to the scope nodes that bind it, each with
-    /// its span and the index of its one binding, or `None` for two or more
-    /// (P2 of the review), for this call only.
+    /// Per file: `(scope, name)` to the scope nodes that bind it, for this
+    /// call only.
     scopes: BTreeMap<String, Arc<ScopeIndex>>,
 }
 
-type ScopeIndex = BTreeMap<(String, String), Vec<([u32; 2], Option<usize>)>>;
+/// One scope node that binds a name: its span, whether it is a class, the
+/// line of its first binding of the name, and the index of its one binding,
+/// or `None` for two or more (P2 of the review).
+struct ScopeNode {
+    span: [u32; 2],
+    class: bool,
+    first: u32,
+    hit: Option<usize>,
+}
 
-/// Two scope nodes of one QN (a property getter and setter) are two scopes
-/// (branch review m1): the span of the node keeps their bindings apart.
+type ScopeIndex = BTreeMap<(String, String), Vec<ScopeNode>>;
+
+/// Two scope nodes of one QN (a property getter and setter, or a class and
+/// a function) are two scopes (branch review m1, re-check m3): the span and
+/// the kind of the node keep their bindings apart.
 fn scope_index(f: &FileFacts) -> ScopeIndex {
     let mut idx = ScopeIndex::new();
     for (i, b) in f.py_scope_bindings.iter().enumerate() {
         let nodes = idx.entry((b.scope_qn.clone(), b.name.clone())).or_default();
-        match nodes.iter_mut().find(|(span, _)| *span == b.span) {
-            Some(n) => n.1 = None,
-            None => nodes.push((b.span, Some(i))),
+        match nodes.iter_mut().find(|n| n.span == b.span && n.class == b.class) {
+            Some(n) => {
+                n.hit = None;
+                n.first = n.first.min(b.line);
+            }
+            None => nodes.push(ScopeNode {
+                span: b.span,
+                class: b.class,
+                first: b.line,
+                hit: Some(i),
+            }),
         }
     }
     idx
@@ -393,11 +411,13 @@ impl Lang for Py<'_> {
         self.lookup(file, name, depth)
     }
 
-    /// D3: one binding of `name` in the scope node that holds `line` gives a
-    /// nested definition or the target of an import; any other binding, or
+    /// D3: one binding of `name` in the scope node that holds `at.line` gives
+    /// a nested definition or the target of an import; any other binding, or
     /// two, proves nothing. With no line, two scope nodes that bind the name
-    /// prove nothing.
-    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str, line: Option<u32>) -> Lookup {
+    /// prove nothing. A class node counts only with `at.class_ok`. For a
+    /// class-first site, a class binding on the line of the site proves
+    /// nothing, and one after it gives `Later` (re-check m1).
+    fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str, at: At) -> Lookup {
         let idx = self
             .scopes
             .entry(file.path.clone())
@@ -408,10 +428,17 @@ impl Lang for Py<'_> {
         };
         let mut hits = nodes
             .iter()
-            .filter(|(s, _)| line.is_none_or(|l| s[0] <= l && l <= s[1]));
+            .filter(|n| (at.class_ok || !n.class) && at.line.is_none_or(|l| n.span[0] <= l && l <= n.span[1]));
         let hit = match (hits.next(), hits.next()) {
             (None, _) => return Lookup::Unbound,
-            (Some((_, h)), None) => *h,
+            (Some(n), None) => {
+                match at.before.filter(|_| n.class).map(|s| n.first.cmp(&s)) {
+                    Some(std::cmp::Ordering::Greater) => return Lookup::Later,
+                    Some(std::cmp::Ordering::Equal) => return Lookup::Bound(None),
+                    _ => {}
+                }
+                n.hit
+            }
             (Some(_), Some(_)) => None,
         };
         let Some(b) = hit.map(|i| &file.py_scope_bindings[i]) else {

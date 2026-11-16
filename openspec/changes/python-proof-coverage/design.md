@@ -70,6 +70,8 @@ Discarded: derive the class from `enclosing_func_qn`. TypeScript gives an object
 - `Import(PyNsFact)`: a name of an import statement in that scope, the root name of `import a.b` included.
 - `Other`: a parameter, an assignment target (also `+=` and a star target), a target of `for`, `with .. as`, or `except .. as`, a walrus target, a capture of a `match` pattern, a `del` target, and a type parameter.
 
+Each binding records its line, and the kind of its scope node (function or class). A nested `def`, `class`, or lambda is a scope of its own. Its header runs in the scope around it: the parameters and their defaults, the annotations, the decorators, and the bases. So a walrus in a header binds the scope around the definition (re-check m2). The scan of a scope reads these header parts and skips the body of the nested definition.
+
 A name of a `global` or `nonlocal` statement that the scope only reads is not a binding of the scope. When the scope also assigns that name, it is an `Other` binding: the assignment changes the outer name at run time, so the outer binding proves nothing for a call in this scope.
 
 A comprehension variable is not a binding of the function; a comprehension has its own scope. The site context (below) holds the `for` targets of each open comprehension. The Python call hook sets `callee_is_locally_bound` when the head of the callee is one of these targets. Without this, `[f() for f in fs]` gets a proof through a module-level `f`.
@@ -97,18 +99,27 @@ The contexts are:
 
 1. The body of a `def` or `class`: the scope is the definition. `class_first` is true for a class.
 2. The header of a definition (parameters, annotations, bases, keywords) and its decorators: the context around the definition. A default runs outside the `def`, so the parameters of the `def` do not bind a name of its header.
-3. A lambda: the context around it, with `class_first` false.
+3. A lambda body: the context around the lambda, with `class_first` false. The defaults of a lambda run in the context around it, so a lambda is a header with no name (re-check B2). Its parameters do not bind a name of its defaults.
 4. A comprehension: the context around it, with `class_first` false and its `for` targets visible.
 5. The first iterable of a comprehension: the context around the comprehension. Python evaluates it there.
 
 The call fact gets `scope_qn`, `scope_line`, and `class_first`, as the read fact has. `resolve::run` resolves a call and a read with the same `value` from these fields. `enclosing_func_qn` stays the source of a `CALLS` or `USAGE` edge. For a call directly in a class body, that source is the enclosing function, or the Module node at the top level. The Module or the function runs the class body, and the `USAGE` edges keep their upstream source.
 
+A header records the context of the body it opens. The `pre_node` hook pushes that context when the walk reaches the body node, before the hooks of that node run. A lambda body can be a call or a name itself, so the context must cover the body node too.
+
+The base list and the keywords of a class run in the header context of the class. The extractor records that context for each class in `FileFacts::class_sites`, keyed by the class QN and its first line. `resolve::run` and the receiver rule resolve each base from it (re-check B1). So `class Outer: class Base: ..; class D(Base)` gives `D` the base `Outer.Base`. A row with no such record resolves a base from the scope around the class, as before.
+
 Each hook reads the top context and the node only. The only parent checks look at the direct parent and the grandparent. So a site costs O(1), and a deep expression extracts in linear time (branch review M3). Discarded: a scan of the ancestors for each identifier. It is O(depth) for each site, and `Node::parent` of tree-sitter is O(depth) itself.
 
-**Two scopes with one QN.** A property getter and its setter have one QN, but they are two scopes (branch review m1). `PyScopeBinding` holds the span of its scope node. The scope index of the resolver keys the scope nodes by QN and name and keeps the span of each node. The site gives a line inside its scope node: the first line of the definition of its scope. Each outer scope node holds that line too, so the span selects the correct node at each step of the walk. The receiver rule gives no line; it reads every scope node of the QN, and two nodes that bind the name prove nothing. Discarded: no proof when two scope nodes share a QN. It is correct, but it removes every proof through a property.
+**Two scopes with one QN.** A property getter and its setter have one QN, but they are two scopes (branch review m1). `PyScopeBinding` holds the span of its scope node. The scope index of the resolver keys the scope nodes by QN and name and keeps the span of each node. The site gives a line inside its scope node: the first line of the definition of its scope. Each outer scope node holds that line too, so the span selects the correct node at each step of the walk. The receiver rule gives no line; it reads every scope node of the QN, and two nodes that bind the name prove nothing. Discarded: no proof when two scope nodes share a QN. It is correct, but it removes every proof through a property. A class and a function can also share a QN (`if c: class X` .. `else: def X()`). The index keeps the kind of each scope node, and a class node counts only for a class-first site (re-check m3).
 
-The rule ignores the order of statements inside a scope.
-`ponytail: no statement order inside a scope; a use before the binding is a run-time error in Python. Add a line check if a false proof appears.`
+**Statement order.** In a function scope, a use before the binding is a run-time error in Python. So the rule ignores the order of statements there. A class body is different: Python reads a name of the class body with `LOAD_NAME`. A name that the class body binds only later comes from the module scope. The scopes of the enclosing functions do not count (re-check m1). So a call fact and a read fact carry `site_line`, the line of a class-first site. The class step compares it with the first binding of the name in the class body:
+
+1. The first binding is on an earlier line: the class binding applies, as above.
+2. The first binding is on the same line: the head is bound and nothing is proven.
+3. The first binding is on a later line: the module scope decides.
+
+`ponytail: no statement order in a function scope, and none for a conditional class binding before the site. Add a check if a false proof appears.`
 
 Result: `def run(c): from b import f` .. `f()` proves `b.f`, also when the module scope binds `f` to another module. `f = len` in the same function removes the proof. The change `proven-variable-reads` reads the same fact.
 

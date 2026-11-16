@@ -370,7 +370,7 @@ impl Ts<'_> {
                 EsNsFact::Export { name: e, local } if e == name => {
                     return match self.local(file, local, depth + 1) {
                         Lookup::Bound(v) => v,
-                        Lookup::Unbound => None,
+                        Lookup::Unbound | Lookup::Later => None,
                     };
                 }
                 EsNsFact::ReExport {
@@ -438,7 +438,7 @@ impl Lang for Ts<'_> {
         match self.local(file, &whole, depth + 1) {
             Lookup::Bound(Some(Val::Module(m))) => self.call_module(&m, depth + 1),
             Lookup::Bound(v) => v,
-            Lookup::Unbound => None,
+            Lookup::Unbound | Lookup::Later => None,
         }
     }
 }

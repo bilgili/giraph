@@ -37,3 +37,8 @@
 - [x] 6.4 Use one rule for a parameter or comprehension binding of a head (review m4). Delete the lambda scan and the second comprehension search.
 - [x] 6.5 Give no read for a `del` target in a tuple, a list, or parentheses (review m5).
 - [x] 6.6 Remove the parameter annotation from the header reads of the spec and of design D3 (review m6).
+
+## 7. Re-check fixes (branch re-check)
+
+- [x] 7.1 Read a lambda default in the context around the lambda (design D3, re-check B2).
+- [x] 7.2 Give the read fact `site_line`, and count a class binding only when it starts before the read (design D3, re-check m1).

@@ -394,6 +394,36 @@ fn a_lambda_or_comprehension_in_a_class_body_skips_the_class() {
     }
 }
 
+/// Re-check B2: a lambda default in a class body reads the class binding,
+/// so it gives no edge to the module variable.
+#[test]
+fn a_lambda_default_in_a_class_body_reads_the_class() {
+    let s = src("class C:\n    LIMIT = 1\n    f = lambda a=LIMIT: a\n");
+    assert!(proven(&[("r.py", s.as_str())], "r.C").is_empty());
+}
+
+/// Re-check m1: a class binding after the read is not run yet.
+#[test]
+fn a_class_binding_after_the_read_is_the_module_name() {
+    let s = src("class E:\n    z = LIMIT\n    LIMIT = 3\n");
+    assert_eq!(proven(&[("r.py", s.as_str())], "r.E"), one("r.py:r.LIMIT"));
+}
+
+/// Re-check m2: a walrus in a default, a lambda default, a decorator, or a
+/// class base binds the enclosing function.
+#[test]
+fn a_walrus_in_a_header_binds_the_enclosing_function() {
+    for body in [
+        "def f():\n    def g(a=(LIMIT := 1)):\n        pass\n    return LIMIT\n",
+        "def f():\n    k = lambda b=(LIMIT := 2): b\n    return LIMIT\n",
+        "def f():\n    @deco(LIMIT := 3)\n    def g():\n        pass\n    return LIMIT\n",
+        "def f():\n    class K(base(LIMIT := 4)):\n        pass\n    return LIMIT\n",
+    ] {
+        let s = src(body);
+        assert!(proven(&[("r.py", s.as_str())], "r.f").is_empty(), "{body}");
+    }
+}
+
 /// The first iterable of a comprehension runs in the enclosing scope, so a
 /// target of the same name does not hide it.
 #[test]

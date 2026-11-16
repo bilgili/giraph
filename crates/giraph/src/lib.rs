@@ -57,3 +57,11 @@ pub mod supervise;
 pub mod sync;
 pub mod view;
 pub mod watch;
+
+/// One line on standard error. A failed write (a closed pipe) is ignored:
+/// a diagnostic never fails or panics the work that logs it, also under an
+/// MCP client that closed standard error.
+pub(crate) fn log_line(line: std::fmt::Arguments) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}

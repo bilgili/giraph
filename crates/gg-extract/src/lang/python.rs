@@ -11,8 +11,8 @@ use crate::ExtractCtx;
 use crate::calls::ChainSpec;
 use crate::defs::{DefWalk, extract_func_def, find_class_body, func_name_node, push_var_def};
 use crate::facts::{
-    Call, Import, PyBindingKind, PyNamespace, PyNsDefKind, PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus,
-    PyScopeBinding,
+    Call, ClassSite, Import, PyBindingKind, PyNamespace, PyNsDefKind, PyNsFact, PyNsKind, PyNsReason, PyNsSequence,
+    PyNsStatus, PyScopeBinding,
 };
 use crate::helpers::{PYTHON_KEYWORDS, PYTHON_RESOLVABLE_BUILTINS, is_exported_python, node_text, path_last};
 use crate::spec::{Flow, LangHooks, LangSpec};
@@ -69,7 +69,7 @@ static HOOKS: LangHooks = LangHooks {
     params: Some(bind_params),
     boundary: Some(boundary),
     usage_site: Some(usage_site),
-    pre_node: Some(read_site),
+    pre_node: Some(pre_node),
     exported: Some(is_exported_python),
     keywords: PYTHON_KEYWORDS,
     resolvable_builtins: PYTHON_RESOLVABLE_BUILTINS,
@@ -469,24 +469,27 @@ fn scope_bindings(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
     // also assigns it; then it is one `Other` binding (W8 of the review).
     let Bindings { names, globals } = b;
     let mut assigned: Vec<String> = Vec::new();
-    let names: Vec<(String, PyBindingKind)> = names
+    let names: Vec<(String, PyBindingKind, u32)> = names
         .into_iter()
-        .filter_map(|(n, k)| {
+        .filter_map(|(n, k, l)| {
             if !globals.contains(&n) {
-                return Some((n, k));
+                return Some((n, k, l));
             }
             (!assigned.contains(&n)).then(|| {
                 assigned.push(n.clone());
-                (n, PyBindingKind::Other)
+                (n, PyBindingKind::Other, l)
             })
         })
         .collect();
     let start = walk.py_scope_bindings.len();
     let span = [line_of(node), node.end_position().row as u32 + 1];
+    let class = kind == ScopeKind::Class;
     walk.py_scope_bindings
-        .extend(names.into_iter().map(|(name, kind)| PyScopeBinding {
+        .extend(names.into_iter().map(|(name, kind, line)| PyScopeBinding {
             scope_qn: qn.clone(),
             span,
+            class,
+            line,
             name,
             kind,
         }));
@@ -496,7 +499,8 @@ fn scope_bindings(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
 
 #[derive(Default)]
 struct Bindings {
-    names: Vec<(String, PyBindingKind)>,
+    /// The name, the kind, and the line of each binding.
+    names: Vec<(String, PyBindingKind, u32)>,
     /// Names of `global` and `nonlocal` statements: no binding of the scope.
     globals: Vec<String>,
 }
@@ -517,7 +521,8 @@ impl Bindings {
     }
 
     fn other(&mut self, ctx: &ExtractCtx, n: Node) {
-        self.names.push((node_text(n, ctx.src), PyBindingKind::Other));
+        self.names
+            .push((node_text(n, ctx.src), PyBindingKind::Other, line_of(n)));
     }
 
     /// The names an assignment-like target binds; an attribute or a
@@ -585,7 +590,7 @@ impl Bindings {
         if ns_import(ctx, &mut ns, node, node.kind() == "import_from_statement") {
             for f in ns {
                 if let Some(n) = f.local_name.clone() {
-                    self.names.push((n, PyBindingKind::Import(f)));
+                    self.names.push((n, PyBindingKind::Import(f), line_of(node)));
                 }
             }
             return;
@@ -600,13 +605,16 @@ impl Bindings {
                 _ => None,
             };
             if let Some(l) = local.filter(|l| !l.is_empty()) {
-                self.names.push((l, PyBindingKind::Other));
+                self.names.push((l, PyBindingKind::Other, line_of(node)));
             }
         }
     }
 
     /// The bindings below `body`. A loop over a stack, not recursion: an
-    /// attribute chain has no depth bound. `true` marks a comprehension.
+    /// attribute chain has no depth bound. `true` marks a comprehension. A
+    /// nested definition or lambda is a scope of its own, but its header (a
+    /// default, an annotation, a decorator, a base) runs in this scope, so
+    /// a walrus there binds this scope (re-check m2).
     fn scan(&mut self, ctx: &ExtractCtx, body: Node) {
         let mut stack = vec![(body, false)];
         while let Some((n, in_comprehension)) = stack.pop() {
@@ -614,7 +622,7 @@ impl Bindings {
             let kids: Vec<Node> = n.named_children(&mut c).collect();
             for k in kids.into_iter().rev() {
                 match k.kind() {
-                    "lambda" => {}
+                    "lambda" => stack.extend(k.child_by_field_name("parameters").map(|p| (p, in_comprehension))),
                     "named_expression" => {
                         self.targets(ctx, k.child_by_field_name("name"));
                         stack.push((k, in_comprehension));
@@ -626,17 +634,15 @@ impl Bindings {
                     _ if in_comprehension => stack.push((k, true)),
                     "function_definition" | "class_definition" => {
                         if let Some(name) = k.child_by_field_name("name") {
-                            self.names.push((node_text(name, ctx.src), PyBindingKind::Def));
+                            self.names
+                                .push((node_text(name, ctx.src), PyBindingKind::Def, line_of(name)));
+                        }
+                        for field in ["parameters", "return_type", "superclasses"] {
+                            stack.extend(k.child_by_field_name(field).map(|h| (h, false)));
                         }
                     }
-                    "decorated_definition" => {
-                        if let Some(name) = k
-                            .child_by_field_name("definition")
-                            .and_then(|d| d.child_by_field_name("name"))
-                        {
-                            self.names.push((node_text(name, ctx.src), PyBindingKind::Def));
-                        }
-                    }
+                    // The decorators, then the definition.
+                    "decorated_definition" => stack.push((k, false)),
                     "import_statement" | "import_from_statement" => self.import(ctx, k),
                     "future_import_statement" => {}
                     "global_statement" | "nonlocal_statement" => {
@@ -1291,6 +1297,7 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
     if let Some(s) = site {
         (call.scope_qn, call.scope_line) = scope_of(ctx, s);
         call.class_first = s.class_first;
+        call.site_line = if s.class_first { line_of(node) } else { 0 };
     }
     if node.kind() == "call"
         && let Some(f) = node.child_by_field_name("function")
@@ -1301,7 +1308,13 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
             call.receiver_is_self_attribute = receiver_rooted_at_self(ctx, obj);
             call.self_class_qn = self_class(ctx, site, obj);
         } else if f.kind() == "identifier" {
-            call.callee_is_locally_bound = walk.param_is_bound(&node_text(f, ctx.src));
+            // One rule with the reads: a parameter does not bind its own
+            // default (re-check m4).
+            let name = node_text(f, ctx.src);
+            call.callee_is_locally_bound = match site {
+                Some(s) => head_bound(walk, s, &name),
+                None => walk.param_is_bound(&name),
+            };
         }
         let mut head = f;
         while head.kind() == "attribute"
@@ -1359,6 +1372,7 @@ fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
         scope_qn: call.scope_qn.clone(),
         scope_line: call.scope_line,
         class_first: call.class_first,
+        site_line: call.site_line,
         local_def_qn: None,
     })
 }
@@ -1539,11 +1553,6 @@ fn site_boundary(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
     };
     let kind = node.kind();
     let mut site = match kind {
-        // The body of the definition whose header is the top entry.
-        _ if top.and_then(|t| t.body.as_ref()).is_some_and(|(b, _)| *b == node.id()) => {
-            let body = top.and_then(|t| t.body.as_ref()).map(|(_, b)| (**b).clone());
-            body.unwrap_or_default()
-        }
         // A decorator runs in the context of the definition; the reader is
         // the definition (its frame is not open yet).
         "decorated_definition" => {
@@ -1598,22 +1607,47 @@ fn site_boundary(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
             h.no_read = false;
             h.del_target = false;
             h.body = node.child_by_field_name("body").map(|b| (b.id(), Rc::new(body)));
+            // The bases and keywords of a class resolve from its header
+            // (re-check B1).
+            if class && let Some((qn, line)) = &h.reader {
+                let (scope_qn, scope_line) = scope_of(ctx, &h);
+                walk.class_sites.push(ClassSite {
+                    class_qn: qn.to_string(),
+                    line: *line,
+                    scope_qn,
+                    scope_line,
+                    class_first: h.class_first,
+                });
+            }
             h
         }
-        // A lambda body does not see the class scope.
+        // A lambda is a definition with no name (re-check B2): its defaults
+        // run in the context around it, where its parameters bind nothing;
+        // its body does not see the class scope.
         "lambda" => {
-            let mut s = derived(top);
-            s.class_first = false;
-            s.class_body = None;
-            s.no_read = false;
-            s.del_target = false;
-            if s.recv
+            let params = param_names(ctx, node);
+            let mut body = derived(top);
+            body.class_first = false;
+            body.class_body = None;
+            body.no_read = false;
+            body.del_target = false;
+            if body
+                .recv
                 .as_ref()
-                .is_some_and(|r| param_names(ctx, node).iter().any(|p| **p == *r.param))
+                .is_some_and(|r| params.iter().any(|p| **p == *r.param))
             {
-                s.recv = None;
+                body.recv = None;
             }
-            s
+            let mut h = derived(top);
+            h.own_params = top
+                .map_or(&[][..], |t| &t.own_params[..])
+                .iter()
+                .cloned()
+                .chain(params)
+                .collect();
+            h.del_target = false;
+            h.body = node.child_by_field_name("body").map(|b| (b.id(), Rc::new(body)));
+            h
         }
         // A comprehension sees its targets and not the class scope; its
         // first iterable runs in the enclosing context.
@@ -1630,7 +1664,7 @@ fn site_boundary(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
             s.class_body = None;
             s.del_target = false;
             s.first_clause = first;
-            walk.py_targets.extend(b.names.into_iter().map(|(n, _)| n));
+            walk.py_targets.extend(b.names.into_iter().map(|(n, _, _)| n));
             s.visible = walk.py_targets.len();
             s
         }
@@ -1665,11 +1699,29 @@ fn site_boundary(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
     walk.py_sites.push(site);
 }
 
-/// The `pre_node` hook (`proven-variable-reads` D3): a read of a name or of a
+/// The `pre_node` hook: the body context of the definition or lambda whose
+/// header is the top entry opens before the hooks of its node run, since a
+/// lambda body can be a site itself; then the read hook.
+fn pre_node<'t>(ctx: &ExtractCtx<'t>, walk: &mut Walk, node: Node<'t>, ancestors: &[Node<'t>], depth: u32) {
+    let body = walk
+        .py_sites
+        .last()
+        .and_then(|t| t.body.as_ref())
+        .filter(|(b, _)| *b == node.id())
+        .map(|(_, b)| (**b).clone());
+    if let Some(mut b) = body {
+        b.depth = depth;
+        b.targets_mark = walk.py_targets.len();
+        walk.py_sites.push(b);
+    }
+    read_site(ctx, walk, node, ancestors);
+}
+
+/// A read of a name or of a
 /// chain of names inside a function or class gives one fact. The site entry
 /// gives the reader, the scope, and the class-first flag. A head that a
 /// parameter or a comprehension target binds names no outer variable.
-fn read_site<'t>(ctx: &ExtractCtx<'t>, walk: &mut Walk, node: Node<'t>, ancestors: &[Node<'t>], _depth: u32) {
+fn read_site<'t>(ctx: &ExtractCtx<'t>, walk: &mut Walk, node: Node<'t>, ancestors: &[Node<'t>]) {
     let Some(name) = read_name(ctx, node, ancestors) else {
         return;
     };
@@ -1688,8 +1740,16 @@ fn read_site<'t>(ctx: &ExtractCtx<'t>, walk: &mut Walk, node: Node<'t>, ancestor
     }
     let (scope, scope_line) = scope_of(ctx, site);
     let class_first = site.class_first;
-    walk.py_reads
-        .insert((name, reader.to_string(), line, scope, scope_line, class_first));
+    let site_line = if class_first { line_of(node) } else { 0 };
+    walk.py_reads.insert((
+        name,
+        reader.to_string(),
+        line,
+        scope,
+        scope_line,
+        class_first,
+        site_line,
+    ));
 }
 
 /// The text of a read site at `node`: an identifier, or the outermost

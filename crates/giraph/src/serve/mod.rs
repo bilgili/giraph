@@ -610,8 +610,7 @@ async fn open_late(cwd: PathBuf, flag: Option<String>) -> Result<Arc<Server>, St
 /// A log line on standard error. A failed write (a closed pipe) is ignored,
 /// so it never fails the open (D2 step 8).
 pub(crate) fn log(line: std::fmt::Arguments) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "giraph mcp: {line}");
+    crate::log_line(format_args!("giraph mcp: {line}"));
 }
 
 /// The D4 line for one successful install.

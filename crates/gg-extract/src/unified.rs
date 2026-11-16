@@ -115,9 +115,11 @@ pub struct Walk {
     /// The comprehension targets of the open `py_sites`; each site sees the
     /// prefix `..PySite::visible`.
     pub py_targets: Vec<String>,
+    /// The header sites of the Python classes (re-check B1).
+    pub class_sites: Vec<crate::facts::ClassSite>,
 }
 
-pub type PyRead = (String, String, u32, String, u32, bool);
+pub type PyRead = (String, String, u32, String, u32, bool, u32);
 
 /// An open binding of a frame: a parameter, or a name that a block
 /// declares, with the QN of its definition when the declaration gives one
@@ -419,6 +421,7 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         py_reads: Default::default(),
         py_sites: Vec::new(),
         py_targets: Vec::new(),
+        class_sites: Vec::new(),
     };
     let mut cursor = ctx.root.walk();
     let mut depth: u32 = 0;
@@ -458,14 +461,17 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         }
     }
     ctx.facts.py_scope_bindings.append(&mut walk.py_scope_bindings);
+    walk.class_sites.sort();
+    ctx.facts.class_sites.append(&mut walk.class_sites);
     ctx.facts.reads.extend(walk.py_reads.into_iter().map(
-        |(name, reader_qn, reader_line, scope_qn, scope_line, class_first)| crate::facts::Read {
+        |(name, reader_qn, reader_line, scope_qn, scope_line, class_first, site_line)| crate::facts::Read {
             name,
             reader_qn,
             reader_line,
             scope_qn,
             scope_line,
             class_first,
+            site_line,
         },
     ));
 }

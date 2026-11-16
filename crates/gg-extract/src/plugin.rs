@@ -427,7 +427,12 @@ fn routing_paths() -> Vec<String> {
         [
             ".env.x",
             "Dockerfile.dev",
+            "Dockerfile_x",
             "Dockerfile.j2",
+            "Dockerfile.dockerignore",
+            // `cob` is the key of the opt-in `cobol` row: a known extension
+            // also when the row is not linked.
+            "Dockerfile.cob",
             "Containerfile-arm64",
             ".ssh/config",
             "Makefile",
@@ -653,12 +658,16 @@ mod tests {
         for want in [
             ".env.x=dotenv",
             "Dockerfile.dev=dockerfile",
+            "Dockerfile_x=dockerfile",
             "a.blade.php=blade",
             "Makefile=makefile",
         ] {
             assert!(probe.iter().any(|l| l == want), "{want}: {probe:?}");
         }
-        assert!(probe.iter().any(|l| l.starts_with("Dockerfile.j2=")), "{probe:?}");
+        for path in ["Dockerfile.j2", "Dockerfile.dockerignore", "Dockerfile.cob"] {
+            let row = probe.iter().find_map(|l| l.strip_prefix(&format!("{path}=")));
+            assert!(row.is_some_and(|r| r != "dockerfile"), "{path}: {probe:?}");
+        }
         assert!(fingerprint_inputs().iter().any(|l| l == "route .env.x=dotenv"));
     }
 

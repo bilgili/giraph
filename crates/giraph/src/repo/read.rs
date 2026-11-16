@@ -659,7 +659,10 @@ pub fn status_paths(top: &Path) -> Result<BTreeSet<String>> {
         Ok(p) => {
             paths.insert(p.to_owned());
         }
-        Err(_) => eprintln!("giraph: skipping non-UTF-8 path {}", String::from_utf8_lossy(p)),
+        Err(_) => crate::log_line(format_args!(
+            "giraph: skipping non-UTF-8 path {}",
+            String::from_utf8_lossy(p)
+        )),
     };
     while let Some(r) = records.next() {
         // Fields before the path: `1` 8, `2` 9 (then origPath record), `u` 10, `?`/`!` 1.

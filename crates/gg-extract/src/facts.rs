@@ -47,10 +47,13 @@ pub struct Call {
     /// the definition that opens it and the class-first flag: one rule for
     /// a call and a read (`Read::scope_qn`). `enclosing_func_qn` stays the
     /// source of the edge. The default is `enclosing_func_qn`, line 0, no
-    /// class first. Not an upstream field.
+    /// class first. `site_line` is the line of the call when `class_first`
+    /// is true, else 0: a class binding counts only when it runs before the
+    /// site (re-check m1). Not an upstream field.
     pub scope_qn: String,
     pub scope_line: u32,
     pub class_first: bool,
+    pub site_line: u32,
     /// The head of the callee is a name that an enclosing function body or
     /// block declares, and this is the QN of its definition: the resolver
     /// proves the call from that definition, not from the module scope
@@ -87,13 +90,29 @@ pub struct Usage {
 /// the first line of the definition that opens `scope_qn` (0 at the module).
 /// `class_first`: the site is directly in the class body `scope_qn`, so the
 /// class scope comes first; a lambda or a comprehension (not its first
-/// iterable) clears it. A call carries the same three fields. One fact for
-/// one read site of a name in a reader and a scope. Not an upstream record.
+/// iterable) clears it. `site_line` is the line of the read when
+/// `class_first` is true, else 0. A call carries the same four fields. One
+/// fact for one read site of a name in a reader and a scope. Not an upstream
+/// record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Read {
     pub name: String,
     pub reader_qn: String,
     pub reader_line: u32,
+    pub scope_qn: String,
+    pub scope_line: u32,
+    pub class_first: bool,
+    pub site_line: u32,
+}
+
+/// The site of the bases and keywords of a Python class: the context of its
+/// header (re-check B1). `line` is the first line of the class; the scope
+/// fields are those of `Read`. Sorted by class QN and line. Not an upstream
+/// record.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClassSite {
+    pub class_qn: String,
+    pub line: u32,
     pub scope_qn: String,
     pub scope_line: u32,
     pub class_first: bool,
@@ -227,13 +246,16 @@ pub enum PyBindingKind {
 /// A name that a Python function or class scope binds (`python-proof-coverage`
 /// D3). `scope_qn` is the QN the unified walk gives the scope; `span` is the
 /// first and last line of the scope node, so two scopes of one QN (a
-/// property getter and setter) keep apart. A name of a `global` or
-/// `nonlocal` statement of the scope is no binding of it. Not an upstream
-/// record.
+/// property getter and setter) keep apart. `class` marks a class scope, so
+/// a class and a function of one QN keep apart too. `line` is the line of
+/// the binding. A name of a `global` or `nonlocal` statement of the scope is
+/// no binding of it. Not an upstream record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PyScopeBinding {
     pub scope_qn: String,
     pub span: [u32; 2],
+    pub class: bool,
+    pub line: u32,
     pub name: String,
     pub kind: PyBindingKind,
 }
@@ -307,6 +329,8 @@ pub struct FileFacts {
     pub py_namespace: PyNamespace,
     /// Bindings of the Python function and class scopes (`python-proof-coverage` D3).
     pub py_scope_bindings: Vec<PyScopeBinding>,
+    /// The header sites of the Python classes (re-check B1).
+    pub class_sites: Vec<ClassSite>,
     /// JS-family class fields that are no Method definition, as `(class
     /// QN, field name)`: bindings of the class body for the receiver rule
     /// (`python-proof-coverage` D2). Not an upstream field.

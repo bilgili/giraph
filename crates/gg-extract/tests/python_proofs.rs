@@ -443,6 +443,90 @@ fn getter_and_setter_scopes_stay_apart() {
     assert_eq!(hs, [some("r.C.x.helper"), some("r.helper")]);
 }
 
+/// The proven bases of `files[0]` as `(class QN, base, target QN)`.
+fn bases(files: &[(&str, &str)]) -> Vec<(String, String, Option<String>)> {
+    let tree: BTreeMap<String, Arc<FileFacts>> = files
+        .iter()
+        .map(|(p, s)| (p.to_string(), Arc::new(facts(p, s))))
+        .collect();
+    let f = tree[files[0].0].clone();
+    let mut view = View {
+        files: tree,
+        probes: BTreeSet::new(),
+    };
+    let res = resolver().resolve(&f, &mut view);
+    f.defs
+        .iter()
+        .zip(res.bases)
+        .flat_map(|(d, bs)| {
+            d.bases
+                .iter()
+                .zip(bs)
+                .map(|(b, r)| (d.qn.clone(), b.clone(), r.map(|r| r.key.qn)))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Re-check B1: a base of a class in a class body runs in that class body,
+/// so a sibling class is the base, and the receiver rule follows it.
+#[test]
+fn a_base_in_a_class_body_sees_the_class_scope() {
+    let s = "class Base:\n    def m(self):\n        pass\nclass Outer:\n    class Base:\n        def m(self):\n            pass\n    class D(Base):\n        def run(self):\n            self.m()\n";
+    let files = [("r.py", s)];
+    assert_eq!(
+        bases(&files),
+        [("r.Outer.D".to_owned(), "Base".to_owned(), some("r.Outer.Base"))]
+    );
+    assert_eq!(target(&files, "r.Outer.D.run", "self.m"), some("r.Outer.Base.m"));
+    // A decorated class has the same header site.
+    let s = "class Base:\n    pass\nclass Outer:\n    class Base:\n        pass\n    @deco\n    class D(Base):\n        pass\n";
+    assert_eq!(
+        bases(&[("r.py", s)]),
+        [("r.Outer.D".to_owned(), "Base".to_owned(), some("r.Outer.Base"))]
+    );
+}
+
+/// Re-check B2: a lambda default runs in the context around the lambda, so
+/// in a class body it sees the class scope; the lambda body does not.
+#[test]
+fn a_lambda_default_in_a_class_body_sees_the_class_scope() {
+    let s = "def k():\n    return 0\nclass C:\n    def k():\n        return 1\n    f = lambda b=k(): k()\n";
+    let (calls, _) = resolve(&[("r.py", s)]);
+    let ks: Vec<Option<String>> = calls.into_iter().filter(|c| c.0 == "k").map(|c| c.2).collect();
+    assert_eq!(ks, [some("r.C.k"), some("r.k")]);
+}
+
+/// Re-check m1: a class body reads a class binding only after the binding
+/// runs. Before it, Python reads the module (`LOAD_NAME`), also for a class
+/// in a function.
+#[test]
+fn a_class_binding_after_the_site_is_the_module_name() {
+    let s = "def q():\n    return 1\nclass E:\n    y = q()\n    def q():\n        pass\n    z = q()\n";
+    let (calls, _) = resolve(&[("r.py", s)]);
+    let qs: Vec<Option<String>> = calls.into_iter().filter(|c| c.0 == "q").map(|c| c.2).collect();
+    assert_eq!(qs, [some("r.q"), some("r.E.q")]);
+    let s = "def q():\n    return 1\ndef f():\n    def q():\n        return 2\n    class E:\n        y = q()\n        def q():\n            pass\n    return E\n";
+    assert_eq!(target(&[("r.py", s)], "r.f", "q"), some("r.q"));
+}
+
+/// Re-check m3: a class and a function with one QN are two scopes; the
+/// class scope is no scope of its methods.
+#[test]
+fn a_class_and_a_function_of_one_qn_stay_apart() {
+    let s = "import os\nif os.name:\n    class X:\n        def helper(self):\n            pass\n        def m(self):\n            helper()\nelse:\n    def X():\n        pass\ndef helper():\n    pass\n";
+    assert_eq!(target(&[("r.py", s)], "r.X.m", "helper"), some("r.helper"));
+}
+
+/// Re-check m4: a parameter does not bind a call in its own default.
+#[test]
+fn a_parameter_does_not_hide_a_call_in_its_own_default() {
+    let s = "def helper():\n    pass\ndef g(helper, a=helper()):\n    return helper()\n";
+    let (calls, _) = resolve(&[("r.py", s)]);
+    let hs: Vec<Option<String>> = calls.into_iter().filter(|c| c.0 == "helper").map(|c| c.2).collect();
+    assert_eq!(hs, [some("r.helper"), None]);
+}
+
 #[test]
 fn import_in_an_inner_function() {
     let files = [
@@ -593,6 +677,7 @@ fn callee_with_call_text_gives_no_probe() {
         scope_qn: "a".into(),
         scope_line: 0,
         class_first: false,
+        site_line: 0,
         local_def_qn: None,
     });
     let mut view = View {

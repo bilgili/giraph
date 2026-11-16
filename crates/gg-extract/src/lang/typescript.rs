@@ -1274,6 +1274,7 @@ fn jsx_component_ref(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
             scope_qn: walk.enclosing_func_qn.clone(),
             scope_line: 0,
             class_first: false,
+            site_line: 0,
             local_def_qn: None,
         };
         local_head(walk, &head, &mut call);

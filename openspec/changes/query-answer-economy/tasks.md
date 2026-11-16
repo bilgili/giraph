@@ -32,6 +32,6 @@
 
 ## 6. Review fixes (branch review)
 
-- [x] 6.1 Add the routing probe of `gg-extract` to the digest of the row table and to the engine fingerprint inputs; add a test for a slot with another routing part.
+- [x] 6.1 Add the routing probe of `gg-extract` to the digest of the row table and to the engine fingerprint inputs. Add a test for a slot with another routing part.
 - [x] 6.2 Name `READS` in the tool descriptions of `impact` and `file_graph`.
 - [x] 6.3 Run `openspec validate query-answer-economy --strict`.

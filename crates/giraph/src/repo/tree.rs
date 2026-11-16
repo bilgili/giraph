@@ -43,10 +43,10 @@ impl GitTree {
                 Ok(p) => {
                     blobs.insert(p.to_owned(), oid.to_owned());
                 }
-                Err(_) => eprintln!(
+                Err(_) => crate::log_line(format_args!(
                     "giraph: skipping non-UTF-8 path {}",
                     String::from_utf8_lossy(&entry[tab + 1..])
-                ),
+                )),
             }
         }
         Ok(GitTree {

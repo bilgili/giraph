@@ -63,8 +63,8 @@ mod unified;
 mod usages;
 
 pub use facts::{
-    Call, CommonJs, Def, EsNsFact, FileFacts, Impl, Import, PyBindingKind, PyNamespace, PyNsDefKind, PyNsFact,
-    PyNsKind, PyNsReason, PyNsSequence, PyNsStatus, PyScopeBinding, Read, Usage,
+    Call, ClassSite, CommonJs, Def, EsNsFact, FileFacts, Impl, Import, PyBindingKind, PyNamespace, PyNsDefKind,
+    PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus, PyScopeBinding, Read, Usage,
 };
 pub use helpers::{fqn_compute, fqn_file, fqn_folder, fqn_module};
 pub use plugin::{

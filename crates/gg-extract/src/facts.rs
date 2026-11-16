@@ -215,9 +215,15 @@ pub struct FileFacts {
     pub slang_modules: Vec<usize>,
     /// The Slang type members that give no def, as (type QN, name): a
     /// bodiless function declaration, a `property`, an `associatedtype`, a
-    /// `typealias`, in a type or `extension` body (`slang-member-lookup` D3,
-    /// resolver input).
+    /// `typealias`, a field (D8), in a type or `extension` body
+    /// (`slang-member-lookup` D3, resolver input).
     pub slang_members: Vec<(String, String)>,
+    /// The QN of each generic Slang type, function or method and its
+    /// parameter names (`slang-member-lookup` D8, resolver input).
+    pub slang_generics: Vec<(String, Vec<String>)>,
+    /// The QN of each Slang type or `extension` with a qualified base text
+    /// such as `N::S` (`slang-member-lookup` D8, resolver input).
+    pub slang_qualified_bases: Vec<String>,
     /// Each Slang `extension`: the QN that scopes its methods and its base
     /// names, reduced as `Def::bases` (`slang-member-lookup` D3, resolver
     /// input).

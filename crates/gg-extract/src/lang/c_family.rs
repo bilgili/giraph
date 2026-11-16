@@ -599,15 +599,16 @@ pub(crate) fn def_hook<'t>(ctx: &mut ExtractCtx<'t>, s: &mut DefWalk<'t>, node: 
     // A Slang `extension S { .. }` gives no def; its functions are Methods of
     // the extended type, as in a Rust `impl S` block (`slang-first-class`
     // D3). It is also a namespace kind, so the unified walk opens the call
-    // scope `S` and a call scope QN equals the def QN. Its bases and its
-    // members without a def are resolver facts (`slang-member-lookup` D3).
+    // scope `S` and a call scope QN equals the def QN. Its bases, its
+    // members without a def and its qualified bases are resolver facts
+    // (`slang-member-lookup` D3, D8).
     if lang == Lang::Slang
         && kind == "extension_specifier"
         && let Some(class_qn) = compute_class_qn(ctx, node, &ctx.enclosing_class_qn)
     {
         let bases = base_classes(ctx, lang, node);
         ctx.facts.slang_extensions.push((class_qn.clone(), bases));
-        slang_members(ctx, node, &class_qn);
+        slang_type_facts(ctx, node, &class_qn);
         extract_class_methods(ctx, node, &class_qn);
         push_class_body_children(ctx, s, node, &Some(class_qn));
         return Flow::Handled;
@@ -740,6 +741,9 @@ fn extract_func_def(ctx: &mut ExtractCtx, node: Node) {
         def.label = "Method".to_owned();
         def.parent = Some(class_qn);
     }
+    if lang == Lang::Slang {
+        slang_generics(ctx, func, &def.qn);
+    }
     ctx.facts.defs.push(def);
 }
 
@@ -827,7 +831,7 @@ fn emit_class_def(ctx: &mut ExtractCtx, node: Node, kind: &str, name: &str) {
         extract_enum_members(ctx, node, Some(&class_qn));
     }
     if lang == Lang::Slang {
-        slang_members(ctx, node, &class_qn);
+        slang_type_facts(ctx, node, &class_qn);
     }
     let methods_from = ctx.facts.defs.len();
     extract_class_methods(ctx, node, &class_qn);
@@ -915,21 +919,84 @@ fn slang_members(ctx: &mut ExtractCtx, node: Node, qn: &str) {
         false
     };
     for m in members(body, Lang::Slang, true) {
-        let name = match m.kind() {
+        let names: Vec<Node> = match m.kind() {
             "field_declaration"
                 if m.child_by_field_name("type")
                     .is_some_and(|t| text(ctx, t) == "typealias") =>
             {
-                m.child_by_field_name("declarator")
+                m.child_by_field_name("declarator").into_iter().collect()
             }
-            "field_declaration" if func(m) => c_declarator_name(m),
-            "property_declaration" => find_child_by_kind(m, "identifier"),
-            "associatedtype_declaration" => find_child_by_kind(m, "type_identifier"),
-            _ => None,
+            "field_declaration" if func(m) => c_declarator_name(m).into_iter().collect(),
+            // D8: a field is a name of the type (a callable field hides a
+            // free function); each data declarator, `static` included.
+            "field_declaration" => {
+                let mut c = m.walk();
+                m.children_by_field_name("declarator", &mut c)
+                    .filter_map(member_declarator_name)
+                    .collect()
+            }
+            "property_declaration" => find_child_by_kind(m, "identifier").into_iter().collect(),
+            "associatedtype_declaration" => find_child_by_kind(m, "type_identifier").into_iter().collect(),
+            _ => Vec::new(),
         };
-        if let Some(n) = name {
+        for n in names {
             ctx.facts.slang_members.push((qn.to_owned(), text(ctx, n)));
         }
+    }
+}
+
+/// Slang (`slang-member-lookup` D3, D8): the resolver facts of a type or
+/// `extension` body: its members without a def, its generic parameters, and
+/// whether a base text is qualified (`N::S`).
+fn slang_type_facts(ctx: &mut ExtractCtx, node: Node, qn: &str) {
+    slang_members(ctx, node, qn);
+    slang_generics(ctx, node, qn);
+    let mut c = node.walk();
+    let qualified = node
+        .children(&mut c)
+        .find(|k| k.kind() == "base_class_clause")
+        .is_some_and(|clause| {
+            let mut c = clause.walk();
+            clause
+                .named_children(&mut c)
+                .any(|k| matches!(k.kind(), "qualified_identifier" | "scoped_identifier"))
+        });
+    if qualified {
+        ctx.facts.slang_qualified_bases.push(qn.to_owned());
+    }
+}
+
+/// Slang (`slang-member-lookup` D8): the parameter names of a generic type
+/// (`struct G<T, let N : int>`, a `template_type` name) or of a generic
+/// function or method (a `template_function` or `template_method`
+/// declarator) go to `FileFacts::slang_generics`.
+fn slang_generics(ctx: &mut ExtractCtx, node: Node, qn: &str) {
+    let mut g = node.child_by_field_name("name").filter(|n| n.kind() == "template_type");
+    let mut d = node.child_by_field_name("declarator");
+    while g.is_none()
+        && let Some(n) = d
+    {
+        if matches!(n.kind(), "template_function" | "template_method") {
+            g = Some(n);
+        }
+        d = n.child_by_field_name("declarator");
+    }
+    let Some(args) = g.and_then(|g| g.child_by_field_name("arguments")) else {
+        return;
+    };
+    let mut c = args.walk();
+    let names: Vec<String> = args
+        .named_children(&mut c)
+        .filter_map(|k| match k.kind() {
+            "type_descriptor" => k.child_by_field_name("type"),
+            // `let N : int`
+            "identifier" => Some(k),
+            _ => None,
+        })
+        .map(|n| text(ctx, n))
+        .collect();
+    if !names.is_empty() {
+        ctx.facts.slang_generics.push((qn.to_owned(), names));
     }
 }
 
@@ -1185,6 +1252,9 @@ fn push_method_def(ctx: &mut ExtractCtx, child: Node, class_qn: &str, name_node:
         def.signature = text(ctx, p);
     }
     def.return_type = return_type(ctx, lang, child);
+    if lang == Lang::Slang {
+        slang_generics(ctx, child, &def.qn);
+    }
     ctx.facts.defs.push(def);
 }
 

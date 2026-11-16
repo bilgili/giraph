@@ -63,8 +63,27 @@ impl Resolver for SlangResolver {
     fn manifests(&self) -> &'static [&'static str] {
         &[]
     }
+    /// `run`, then D8: a dotted callee whose head resolves to a type gives
+    /// no proof. The core member step reads only the body of the type, not
+    /// its extensions and bases; the head is the target QN without the
+    /// segments after the head. Discarded: a core hook `Lang::member`.
     fn resolve(&self, file: &FileFacts, view: &mut dyn ModuleView) -> Resolution {
-        run(&mut Slang { view, file }, file)
+        let mut res = run(&mut Slang { view: &mut *view, file }, file);
+        for (c, t) in file.calls.iter().zip(&mut res.calls) {
+            let (Some(r), rest @ 1..) = (t.as_ref(), c.callee_name.matches('.').count()) else {
+                continue;
+            };
+            let head = r.key.qn.rsplitn(rest + 1, '.').last().unwrap_or_default();
+            let ty = |f: &FileFacts| {
+                f.defs
+                    .iter()
+                    .any(|d| d.qn == head && kind_for_label(&d.label) == Some(Kind::Class))
+            };
+            if view.facts(&r.key.file).is_none_or(|f| ty(&f)) {
+                *t = None;
+            }
+        }
+        res
     }
 }
 
@@ -230,14 +249,14 @@ impl Slang<'_, '_> {
         }
         let visible: Vec<&FileFacts> = std::iter::once(file).chain(mods.iter().map(|m| &**m)).collect();
         // The extensions with bases in the visible modules: target, module,
-        // enclosing scope, bases (D3, D4).
+        // enclosing scope, bases, a qualified base (D3, D4, D8).
         let mut exts = Vec::new();
         for &m in &visible {
             for (q, bases) in m.slang_extensions.iter().filter(|(_, b)| !b.is_empty()) {
                 let Some(t) = target(&mut *self.view, m, q) else {
                     return Found::Open;
                 };
-                exts.push((t.key, m, parent(q), bases));
+                exts.push((t.key, m, parent(q), bases, m.slang_qualified_bases.contains(q)));
             }
         }
         // D2: the facet walk, with D5 steps 3 and 4 for each facet.
@@ -258,6 +277,11 @@ impl Slang<'_, '_> {
                 &held
             };
             if f.slang_scope_open || f.slang_members.iter().any(|(q, n)| *q == t.key.qn && n == head) {
+                return Found::Open;
+            }
+            // D8: a qualified base text (`N::S`) of the facet, or of a
+            // visible extension of it, is an unknown member source.
+            if f.slang_qualified_bases.contains(&t.key.qn) || exts.iter().any(|e| e.0 == t.key && e.4) {
                 return Found::Open;
             }
             found = found.and(find(f, &format!("{}.{head}", t.key.qn)));
@@ -322,8 +346,9 @@ impl Lang for Slang<'_, '_> {
         &mut *self.view
     }
 
-    /// The QN prefixes of the call scope, innermost first: a Function or
-    /// Method continues outward; a definition or an extension scope is a
+    /// The QN prefixes of the call scope, innermost first: a generic
+    /// parameter named `head` gives no proof (D8); a Function or Method
+    /// continues outward; a definition or an extension scope is a
     /// type (D2 step 1, D5 step 2), any other prefix a namespace. A call in a
     /// type or namespace gets the merged candidate set (D5); a call in a
     /// top-level function is `Unbound` and falls to `scope`.
@@ -332,6 +357,15 @@ impl Lang for Slang<'_, '_> {
         let (mut types, mut spaces) = (Vec::new(), Vec::new());
         let mut scope = encl;
         while scope.len() > top.len() && scope.starts_with(top) {
+            // D8: a generic parameter of any enclosing declaration shadows
+            // the outer names.
+            if file
+                .slang_generics
+                .iter()
+                .any(|(q, ps)| q == scope && ps.iter().any(|p| p == head))
+            {
+                return Lookup::Bound(None);
+            }
             let func = file
                 .defs
                 .iter()

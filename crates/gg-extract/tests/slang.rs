@@ -181,6 +181,7 @@ fn member_and_extension_facts() {
             ("a.I", "T"),
             ("a.S", "decl"),
             ("a.S", "c"),
+            ("a.S", "v"),
             ("a.S", "q")
         ]
     );
@@ -190,6 +191,37 @@ fn member_and_extension_facts() {
         .map(|(q, b)| (q.as_str(), b.iter().map(String::as_str).collect()))
         .collect();
     assert_eq!(exts, [("a.S", vec!["C", "IFoo"]), ("a.S", vec![])]);
+}
+
+/// `slang-member-lookup` D8: fields, generic parameters, qualified bases.
+#[test]
+fn field_generic_and_qualified_base_facts() {
+    let src = "struct G<T, let N : int, U : IFoo> { F h; static float g, q[2]; T make<V>() { return T(); } }\n\
+               T mk<T : IFoo>(T x) { return T(); }\n\
+               struct T : N::S, M::P<float> {}\n\
+               struct W : S {}\n\
+               extension W : N::S {}\n";
+    let f = facts("a.slang", src);
+    let g = "a.G<T, let N : int, U : IFoo>";
+    let members: Vec<(&str, &str)> = f.slang_members.iter().map(|(q, n)| (q.as_str(), n.as_str())).collect();
+    assert_eq!(members, [(g, "h"), (g, "g"), (g, "q")]);
+    let generics: Vec<(&str, Vec<&str>)> = f
+        .slang_generics
+        .iter()
+        .map(|(q, p)| (q.as_str(), p.iter().map(String::as_str).collect()))
+        .collect();
+    let make = format!("{g}.make");
+    assert_eq!(
+        generics,
+        [
+            (g, vec!["T", "N", "U"]),
+            (make.as_str(), vec!["V"]),
+            ("a.mk", vec!["T"])
+        ]
+    );
+    assert_eq!(f.slang_qualified_bases, ["a.T", "a.W"]);
+    def(&f, "Class", "a.T");
+    assert_eq!(def(&f, "Class", "a.T").bases, ["S", "P"], "Def::bases do not change");
 }
 
 // ---- requirement "Slang member lookup" (`slang-member-lookup`) ----
@@ -559,4 +591,137 @@ fn open_scope_or_open_exports() {
         let (af, res) = t.resolve("a.slang");
         assert_eq!(call(&af, &res, "f"), None, "USAGE: {a}");
     }
+}
+
+// ---- design D8 (pre-merge review) ----
+
+#[test]
+fn callable_field() {
+    let a = "struct F { float operator()() { return 1.0; } };\nfloat h() { return 0.0; }\nstruct S { F h; float e() { return h(); } };\n";
+    let mut t = Tree::loose(&[("a.slang", a)]);
+    assert_eq!(target(&mut t, "a.slang", "h"), None, "USAGE: the field h hides a.h");
+}
+
+#[test]
+fn dotted_callee_with_a_type_head() {
+    let mut t = Tree::new(&[
+        ("c.slang", "struct S { static float k(float x) { return x; } };\n"),
+        (
+            "b.slang",
+            "import c;\nextension S { static float k(int x) { return 1.0; } }\n",
+        ),
+        (
+            "a.slang",
+            "import b;\nimport c;\nstruct T { float e() { return S.k(1); } };\n",
+        ),
+    ]);
+    assert_eq!(target(&mut t, "a.slang", "S.k"), None, "USAGE: c.S.k and b.S.k");
+}
+
+#[test]
+fn generic_parameter() {
+    for a in [
+        "import b;\nstruct G<T> { T make() { return T(); } };\n",
+        "import b;\nT make<T>() { return T(); }\n",
+    ] {
+        let mut t = Tree::new(&[("a.slang", a), ("b.slang", "struct T {};\n")]);
+        assert_eq!(target(&mut t, "a.slang", "T"), None, "USAGE: the parameter T: {a}");
+    }
+}
+
+#[test]
+fn qualified_base() {
+    let a = "float k() { return 0.0; }\nnamespace N { struct S { float k(int x) { return 1.0; } }; }\nstruct T : N::S { float e() { return k(1); } };\n";
+    let mut t = Tree::new(&[("a.slang", a)]);
+    assert_eq!(target(&mut t, "a.slang", "k"), None, "USAGE");
+    // The base text `N::S` reads as `S`; another visible `S` must not join
+    // the facets in its place.
+    let a = "import d;\nnamespace N { struct S { float k(int x) { return 1.0; } }; }\nstruct T : N::S { float e() { return k(1); } };\n";
+    let mut t = Tree::new(&[("a.slang", a), ("d.slang", "struct S {};\nfloat k() { return 0.0; }\n")]);
+    assert_eq!(target(&mut t, "a.slang", "k"), None, "USAGE, not d.k");
+}
+
+// ---- review mutants (task 5.6): each test names the member source it pins ----
+
+/// The call `h()` in `a.S.eval`, `a` with a free `h`, `struct S{base}`.
+fn pin(base: &str, files: &[(&str, &str)]) -> Option<String> {
+    let a = format!("import b;\nfloat h() {{ return 0.0; }}\nstruct S{base} {{ float eval() {{ return h(); }} }};\n");
+    let mut all = vec![("a.slang", a.as_str())];
+    all.extend_from_slice(files);
+    let mut t = Tree::new(&all);
+    target(&mut t, "a.slang", "h")
+}
+
+/// M2: an open scope in the file of a facet that `a` does not import.
+#[test]
+fn open_scope_in_the_file_of_a_base_of_a_base() {
+    let b = ("b.slang", "import c;\nstruct B : C {};\n");
+    assert_eq!(
+        pin(" : B", &[b, ("c.slang", "struct C {};\n")]).as_deref(),
+        Some("a.slang:a.h")
+    );
+    assert_eq!(
+        pin(" : B", &[b, ("c.slang", "using namespace Q;\nstruct C {};\n")]),
+        None
+    );
+}
+
+/// M3: a requirement reached only through a base of a base.
+#[test]
+fn requirement_of_a_base_of_a_base() {
+    let b = ("b.slang", "import c;\nstruct B : C {};\n");
+    assert_eq!(
+        pin(" : B", &[b, ("c.slang", "interface C { };\n")]).as_deref(),
+        Some("a.slang:a.h")
+    );
+    assert_eq!(pin(" : B", &[b, ("c.slang", "interface C { float h(); };\n")]), None);
+}
+
+/// The call `h()` in `a`'s `extension S` of `c.S`, `a` with a free `h`.
+fn pin_ext(b: &str) -> Option<String> {
+    let a = "import b;\nimport c;\nfloat h() { return 0.0; }\nextension S { float eval() { return h(); } }\n";
+    let mut t = Tree::new(&[("a.slang", a), ("b.slang", b), ("c.slang", "struct S {};\n")]);
+    target(&mut t, "a.slang", "h")
+}
+
+/// M4: an extension in a visible module adds a base with the member.
+#[test]
+fn visible_extension_adds_a_base() {
+    let d = "struct D { float h() { return 1.0; } };\n";
+    assert_eq!(pin_ext(&format!("import c;\n{d}")).as_deref(), Some("a.slang:a.h"));
+    assert_eq!(pin_ext(&format!("import c;\n{d}extension S : D {{}}\n")), None);
+}
+
+/// M9: a member without a def in a visible extension.
+#[test]
+fn property_in_a_visible_extension() {
+    assert_eq!(
+        pin_ext("import c;\nextension S { property float g { get { return 1.0; } } }\n").as_deref(),
+        Some("a.slang:a.h")
+    );
+    assert_eq!(
+        pin_ext("import c;\nextension S { property float h { get { return 1.0; } } }\n"),
+        None
+    );
+}
+
+/// M10: a Method `h` of an extension whose target does not resolve.
+#[test]
+fn method_of_an_unknown_extension_target() {
+    assert_eq!(
+        pin("", &[("b.slang", "extension U { float g() { return 1.0; } }\n")]).as_deref(),
+        Some("a.slang:a.h")
+    );
+    assert_eq!(
+        pin("", &[("b.slang", "extension U { float h() { return 1.0; } }\n")]),
+        None
+    );
+}
+
+/// M12: an extension with bases whose target does not resolve.
+#[test]
+fn extension_with_bases_of_an_unknown_target() {
+    let d = "struct D { float h() { return 1.0; } };\n";
+    assert_eq!(pin("", &[("b.slang", d)]).as_deref(), Some("a.slang:a.h"));
+    assert_eq!(pin("", &[("b.slang", &format!("{d}extension U : D {{}}\n"))]), None);
 }

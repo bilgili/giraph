@@ -46,6 +46,17 @@ impl Tree {
         }
     }
 
+    /// As `new`, for sources that parse with an error.
+    fn loose(files: &[(&str, &str)]) -> Tree {
+        Tree {
+            files: files
+                .iter()
+                .map(|(p, s)| (p.to_string(), Arc::new(extract(p, s.as_bytes(), &QN).unwrap())))
+                .collect(),
+            probes: Vec::new(),
+        }
+    }
+
     fn resolve(&mut self, path: &str) -> (Arc<FileFacts>, Resolution) {
         let f = self.files[path].clone();
         let r = registry().for_path(path).unwrap().resolver().expect("slang resolver");
@@ -181,6 +192,191 @@ fn member_and_extension_facts() {
     assert_eq!(exts, [("a.S", vec!["C", "IFoo"]), ("a.S", vec![])]);
 }
 
+// ---- requirement "Slang member lookup" (`slang-member-lookup`) ----
+
+/// The proven target `file:qn` of the call `callee` in `path`.
+fn target(t: &mut Tree, path: &str, callee: &str) -> Option<String> {
+    let (f, res) = t.resolve(path);
+    let i = f.calls.iter().position(|c| c.callee_name == callee).expect("call");
+    res.calls[i].as_ref().map(|r| format!("{}:{}", r.key.file, r.key.qn))
+}
+
+#[test]
+fn method_calls_an_imported_free_function() {
+    let mut t = Tree::new(&[
+        (
+            "a.slang",
+            "import b;\nstruct S { float eval() { return helper(); } };\n",
+        ),
+        ("b.slang", "float helper() { return 0.0; }\n"),
+    ]);
+    assert_eq!(target(&mut t, "a.slang", "helper").as_deref(), Some("b.slang:b.helper"));
+}
+
+#[test]
+fn method_calls_a_free_function_of_its_own_file() {
+    let mut t = Tree::new(&[(
+        "a.slang",
+        "float helper() { return 0.0; }\nstruct S { float eval() { return helper(); } };\n",
+    )]);
+    assert_eq!(target(&mut t, "a.slang", "helper").as_deref(), Some("a.slang:a.helper"));
+}
+
+#[test]
+fn member_and_free_function_of_one_name() {
+    let mut t = Tree::new(&[
+        (
+            "a.slang",
+            "import b;\nstruct S { float helper(int x) { return 1.0; } float eval() { return helper(1.0); } };\n",
+        ),
+        ("b.slang", "float helper(float x) { return 0.0; }\n"),
+    ]);
+    assert_eq!(
+        target(&mut t, "a.slang", "helper"),
+        None,
+        "USAGE: a.S.helper and b.helper"
+    );
+}
+
+#[test]
+fn own_file_and_import_of_one_name() {
+    let mut t = Tree::new(&[
+        (
+            "a.slang",
+            "import b;\nfloat f() { return 1.0; }\nfloat main() { return f(); }\n",
+        ),
+        ("b.slang", "float f() { return 2.0; }\n"),
+    ]);
+    assert_eq!(target(&mut t, "a.slang", "f"), None, "USAGE: a.f and b.f");
+}
+
+#[test]
+fn member_of_a_base() {
+    let mut t = Tree::new(&[
+        ("a.slang", "import b;\nstruct S : B { float eval() { return k(); } };\n"),
+        ("b.slang", "struct B { float k() { return 1.0; } };\n"),
+    ]);
+    assert_eq!(target(&mut t, "a.slang", "k").as_deref(), Some("b.slang:b.B.k"));
+    assert!(t.probes.iter().any(|p| p == "b.slang"), "the file of the base");
+}
+
+#[test]
+fn interface_requirement() {
+    let a = "import b;\nstruct S : I { float eval() { return pdf(); } };\n";
+    for (i, want) in [
+        ("interface I { };\n", Some("b.slang:b.pdf")),
+        ("interface I { float pdf(); };\n", None),
+    ] {
+        let b = format!("{i}float pdf() {{ return 0.0; }}\n");
+        let mut t = Tree::new(&[("a.slang", a), ("b.slang", &b)]);
+        assert_eq!(target(&mut t, "a.slang", "pdf").as_deref(), want, "{i}");
+    }
+}
+
+#[test]
+fn extension_of_an_imported_type() {
+    let mut t = Tree::new(&[
+        ("c.slang", "struct S {};\n"),
+        ("b.slang", "import c;\nextension S { float k() { return 1.0; } }\n"),
+        (
+            "a.slang",
+            "import b;\nimport c;\nextension S { float twice() { return k(); } }\n",
+        ),
+    ]);
+    assert_eq!(target(&mut t, "a.slang", "k").as_deref(), Some("b.slang:b.S.k"));
+}
+
+#[test]
+fn extension_adds_a_base() {
+    let a = "import d;\nstruct S { float eval() { return h(); } };\nstruct C { float h() { return 1.0; } };\n";
+    for (ext, want) in [("", Some("d.slang:d.h")), ("extension S : C {}\n", None)] {
+        let a = format!("{a}{ext}");
+        let mut t = Tree::new(&[("a.slang", &a), ("d.slang", "float h() { return 0.0; }\n")]);
+        let (f, res) = t.resolve("a.slang");
+        let i = f
+            .calls
+            .iter()
+            .position(|c| c.enclosing_func_qn == "a.S.eval")
+            .expect("call");
+        let got = res.calls[i].as_ref().map(|r| format!("{}:{}", r.key.file, r.key.qn));
+        assert_eq!(got.as_deref(), want, "{ext}");
+    }
+}
+
+/// The extension of a base in the file of the base adds a base, also when
+/// `a` does not import that file: its methods are facet members, so its
+/// bases join the facets.
+#[test]
+fn extension_in_the_file_of_a_base_adds_a_base() {
+    let a = "import b;\nfloat h() { return 0.0; }\nstruct S : B { float eval() { return h(); } };\n";
+    for (ext, want) in [("", Some("a.slang:a.h")), ("extension C : D {}\n", None)] {
+        let c = format!("struct C {{}};\nstruct D {{ float h() {{ return 1.0; }} }};\n{ext}");
+        let mut t = Tree::new(&[
+            ("a.slang", a),
+            ("b.slang", "import c;\nstruct B : C {};\n"),
+            ("c.slang", &c),
+        ]);
+        let (f, res) = t.resolve("a.slang");
+        let i = f
+            .calls
+            .iter()
+            .position(|c| c.enclosing_func_qn == "a.S.eval")
+            .expect("call");
+        let got = res.calls[i].as_ref().map(|r| format!("{}:{}", r.key.file, r.key.qn));
+        assert_eq!(got.as_deref(), want, "{ext}");
+    }
+}
+
+#[test]
+fn generic_extension() {
+    let a = "import b;\nstruct S : I { float eval() { return h(); } };\n";
+    for (ext, want) in [
+        ("", Some("b.slang:b.h")),
+        ("extension<T : I> T { float h() { return 1.0; } }\n", None),
+    ] {
+        let b = format!("interface I {{ }};\n{ext}float h() {{ return 0.0; }}\n");
+        // The grammar gives an ERROR for the generic extension.
+        let mut t = Tree::loose(&[("a.slang", a), ("b.slang", &b)]);
+        assert_eq!(target(&mut t, "a.slang", "h").as_deref(), want, "{ext}");
+    }
+}
+
+#[test]
+fn unknown_base() {
+    let src = |base: &str| {
+        format!("float helper() {{ return 0.0; }}\nstruct S{base} {{ float eval() {{ return helper(); }} }};\n")
+    };
+    let mut t = Tree::new(&[("a.slang", &src(""))]);
+    assert_eq!(target(&mut t, "a.slang", "helper").as_deref(), Some("a.slang:a.helper"));
+    let mut t = Tree::new(&[("a.slang", &src(" : IDifferentiable"))]);
+    assert_eq!(target(&mut t, "a.slang", "helper"), None, "USAGE: unknown base");
+}
+
+#[test]
+fn implementing_and_using() {
+    for (open, want) in [
+        ("", Some("a.slang:a.f")),
+        ("implementing m;\n", None),
+        ("using namespace N;\n", None),
+    ] {
+        let a = format!("{open}float f() {{ return 0.0; }}\nstruct S {{ float eval() {{ return f(); }} }};\n");
+        let mut t = Tree::new(&[("a.slang", &a)]);
+        assert_eq!(target(&mut t, "a.slang", "f").as_deref(), want, "{open}");
+    }
+}
+
+#[test]
+fn base_cycle() {
+    for (b, want) in [
+        ("struct B : A {};\n", None),
+        ("struct B : A { float k() { return 1.0; } };\n", Some("a.slang:a.B.k")),
+    ] {
+        let a = format!("struct A : B {{ float eval() {{ return k(); }} }};\n{b}");
+        let mut t = Tree::new(&[("a.slang", &a)]);
+        assert_eq!(target(&mut t, "a.slang", "k").as_deref(), want, "{b}");
+    }
+}
+
 /// D4: conditional imports in every branch, dotted texts included, are
 /// module imports with the text without the keywords.
 #[test]
@@ -301,8 +497,9 @@ fn include_and_import_of_one_text_stay_apart() {
     assert_eq!(res.imports[imp].as_ref().map(|m| m.key.file.as_str()), Some("b.slang"));
 }
 
-/// Scenario "Call in a type body" (finding B1): a member of the own file
-/// wins; no member gives USAGE, never the imported free function.
+/// Scenario "Call in a type body" (`slang-member-lookup` D1): the candidate
+/// set merges the members, the namespaces and the module scopes, so a member
+/// and a free function of one name give USAGE; one candidate proves.
 #[test]
 fn call_in_a_type_body() {
     let mut t = Tree::new(&[
@@ -326,10 +523,14 @@ fn call_in_a_type_body() {
         let i = a.calls.iter().position(|c| c.enclosing_func_qn == encl).expect(encl);
         res.calls[i].as_ref().map(|r| format!("{}:{}", r.key.file, r.key.qn))
     };
-    assert_eq!(by_scope("a.S.eval").as_deref(), Some("a.slang:a.S.helper"));
-    assert_eq!(by_scope("a.T.eval"), None, "USAGE: T has no member helper");
-    assert_eq!(by_scope("a.U.twice").as_deref(), Some("a.slang:a.U.k"));
-    assert_eq!(by_scope("a.N.h").as_deref(), Some("a.slang:a.N.g"));
+    assert_eq!(by_scope("a.S.eval"), None, "USAGE: a.S.helper and b.helper");
+    assert_eq!(
+        by_scope("a.T.eval").as_deref(),
+        Some("b.slang:b.helper"),
+        "T has no base and no member helper"
+    );
+    assert_eq!(by_scope("a.U.twice"), None, "USAGE: a.U.k and b.k");
+    assert_eq!(by_scope("a.N.h"), None, "USAGE: a.N.g and b.g");
     assert_eq!(
         by_scope("a.top").as_deref(),
         Some("b.slang:b.helper"),

@@ -212,8 +212,10 @@ fn member<L: Lang>(cx: &mut L, v: Val, seg: &str) -> Option<Val> {
     }
 }
 
-/// The definition a dotted name proves at a site enclosed by `encl`.
-fn value<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str) -> Option<Resolved> {
+/// The definition a dotted name proves at a site enclosed by `encl`. The
+/// Slang base walk resolves a base in another file with it
+/// (`slang-member-lookup` D2 step 3).
+pub(crate) fn value<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str) -> Option<Resolved> {
     let mut segs = dotted.split('.');
     let head = segs.next().filter(|h| !h.is_empty())?;
     let mut v = match cx.lexical(file, encl, head) {

@@ -16,16 +16,25 @@
 //!   importer, then in each parent directory up to the tree top; the first
 //!   file with facts wins.
 //! - Lookups are three-way per module: absent, one definition, more than one
-//!   (overloads).
-//! - `lexical`: a call in a type or namespace body proves only through a
-//!   member of its own file; no member is no proof (a base, an extension in
-//!   another file, or a reopened namespace can hold it). A call at the module
-//!   top falls to `scope`.
-//! - `scope`: the file itself first. Then no proof when the file has an open
-//!   scope, an import with no file, or an imported module with open exports
-//!   (`slang_scope_open`, `slang_exports_open`): those names come from files
-//!   the resolver does not follow. Else one module with one definition proves
-//!   the name.
+//!   (overloads); `Open` is an unknown member source. Slang merges every
+//!   scope into one overload set and selects by argument types
+//!   (`slang-member-lookup` D1), so the resolver merges the lookups and
+//!   proves a name only on exactly one definition. No scope wins.
+//! - [`module_scope`] is the one owner of the module-scope rule for any file
+//!   (D6): the file and the files of its module imports, merged; `Open` when
+//!   the file has an open scope, an import with no file, or an imported
+//!   module with open exports (`slang_scope_open`, `slang_exports_open`):
+//!   those names come from files the resolver does not follow. `scope`, the
+//!   namespace lookup, the base walk and the target check all call it.
+//! - `lexical`: a call in a type or namespace body gets the merged candidate
+//!   set of D5: the members of each facet in the file of that facet, the
+//!   extension methods of the visible modules whose target type is a facet
+//!   (D4), each enclosing namespace and the module scope of each visible
+//!   module. The facets are the enclosing types and the closure over their
+//!   bases and the bases of their visible extensions (D2); a base resolves
+//!   through `resolve::value` in a context whose file names the base, and a
+//!   visited set of `NodeKey` stops a cycle. A call in a top-level function
+//!   falls to `scope`.
 //!
 //! Discarded: a probe of every directory for a unique basename. The view has
 //! no listing, and a listing makes every file depend on every other file.
@@ -35,9 +44,10 @@
 use std::sync::Arc;
 
 use crate::resolve::{
-    Lang, Lookup, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn, top_scope,
+    Lang, Lookup, Mod, ModuleView, Resolution, Resolved, Resolver, Val, def_val, dir_of, join, run, top_qn, top_scope,
+    value,
 };
-use crate::{FileFacts, Import, Kind, kind_for_label};
+use crate::{FileFacts, Import, Kind, NodeKey, kind_for_label};
 
 pub(crate) struct SlangResolver;
 
@@ -48,7 +58,7 @@ impl Resolver for SlangResolver {
         "slang"
     }
     fn version(&self) -> u32 {
-        1
+        2
     }
     fn manifests(&self) -> &'static [&'static str] {
         &[]
@@ -64,11 +74,44 @@ struct Slang<'v, 'f> {
     file: &'f FileFacts,
 }
 
-/// A per-module lookup of a name.
+/// A lookup of a name: no candidate, one definition, more than one (an
+/// overload counts as two), or an unknown member source (D5).
 enum Found {
     Absent,
     One(Val),
     Many,
+    Open,
+}
+
+impl Found {
+    /// The merged candidate set of two lookups (D1). One definition that two
+    /// paths find (a diamond base, a facet member in a visible module) is
+    /// one candidate.
+    fn and(self, o: Found) -> Found {
+        match (self, o) {
+            (Found::Open, _) | (_, Found::Open) => Found::Open,
+            (Found::Absent, x) | (x, Found::Absent) => x,
+            (Found::One(Val::Def(a)), Found::One(Val::Def(b))) if a.key == b.key => Found::One(Val::Def(a)),
+            _ => Found::Many,
+        }
+    }
+}
+
+/// Only a `Class` or `Interface` definition is a facet (D2).
+fn is_facet(r: &Resolved) -> bool {
+    matches!(r.label.as_str(), "Class" | "Interface")
+}
+
+fn facet(f: Found) -> Option<Resolved> {
+    match f {
+        Found::One(Val::Def(r)) if is_facet(&r) => Some(r),
+        _ => None,
+    }
+}
+
+/// The scope of a QN: all before its last `.`.
+fn parent(qn: &str) -> &str {
+    qn.rsplit_once('.').map_or("", |(s, _)| s)
 }
 
 /// The definition `qn` of a file, three-way. `def_val` gives `None` both for
@@ -108,16 +151,185 @@ fn module_file(view: &mut dyn ModuleView, dir: &str, text: &str) -> Option<Strin
     }
 }
 
+/// The files of the module imports of `facts`, each once, without `facts`
+/// itself; `None` when a name can come from a file the resolver does not
+/// follow (D5 step 1).
+fn imports(view: &mut dyn ModuleView, facts: &FileFacts) -> Option<Vec<Arc<FileFacts>>> {
+    if facts.slang_scope_open {
+        return None;
+    }
+    let mut out: Vec<Arc<FileFacts>> = Vec::new();
+    for &m in &facts.slang_modules {
+        let f = module_file(view, dir_of(&facts.path), &facts.imports[m].module_path).and_then(|p| view.facts(&p))?;
+        if f.slang_exports_open {
+            return None;
+        }
+        if f.path != facts.path && !out.iter().any(|g| g.path == f.path) {
+            out.push(f);
+        }
+    }
+    Some(out)
+}
+
+/// `name` at the module scope of any file (D6, see the design note).
+/// ponytail: the module files are probed again per lookup (the view caches
+/// facts); a per-call cache of them if lookups get slow.
+fn module_scope(view: &mut dyn ModuleView, facts: &FileFacts, name: &str) -> Found {
+    let Some(mods) = imports(view, facts) else {
+        return Found::Open;
+    };
+    mods.iter().fold(find(facts, &top_qn(facts, name)), |acc, f| {
+        acc.and(find(f, &top_qn(f, name)))
+    })
+}
+
+/// The type of a member whose parent QN is `p` in the module `m` (D4): the
+/// `Class` or `Interface` definition `p` of `m` (a body member); for an
+/// extension scope, the facet that the module-scope rule of `m` gives for
+/// the last segment of `p`. `None` is an unknown member source: no type, a
+/// generic parameter, an open lookup.
+fn target(view: &mut dyn ModuleView, m: &FileFacts, p: &str) -> Option<Resolved> {
+    if let Some(r) = facet(find(m, p)) {
+        return Some(r);
+    }
+    if !m.slang_extensions.iter().any(|(q, _)| q == p) {
+        return None;
+    }
+    facet(module_scope(view, m, p.rsplit('.').next().unwrap_or(p)))
+}
+
+impl Slang<'_, '_> {
+    /// A base `name` of a type in `f` whose enclosing scope is `encl`,
+    /// resolved as `resolve::run` resolves a base, in a context whose file
+    /// is `f` (D2 step 3).
+    fn base(&mut self, f: &FileFacts, encl: &str, name: &str) -> Option<Resolved> {
+        value(
+            &mut Slang {
+                view: &mut *self.view,
+                file: f,
+            },
+            f,
+            encl,
+            name,
+        )
+        .filter(is_facet)
+    }
+
+    /// The merged candidate set of `head` for a call in the types `types`
+    /// and the namespace paths `spaces` of `file` (D5).
+    fn candidates(&mut self, file: &FileFacts, types: Vec<Resolved>, spaces: &[&str], head: &str) -> Found {
+        let Some(mods) = imports(&mut *self.view, file) else {
+            return Found::Open;
+        };
+        let mut found = module_scope(&mut *self.view, file, head);
+        for ns in spaces {
+            found = found.and(module_scope(&mut *self.view, file, &format!("{ns}.{head}")));
+        }
+        if types.is_empty() {
+            return found;
+        }
+        let visible: Vec<&FileFacts> = std::iter::once(file).chain(mods.iter().map(|m| &**m)).collect();
+        // The extensions with bases in the visible modules: target, module,
+        // enclosing scope, bases (D3, D4).
+        let mut exts = Vec::new();
+        for &m in &visible {
+            for (q, bases) in m.slang_extensions.iter().filter(|(_, b)| !b.is_empty()) {
+                let Some(t) = target(&mut *self.view, m, q) else {
+                    return Found::Open;
+                };
+                exts.push((t.key, m, parent(q), bases));
+            }
+        }
+        // D2: the facet walk, with D5 steps 3 and 4 for each facet.
+        let mut seen: Vec<NodeKey> = Vec::new();
+        let mut todo = types;
+        while let Some(t) = todo.pop() {
+            if seen.contains(&t.key) {
+                continue;
+            }
+            let held;
+            let f: &FileFacts = if t.key.file == file.path {
+                file
+            } else {
+                let Some(a) = self.view.facts(&t.key.file) else {
+                    return Found::Open;
+                };
+                held = a;
+                &held
+            };
+            if f.slang_scope_open || f.slang_members.iter().any(|(q, n)| *q == t.key.qn && n == head) {
+                return Found::Open;
+            }
+            found = found.and(find(f, &format!("{}.{head}", t.key.qn)));
+            // The bases of the definition and of each `extension` of it in
+            // its own file: those methods count as facet members above.
+            let own = f
+                .defs
+                .iter()
+                .filter(|d| d.qn == t.key.qn && matches!(d.label.as_str(), "Class" | "Interface"))
+                .map(|d| &d.bases)
+                .chain(
+                    f.slang_extensions
+                        .iter()
+                        .filter(|(q, _)| *q == t.key.qn)
+                        .map(|(_, b)| b),
+                )
+                .flat_map(|bases| bases.iter().map(|b| (f, parent(&t.key.qn), b)));
+            let ext = exts
+                .iter()
+                .filter(|e| e.0 == t.key)
+                .flat_map(|e| e.3.iter().map(|b| (e.1, e.2, b)));
+            for (bf, encl, b) in own.chain(ext) {
+                let Some(r) = self.base(bf, encl, b) else {
+                    return Found::Open;
+                };
+                todo.push(r);
+            }
+            seen.push(t.key);
+        }
+        // D4: a Method, or a member without a def, named `head` in a visible
+        // module counts by its target type.
+        for &m in &visible {
+            let methods = m
+                .defs
+                .iter()
+                .filter(|d| d.label == "Method" && d.name == head)
+                .map(|d| {
+                    (
+                        d.parent.as_deref().unwrap_or_else(|| parent(&d.qn)),
+                        Some(d.qn.as_str()),
+                    )
+                });
+            let bare = m
+                .slang_members
+                .iter()
+                .filter(|(_, n)| n == head)
+                .map(|(q, _)| (q.as_str(), None));
+            for (p, qn) in methods.chain(bare) {
+                match (target(&mut *self.view, m, p), qn) {
+                    (Some(t), _) if !seen.contains(&t.key) => {}
+                    (Some(_), Some(qn)) => found = found.and(find(m, qn)),
+                    _ => return Found::Open,
+                }
+            }
+        }
+        found
+    }
+}
+
 impl Lang for Slang<'_, '_> {
     fn view(&mut self) -> &mut dyn ModuleView {
         &mut *self.view
     }
 
     /// The QN prefixes of the call scope, innermost first: a Function or
-    /// Method continues outward; any other prefix is a type or namespace
-    /// scope, where only a member of this file proves `head`.
+    /// Method continues outward; a definition or an extension scope is a
+    /// type (D2 step 1, D5 step 2), any other prefix a namespace. A call in a
+    /// type or namespace gets the merged candidate set (D5); a call in a
+    /// top-level function is `Unbound` and falls to `scope`.
     fn lexical(&mut self, file: &FileFacts, encl: &str, head: &str) -> Lookup {
         let top = top_scope(file);
+        let (mut types, mut spaces) = (Vec::new(), Vec::new());
         let mut scope = encl;
         while scope.len() > top.len() && scope.starts_with(top) {
             let func = file
@@ -125,58 +337,36 @@ impl Lang for Slang<'_, '_> {
                 .iter()
                 .any(|d| d.qn == scope && matches!(kind_for_label(&d.label), Some(Kind::Function | Kind::Method)));
             if !func {
-                return match find(file, &format!("{scope}.{head}")) {
-                    Found::One(v) => Lookup::Bound(Some(v)),
-                    Found::Absent | Found::Many => Lookup::Bound(None),
-                };
+                if matches!(find(file, scope), Found::Absent) && !file.slang_extensions.iter().any(|(q, _)| q == scope)
+                {
+                    spaces.push(scope[top.len()..].trim_start_matches('.'));
+                } else {
+                    let Some(t) = target(&mut *self.view, file, scope) else {
+                        return Lookup::Bound(None);
+                    };
+                    types.push(t);
+                }
             }
             let Some((outer, _)) = scope.rsplit_once('.') else {
                 break;
             };
             scope = outer;
         }
-        Lookup::Unbound
+        if types.is_empty() && spaces.is_empty() {
+            return Lookup::Unbound;
+        }
+        match self.candidates(file, types, &spaces, head) {
+            Found::One(v) => Lookup::Bound(Some(v)),
+            _ => Lookup::Bound(None),
+        }
     }
 
-    /// `name` at the module scope of the importing file (D5 steps 1-4).
-    /// ponytail: the module files are probed again per lookup (the view
-    /// caches facts); a per-call cache of them if lookups get slow.
+    /// `name` at the module scope of the importing file (D5 steps 1, 6, 7).
     fn scope(&mut self, _file: &str, name: &str, _depth: u32) -> Lookup {
-        let file = self.file;
-        match find(file, &top_qn(file, name)) {
-            Found::One(v) => return Lookup::Bound(Some(v)),
-            Found::Many => return Lookup::Bound(None),
-            Found::Absent => {}
-        }
-        if file.slang_scope_open {
-            return Lookup::Bound(None);
-        }
-        let mut modules: Vec<Arc<FileFacts>> = Vec::new();
-        for &m in &file.slang_modules {
-            let Some(f) = module_file(&mut *self.view, dir_of(&file.path), &file.imports[m].module_path)
-                .and_then(|p| self.view.facts(&p))
-            else {
-                return Lookup::Bound(None);
-            };
-            if f.slang_exports_open {
-                return Lookup::Bound(None);
-            }
-            if !modules.iter().any(|g| g.path == f.path) {
-                modules.push(f);
-            }
-        }
-        let (mut hits, mut hit) = (0, None);
-        for f in modules {
-            match find(&f, &top_qn(&f, name)) {
-                Found::Absent => {}
-                Found::One(v) => (hits, hit) = (hits + 1, Some(v)),
-                Found::Many => hits += 2,
-            }
-        }
-        match hits {
-            0 => Lookup::Unbound,
-            1 => Lookup::Bound(hit),
-            _ => Lookup::Bound(None),
+        match module_scope(&mut *self.view, self.file, name) {
+            Found::Absent => Lookup::Unbound,
+            Found::One(v) => Lookup::Bound(Some(v)),
+            Found::Many | Found::Open => Lookup::Bound(None),
         }
     }
 
@@ -354,13 +544,15 @@ mod tests {
         let mut e = file("e.slang", &[], &[]);
         e.slang_exports_open = true;
         let mut v = View::of(&[b, c, e]);
-        // own definition, own overload
+        // own definition, own overload; scenario "Own file and import of one
+        // name" (`slang-member-lookup` D1): the own file does not win
         let own = file(
             "a.slang",
-            &[("a.f", "()"), ("a.h", "(int)"), ("a.h", "(float)")],
+            &[("a.f", "()"), ("a.g", "()"), ("a.h", "(int)"), ("a.h", "(float)")],
             &["b"],
         );
-        assert_eq!(scope(&mut v, &own, "f"), Ok(Some("a.slang:a.f".into())));
+        assert_eq!(scope(&mut v, &own, "g"), Ok(Some("a.slang:a.g".into())));
+        assert_eq!(scope(&mut v, &own, "f"), Err(()), "a.f and b.f");
         assert_eq!(scope(&mut v, &own, "h"), Err(()));
         // one imported definition; none
         let one = file("a.slang", &[], &["c"]);
@@ -372,15 +564,16 @@ mod tests {
         assert_eq!(scope(&mut v, &two, "g"), Ok(Some("c.slang:c.g".into())));
         // an imported overload is no proof, even with one more module
         assert_eq!(scope(&mut v, &two, "o"), Err(()));
-        // an unresolved import leaves every imported name unproven
+        // an unresolved import leaves every name unproven, an own one too
+        // (`slang-member-lookup` D5 step 1: the missing module can define it)
         let missing = file("a.slang", &[("a.k", "()")], &["c", "missing"]);
         assert_eq!(scope(&mut v, &missing, "g"), Err(()));
-        assert_eq!(scope(&mut v, &missing, "k"), Ok(Some("a.slang:a.k".into())));
+        assert_eq!(scope(&mut v, &missing, "k"), Err(()));
         // an open scope, or an imported module with open exports: no proof
         let mut open = file("a.slang", &[("a.k", "()")], &["c"]);
         open.slang_scope_open = true;
         assert_eq!(scope(&mut v, &open, "g"), Err(()));
-        assert_eq!(scope(&mut v, &open, "k"), Ok(Some("a.slang:a.k".into())));
+        assert_eq!(scope(&mut v, &open, "k"), Err(()));
         let exports = file("a.slang", &[], &["c", "e"]);
         assert_eq!(scope(&mut v, &exports, "g"), Err(()));
     }

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Rust use declarations
-For a file of the `rust` or `rustai` row, each leaf of a `use` tree SHALL record one import with the full path of the leaf, joined by `::`, with no visibility prefix and no leading `::`. A `use` declaration at any depth of the file SHALL record its imports. An `extern crate` declaration SHALL record one import of the crate name. A call whose callee is exactly an alias of a `use` leaf at the top level of the same file SHALL record the last name of that leaf as its callee, unless the file has a definition with the alias name.
+For a file of the `rust` or `rustai` row, each leaf of a `use` tree SHALL record one import with the full path of the leaf, joined by `::`, with no visibility prefix and no leading `::`. A `use` declaration at any depth of the file SHALL record its imports. An `extern crate` declaration SHALL record one import of the crate name. A call whose function is a plain identifier that is an alias of a `use` leaf at the top level of the same file SHALL record the last name of that leaf as its callee, unless the file has a definition with the alias name. A path call SHALL keep its callee. The cost of the alias rule SHALL be linear in the size of the file.
 
 #### Scenario: Use list
 - **WHEN** `src/main.rs` contains `use util::{helper, Widget};`
@@ -24,6 +24,10 @@ For a file of the `rust` or `rustai` row, each leaf of a `use` tree SHALL record
 - **THEN** the delta has a `USAGE` edge from that function with the callee text `helper`
 - **AND** the delta has no edge with the callee text `h2`
 
+#### Scenario: Path call with an alias name
+- **WHEN** a Rust file contains `use crate::other::helper as h2;` at the top level, and a function calls `x::h2()`
+- **THEN** the delta has a `USAGE` edge from that function with the callee text `h2`
+
 #### Scenario: Alias with a definition of the same name
 - **WHEN** a Rust file contains `use crate::other::helper as h2;` and also defines `fn h2()`, and a function calls `h2()`
 - **THEN** the delta has a `USAGE` edge with the callee text `h2`
@@ -44,7 +48,7 @@ For a file of the `csharp` row, the first base of a class or record SHALL be a d
 - **THEN** the delta has an `INHERITS` edge from the Class node `Widget` with the target name `IShape`
 
 ### Requirement: Kotlin member names
-For a file of the `kotlin` row, the member name of a member access SHALL give a `USAGE` edge of its own only when the member access is a direct call argument. A call on a member access SHALL give exactly one `USAGE` edge.
+For a file of the `kotlin` row, the member name of a member access SHALL give a `USAGE` edge of its own only when the member access is a direct call argument, also in parentheses. A call on a member access SHALL give exactly one `USAGE` edge.
 
 #### Scenario: Call on this
 - **WHEN** a Kotlin method contains `this.bump()`

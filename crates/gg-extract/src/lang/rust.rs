@@ -348,6 +348,7 @@ fn vars(ctx: &mut ExtractCtx, node: Node) {
 /// visibility prefix and no leading `::` (upstream keeps the text of the
 /// declaration).
 fn imports(ctx: &mut ExtractCtx) {
+    build_aliases(ctx);
     let mut stack = vec![ctx.root];
     while let Some(n) = stack.pop() {
         match n.kind() {
@@ -460,36 +461,62 @@ fn use_leaves(ctx: &ExtractCtx, decl: Node) -> Vec<(String, String)> {
     out
 }
 
-/// `callee_resolve` (`row-fixes-from-probe` D2): a callee that is exactly the
-/// alias of a leaf of a top-level `use` (`use a::helper as h2;`, `h2(3)`)
-/// becomes the last name of that leaf, unless the file defines the alias
-/// name. The imports of the file are the first filter; the top-level
-/// declarations decide, because an import carries no scope.
-/// ponytail: no scopes; an alias of a `use` inside a function or a `mod`
-/// block gives no rewrite, and a local variable of the alias name is not
-/// seen. Add a scope key if a wrong match appears.
-fn callee_resolve(ctx: &ExtractCtx, _walk: &Walk, _node: Node, callee: Option<String>) -> Option<String> {
-    let name = callee.as_deref()?;
-    let last = |path: &str| path.rsplit("::").next().unwrap_or(path).to_owned();
-    if !ctx
-        .facts
-        .imports
-        .iter()
-        .any(|i| i.local_name == name && last(&i.module_path) != name)
-        || ctx.facts.defs.iter().any(|d| d.name == name)
-    {
-        return callee;
-    }
+/// The last name of a `use` path.
+fn last_name(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// The alias map of D2 (`row-fixes-from-probe`), built once for the file by
+/// the `import` hook, which owns it: each leaf of a top-level `use` whose
+/// local name differs from the last name of its path (alias `_` and a glob
+/// give none), alias to last name, the first leaf winning. A name that the
+/// file defines is left out, so a function of the file shadows the alias. The
+/// definitions of the file are complete when the import hook runs.
+fn build_aliases(ctx: &mut ExtractCtx) {
     let root = ctx.root;
     let mut c = root.walk();
+    let mut map = std::collections::HashMap::new();
     for decl in root.children(&mut c).filter(|d| d.kind() == "use_declaration") {
         for (path, local) in use_leaves(ctx, decl) {
-            if local == name && last(&path) != name {
-                return Some(last(&path));
+            let last = last_name(&path);
+            if !local.is_empty() && local != "_" && local != last {
+                map.entry(local).or_insert_with(|| last.to_owned());
             }
         }
     }
-    callee
+    if !map.is_empty() {
+        let defined: std::collections::HashSet<&str> = ctx.facts.defs.iter().map(|d| d.name.as_str()).collect();
+        map.retain(|k, _| !defined.contains(k.as_str()));
+    }
+    ctx.callee_aliases = map;
+}
+
+/// `callee_resolve` (`row-fixes-from-probe` D2): a call whose function is a
+/// plain identifier (or a macro name) that is an alias of a top-level `use`
+/// leaf gets the last name of that leaf, by one lookup in the map of
+/// [`build_aliases`]. A path call (`x::h2()`, `Self::sa()`) already records
+/// its last segment and does not go through the alias.
+/// ponytail: no scopes; an alias of a `use` inside a function or a `mod`
+/// block gives no rewrite, and a local variable of the alias name is not
+/// seen. Add a scope key if a wrong match appears.
+fn callee_resolve(ctx: &ExtractCtx, _walk: &Walk, node: Node, callee: Option<String>) -> Option<String> {
+    let name = callee.as_deref()?;
+    let Some(last) = ctx.callee_aliases.get(name) else {
+        return callee;
+    };
+    let mut f = match node.kind() {
+        "call_expression" => node.child_by_field_name("function"),
+        "macro_invocation" => node.child_by_field_name("macro"),
+        _ => None,
+    };
+    if let Some(g) = f.filter(|g| g.kind() == "generic_function") {
+        f = g.child_by_field_name("function");
+    }
+    if f.is_some_and(|f| f.kind() == "identifier") {
+        Some(last.clone())
+    } else {
+        callee
+    }
 }
 
 /// `compute_class_qn` Rust branch (extract_unified.c:1167, 1184): the scope of an

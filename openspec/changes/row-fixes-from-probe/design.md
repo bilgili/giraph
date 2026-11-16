@@ -45,6 +45,10 @@ The Rust `callee_resolve` hook reads `ctx.facts.imports`. An alias is an import 
 
 The hook makes no change when `ctx.facts.defs` holds a definition with the alias name; a function of the file shadows the alias. An alias `as _` gives no entry.
 
+The rewrite applies only when the function of the call is a plain identifier (or a macro name). A path call `x::h2()` or `Self::sa()` has the callee `h2` after the path rule, but it does not go through the alias, so it keeps its callee.
+
+The alias map and the set of definition names are built one time for each file, from the top-level `use` declarations, before the walk of the calls. The hook then makes one lookup for each call. A scan of the imports and the tree for each call is quadratic in the size of the file.
+
 The rule covers a top-level `use` only.
 `ponytail: no scopes; an alias of a use inside a function or a mod block gives no rewrite, and a local variable of the alias name is not seen. Add a scope key if a wrong match appears.`
 
@@ -62,7 +66,7 @@ Discarded: the test in the `implements` hook. An interface that the file declare
 
 ### D4. Kotlin: a member name is a usage site only as an argument
 
-The `simple_identifier` of a `navigation_suffix` is a usage site only when its `navigation_expression` is a direct call argument. This is the rule that the `property_identifier` of TypeScript and the `field_identifier` of Go have. The pin `other(x.y)` → `y` stays.
+The `simple_identifier` of a `navigation_suffix` is a usage site only when its `navigation_expression` is a direct call argument, also in parentheses (`other((x.y))`), as the rule for an identifier argument already accepts. This is the rule that the `property_identifier` of TypeScript and the `field_identifier` of Go have. The pin `other(x.y)` → `y` stays.
 
 So `this.bump()` gives one edge (the call), and `a.b.c()` gives one edge. The text of that edge comes from the callee rule, which the change `callee-name-chains` owns.
 

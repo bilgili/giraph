@@ -40,3 +40,9 @@ fn a_member_outside_a_call_is_no_usage() {
     let f = facts("fun f() { val a = x.y; val b = x?.z; run(h) }\n");
     assert_eq!(usages(&f), ["h"]);
 }
+
+#[test]
+fn a_parenthesised_member_argument_is_a_usage() {
+    let f = facts("fun f() { other((x9.y9)); other(((a.b))) }\n");
+    assert_eq!(usages(&f), ["y9", "b"]);
+}

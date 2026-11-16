@@ -140,3 +140,59 @@ fn the_rustai_row_gives_the_same_rows() {
     assert_eq!(imports(&f), [("j::k", "k"), ("j::l", "m")]);
     assert_eq!(callees(&f), ["l"]);
 }
+
+#[test]
+fn a_path_call_with_an_alias_name_keeps_its_callee() {
+    let f = facts(
+        "src/main.rs",
+        "use crate::other::helper as h2;\nuse crate::other::selfa as sa;\nstruct S;\nimpl S { fn m() { Self::sa(); } }\nfn g() { x::h2(); h2(); h2::<u8>(); }\n",
+    );
+    assert_eq!(callees(&f), ["sa", "h2", "helper", "helper"]);
+}
+
+#[test]
+fn an_alias_macro_name_is_rewritten() {
+    let f = facts("src/main.rs", "use crate::other::mac as m2;\nfn g() { m2!(1); }\n");
+    assert_eq!(callees(&f), ["mac"]);
+}
+
+/// Known limit (D2, `ponytail`): no scopes, so a local variable or parameter
+/// of the alias name is rewritten as the alias. A later fix changes this test.
+#[test]
+fn known_limit_a_local_of_the_alias_name_is_rewritten() {
+    let f = facts(
+        "src/main.rs",
+        "use crate::other::helper as h2;\nfn g10() { let h2 = 1; h2(); }\nfn g11(h2: fn()) { h2(); }\n",
+    );
+    assert_eq!(callees(&f), ["helper", "helper"]);
+}
+
+/// A call costs one lookup, not a scan of the imports and the tree: this
+/// file has 2,000 `use` lines and 30,000 calls, a third of them alias calls.
+/// The quadratic rule took about 25 s in a debug build; the bound is a
+/// timing, wide enough not to flake.
+#[test]
+fn a_large_file_extracts_in_linear_time() {
+    let mut src = String::new();
+    for i in 0..1500 {
+        src.push_str(&format!("use crate::m{i}::f{i} as a{i};\n"));
+    }
+    for i in 0..500 {
+        src.push_str(&format!("use crate::n{i}::{{p{i}, q{i} as r{i}}};\n"));
+    }
+    src.push_str("fn run() {\n");
+    for i in 0..30000 {
+        match i % 3 {
+            0 => src.push_str(&format!("    a{}(1);\n", i % 1500)),
+            1 => src.push_str(&format!("    plain{i}();\n")),
+            _ => src.push_str(&format!("    r{}(2);\n", i % 500)),
+        }
+    }
+    src.push_str("}\n");
+    let t = std::time::Instant::now();
+    let f = facts("src/main.rs", &src);
+    let took = t.elapsed();
+    assert_eq!(f.calls.len(), 30000);
+    assert_eq!(f.calls[0].callee_name, "f0");
+    assert!(took.as_secs_f64() < 5.0, "extract took {took:?}");
+}

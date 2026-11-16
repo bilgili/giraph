@@ -223,8 +223,8 @@ fn def_hook<'t>(ctx: &mut ExtractCtx<'t>, _s: &mut DefWalk<'t>, node: Node<'t>) 
 /// and the callable reference of `handle_usages` (extract_usages.c:2690): the
 /// name of `::name` (not `Type::class`), a navigation member, a direct
 /// argument, or a parenthesised direct argument. A navigation member is a
-/// site only when its `navigation_expression` is a direct argument
-/// (`row-fixes-from-probe` D4; upstream takes every member), so a member call
+/// site only when its `navigation_expression` is a direct argument, in
+/// parentheses or not (`row-fixes-from-probe` D4; upstream takes every member), so a member call
 /// records its callee only.
 fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
     if common::is_callable_reference_name(false, node, ancestors) {
@@ -236,7 +236,9 @@ fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
     if let [rest @ .., nav, suffix] = ancestors
         && suffix.kind() == "navigation_suffix"
     {
-        return nav.kind() == "navigation_expression" && crate::usages::is_direct_argument_value(*nav, rest);
+        return nav.kind() == "navigation_expression"
+            && (crate::usages::is_direct_argument_value(*nav, rest)
+                || crate::usages::paren_wrapped_direct_argument(*nav, rest));
     }
     crate::usages::is_direct_argument_value(node, ancestors)
         || crate::usages::paren_wrapped_direct_argument(node, ancestors)

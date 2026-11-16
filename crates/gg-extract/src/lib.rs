@@ -119,6 +119,10 @@ pub struct ExtractCtx<'t> {
     /// The Phase 2 line map of the C, C++, and CUDA second pass (cbm.c:4352),
     /// one byte per original line (`coverage::LINE_*`). `None`: no second pass.
     pub(crate) pp_line_map: Option<Vec<u8>>,
+    /// The aliases of the top-level `use` leaves of a Rust file, alias to
+    /// last name, built once by the `import` hook of the row and read by its
+    /// `callee_resolve` hook (`row-fixes-from-probe` D2). Empty for any other row.
+    pub(crate) callee_aliases: std::collections::HashMap<String, String>,
 }
 
 impl<'t> ExtractCtx<'t> {
@@ -141,6 +145,7 @@ impl<'t> ExtractCtx<'t> {
             facts,
             macros: Vec::new(),
             pp_line_map: None,
+            callee_aliases: std::collections::HashMap::new(),
         }
     }
 }

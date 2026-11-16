@@ -32,7 +32,7 @@ pub fn schema() -> (&'static str, &'static str, Value) {
         json!({"type": "object", "properties": {
             "text": {"type": "string"},
             "k": {"type": "integer", "minimum": 1, "maximum": LIMIT_MAX, "default": K_DEFAULT}},
-            "required": ["text"]}),
+            "required": ["text"], "additionalProperties": false}),
     )
 }
 

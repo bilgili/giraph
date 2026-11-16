@@ -237,7 +237,11 @@ fn file_graph_shapes() {
             );
             assert_eq!(names[list]["truncated"], full[list]["truncated"]);
         }
-        assert_eq!(names["deps"], full["deps"]);
+        // query-answer-economy D5: the count of the dependency rows.
+        assert_eq!(
+            names["deps"],
+            json!({"count": full["deps"]["items"].as_array().unwrap().len()})
+        );
         assert_eq!(
             names["view"], full["view"],
             "the view block does not depend on the shape"
@@ -324,11 +328,27 @@ fn impact_shapes() {
         let b: BTreeSet<&str> = short.iter().map(|n| n["file"].as_str().unwrap()).collect();
         assert_eq!(a, b);
         assert_eq!(files["truncated"], full["truncated"]);
+        // The brief shape (query-answer-economy D4): one hit per item of
+        // `names`, and the same `truncated`.
+        let brief = call(
+            &s,
+            "impact",
+            json!({"id": f, "include_unproven": true, "shape": "brief"}),
+        )
+        .await;
+        let n: usize = brief["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["hits"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(n, short.len(), "{brief}");
+        assert_eq!(brief["truncated"], full["truncated"]);
 
         for (bad, want) in [
             (
                 json!({"id": f, "shape": "other"}),
-                "shape must be full, names, or files: other",
+                "shape must be full, names, files, or brief: other",
             ),
             (json!({"id": f, "shape": 3}), "shape must be a string"),
         ] {
@@ -831,13 +851,15 @@ fn compact_answers() {
 
         for tool in ["search_nodes", "callers", "callees"] {
             for (bad, want) in [
-                (json!("other"), "shape must be full or names: other"),
+                (json!("other"), "shape must be full, names, or brief: other"),
                 (json!(3), "shape must be a string"),
             ] {
-                let err = s
-                    .call(tool, &obj(json!({"query": "f", "id": f, "shape": bad})))
-                    .await
-                    .unwrap_err();
+                let mut args = match tool {
+                    "search_nodes" => json!({"query": "f"}),
+                    _ => json!({"id": f}),
+                };
+                args["shape"] = bad;
+                let err = s.call(tool, &obj(args)).await.unwrap_err();
                 assert!(err.0.contains(want), "{tool}: {}", err.0);
             }
         }
@@ -880,17 +902,40 @@ fn file_graph_edges_shape() {
             edges["nodes"]["count"],
             json!(full["nodes"]["items"].as_array().unwrap().len())
         );
-        for list in ["out_edges", "in_edges", "deps"] {
-            assert_eq!(edges[list], full[list], "{list}");
+        // query-answer-economy D5: the items of `full` in the same order,
+        // plus `to_file` / `from_file`; deps as their count.
+        for list in ["out_edges", "in_edges"] {
+            let strip: Vec<Value> = edges[list]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    let mut e = e.clone();
+                    let m = e.as_object_mut().unwrap();
+                    m.remove("to_file");
+                    m.remove("from_file");
+                    e
+                })
+                .collect();
+            assert_eq!(json!(strip), full[list]["items"], "{list}");
         }
-        assert!(!edges["out_edges"]["items"].as_array().unwrap().is_empty(), "{edges}");
+        let out = edges["out_edges"]["items"].as_array().unwrap();
+        let to_b = out.iter().find(|e| e.get("to").is_some()).expect("a proven import");
+        assert_eq!(to_b["to_file"], json!("b.py"), "{edges}");
+        let os = out.iter().find(|e| e["to_name"] == json!("os")).expect("os");
+        assert!(os.get("to_file").is_none(), "{os}");
+        assert_eq!(keys(&edges["deps"]), BTreeSet::from(["count"]));
+        assert_eq!(
+            edges["deps"]["count"],
+            json!(full["deps"]["items"].as_array().unwrap().len())
+        );
         assert!(
-            edges["deps"]["items"]
+            full["deps"]["items"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|d| d["path"] == json!("b.py")),
-            "{edges}"
+            "{full}"
         );
         let err = s
             .call("file_graph", &obj(json!({"path": "a.py", "shape": "other"})))
@@ -939,7 +984,10 @@ fn file_graph_outline_shape() {
                 "{list}"
             );
         }
-        assert_eq!(o["deps"], full["deps"]);
+        assert_eq!(
+            o["deps"],
+            json!({"count": full["deps"]["items"].as_array().unwrap().len()})
+        );
         let folder = call(&s, "file_graph", json!({"path": "pkg/"})).await;
         assert!(
             folder["nodes"]["items"]
@@ -1039,6 +1087,13 @@ fn history_tool() {
         assert_eq!(rows(&oldest), want, "{oldest}");
         let newest = call(&s, "history", json!({"name": "f"})).await;
         assert_eq!(rows(&newest), want.into_iter().rev().collect::<Vec<_>>());
+        // Spec scenario "History page" (query-answer-economy D8).
+        let commits = newest["commits"].as_object().unwrap();
+        assert_eq!(commits.len(), 4, "{newest}");
+        for (c, subject) in [(&c1, "one"), (&c2, "f body, g moves"), (&c3, "rename"), (&c4, "drop f")] {
+            assert_eq!(commits[c]["subject"], json!(subject));
+            assert_eq!(commits[c]["date"].as_str().unwrap().len(), 10, "YYYY-MM-DD");
+        }
 
         let g = call(&s, "history", json!({"name": "g", "order": "oldest"})).await;
         let g_rows = rows(&g);
@@ -1164,5 +1219,106 @@ fn history_after_late_init_and_backfill() {
             .collect();
         assert_eq!(&commits[commits.len() - 2..], [u.as_str(), back.as_str()], "{g}");
         same_as_commit_changes(&s, &src).await;
+    });
+}
+
+/// Spec scenarios "Wrong argument name", "History tool", and "Null value"
+/// (`query-answer-economy` D1, D9): every tool of the list, the three that
+/// `Server::call` runs itself included; the reference errors of D2; and
+/// "History page" (D8).
+#[test]
+fn strict_arguments_and_references() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    let long = "x".repeat(100);
+    write(&src, "b.py", "def g():\n    pass\n");
+    let sha = e.commit(&src, &long);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let tools = s.tools();
+        for (name, _, schema) in &tools {
+            assert_eq!(schema["additionalProperties"], json!(false), "{name}");
+            let err = s.call(name, &obj(json!({"nope": 1}))).await.expect_err(name);
+            let mut valid: Vec<&str> = schema["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            valid.sort_unstable();
+            let valid = if valid.is_empty() {
+                "none".to_owned()
+            } else {
+                valid.join(", ")
+            };
+            assert_eq!(
+                err.0,
+                format!("unknown argument nope; valid arguments: {valid}"),
+                "{name}"
+            );
+        }
+        for name in ["callers", "callees", "impact"] {
+            let (_, _, schema) = tools.iter().find(|(n, _, _)| *n == name).unwrap();
+            assert_eq!(schema["required"], json!([]), "{name}: id is not required");
+        }
+        let err = s
+            .call("search_nodes", &obj(json!({"query": "Buffer", "match": "exact"})))
+            .await
+            .unwrap_err();
+        assert!(
+            err.0.contains("unknown argument match") && err.0.contains("mode"),
+            "{}",
+            err.0
+        );
+        let err = s
+            .call("history", &obj(json!({"name": "f", "sort": "oldest"})))
+            .await
+            .unwrap_err();
+        assert!(err.0.contains("unknown argument sort"), "{}", err.0);
+        let err = s
+            .call("commit_changes", &obj(json!({"rev": "HEAD", "paths": "a"})))
+            .await
+            .unwrap_err();
+        assert!(err.0.contains("unknown argument paths"), "{}", err.0);
+        let err = s.call("graph_status", &obj(json!({"x": 1}))).await.unwrap_err();
+        assert!(err.0.ends_with("valid arguments: none"), "{}", err.0);
+        assert_eq!(
+            call(&s, "search_nodes", json!({"query": "f", "file_prefix": null})).await,
+            call(&s, "search_nodes", json!({"query": "f"})).await
+        );
+
+        let f = id_of(&s, "f").await.unwrap();
+        for (args, want) in [
+            (json!({"id": f, "qn": "f"}), "give one node reference"),
+            (json!({}), "give one node reference"),
+            (json!({"id": f, "file": "a.py"}), "give one node reference"),
+            (json!({"qn": "f", "kind": "CALLS"}), "kinds"),
+            (json!({"file": "a.py"}), "give one node reference"),
+        ] {
+            for tool in ["callers", "callees", "impact"] {
+                let err = s.call(tool, &obj(args.clone())).await.unwrap_err();
+                assert!(err.0.contains(want), "{tool} {args}: {}", err.0);
+            }
+        }
+        assert_eq!(
+            call(&s, "callers", json!({"qn": "f"})).await,
+            call(&s, "callers", json!({"id": f})).await
+        );
+
+        // Spec scenario "History page" (D8), and the 72-character cut.
+        let h = call(&s, "history", json!({"path": "", "limit": 500})).await;
+        let commits = h["commits"].as_object().unwrap();
+        let shas: BTreeSet<&str> = h["changes"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["commit"].as_str().unwrap())
+            .collect();
+        assert_eq!(commits.keys().map(String::as_str).collect::<BTreeSet<_>>(), shas);
+        let one = e.git(&src, &["rev-list", "--max-parents=0", "HEAD"]);
+        assert_eq!(commits[&one]["subject"], json!("one"), "{h}");
+        let date = e.git(&src, &["log", "-1", "--format=%cs", &one]);
+        assert_eq!(commits[&one]["date"], json!(date));
+        assert_eq!(commits[&sha]["subject"], json!("x".repeat(72)), "{h}");
     });
 }

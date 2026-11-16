@@ -53,6 +53,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Field {
     Qn,
     Name,
+    /// `qn` or `name` (query-answer-economy D3): `Exact` and `Prefix` match
+    /// either field, `Substring` matches `qn`.
+    Any,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,14 +86,15 @@ pub struct NodeQuery {
 
 impl NodeQuery {
     pub fn matches(&self, n: &Node) -> bool {
-        let v = match self.field {
-            Field::Qn => &n.qn,
-            Field::Name => &n.name,
-        };
-        let hit = match self.mode {
-            Match::Exact => *v == self.text,
+        let one = |v: &str| match self.mode {
+            Match::Exact => v == self.text,
             Match::Prefix => v.starts_with(&self.text),
             Match::Substring => v.contains(&self.text),
+        };
+        let hit = match (self.field, self.mode) {
+            (Field::Qn, _) | (Field::Any, Match::Substring) => one(&n.qn),
+            (Field::Name, _) => one(&n.name),
+            (Field::Any, _) => one(&n.qn) || one(&n.name),
         };
         hit && (self.kinds.is_empty() || self.kinds.contains(&n.kind))
             && self.file_prefix.as_ref().is_none_or(|p| n.file.starts_with(p.as_str()))

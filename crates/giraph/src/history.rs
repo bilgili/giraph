@@ -19,7 +19,7 @@ use crate::graph::changes::{FileChanges, Status, between};
 use crate::graph::fold::Folded;
 use crate::graph::model::{EdgeKind, Graph, Node, Target};
 use crate::repo::GraphRepo;
-use crate::repo::read::{parents, walk_order};
+use crate::repo::read::{CommitMeta, Walk, parents, walk_order};
 use crate::sync::{Result, accepted_tag, accepted_tags, fold_at, tagged_base};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,6 +203,8 @@ pub struct History {
     pub items: Vec<Item>,
     pub truncated: bool,
     pub untagged: usize,
+    /// The date and subject of each commit of `items` (query-answer-economy D8).
+    pub commits: BTreeMap<String, CommitMeta>,
 }
 
 /// Bases by the recurrence of D2: the first parent when it has an accepted
@@ -402,7 +404,7 @@ fn step_of(blob: &[u8], sha: &str, parent: Option<&str>) -> bool {
 /// walk with an error.
 pub fn walk(repo: &GraphRepo, rev: &str, f: &Filter, stop: &AtomicBool) -> Result<History> {
     let tip = crate::repo::resolve_commit(&repo.source, rev).map_err(|e| format!("unknown revision {rev}: {e}"))?;
-    let order = walk_order(&repo.source, &tip)?;
+    let Walk { order, mut meta } = walk_order(&repo.source, &tip)?;
     let tags = repo.tags()?;
     let shas: Vec<String> = order.iter().map(|(s, _)| s.clone()).collect();
     let accepted = accepted_tags(repo, &tags, &shas);
@@ -483,6 +485,11 @@ pub fn walk(repo: &GraphRepo, rev: &str, f: &Filter, stop: &AtomicBool) -> Resul
         let skip = h.items.len().saturating_sub(f.limit);
         h.items.drain(..skip);
         h.items.reverse();
+    }
+    for i in &h.items {
+        if let Some(m) = meta.remove(&i.commit) {
+            h.commits.insert(i.commit.clone(), m);
+        }
     }
     Ok(h)
 }

@@ -151,24 +151,34 @@ fn push_limit(q: &mut QueryBuilder<Sqlite>, limit: Option<usize>) {
 /// The `WHERE` of `NodeQuery::matches`, shared by `find_nodes` and
 /// `count_nodes`.
 fn push_node_where(q: &mut QueryBuilder<Sqlite>, nq: &NodeQuery) {
-    let col = match nq.field {
-        Field::Qn => "qn",
-        Field::Name => "name",
+    let one = |q: &mut QueryBuilder<Sqlite>, col: &str| {
+        match nq.mode {
+            Match::Exact => q.push(col).push(" = ").push_bind(nq.text.clone()),
+            // An empty text is a prefix and a substring of every value, as
+            // in Rust; do not rely on what `instr` gives for it.
+            Match::Prefix | Match::Substring if nq.text.is_empty() => q.push("1"),
+            Match::Prefix => q
+                .push(format!("instr({col}, "))
+                .push_bind(nq.text.clone())
+                .push(") = 1"),
+            Match::Substring => q
+                .push(format!("instr({col}, "))
+                .push_bind(nq.text.clone())
+                .push(") > 0"),
+        };
     };
-    match nq.mode {
-        Match::Exact => q.push(col).push(" = ").push_bind(nq.text.clone()),
-        // An empty text is a prefix and a substring of every value, as
-        // in Rust; do not rely on what `instr` gives for it.
-        Match::Prefix | Match::Substring if nq.text.is_empty() => q.push("1"),
-        Match::Prefix => q
-            .push(format!("instr({col}, "))
-            .push_bind(nq.text.clone())
-            .push(") = 1"),
-        Match::Substring => q
-            .push(format!("instr({col}, "))
-            .push_bind(nq.text.clone())
-            .push(") > 0"),
-    };
+    // `NodeQuery::matches`: `Any` is `qn` or `name`, `qn` alone for a substring.
+    match (nq.field, nq.mode) {
+        (Field::Qn, _) | (Field::Any, Match::Substring) => one(q, "qn"),
+        (Field::Name, _) => one(q, "name"),
+        (Field::Any, _) => {
+            q.push("(");
+            one(q, "qn");
+            q.push(" OR ");
+            one(q, "name");
+            q.push(")");
+        }
+    }
     if !nq.kinds.is_empty() {
         q.push(" AND kind IN (");
         let mut s = q.separated(", ");

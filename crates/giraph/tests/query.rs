@@ -18,6 +18,18 @@ use giraph::store::{IndexStore, reset};
 use graphs::{arb_graph, block_on, overlap};
 use proptest::prelude::*;
 
+fn search(text: &str, field: Field, mode: Match, limit: Option<usize>, include_data: bool) -> query::Search {
+    query::Search {
+        text: text.into(),
+        field,
+        mode,
+        kinds: vec![],
+        file_prefix: None,
+        include_data,
+        limit,
+    }
+}
+
 /// Every tool, on a few ids of `g` and one absent id, as comparable text.
 async fn tools<R: GraphRead>(r: &mut R, g: &Graph) -> Vec<String> {
     let mut ids: Vec<NodeId> = g.nodes.keys().copied().take(4).collect();
@@ -34,12 +46,15 @@ async fn tools<R: GraphRead>(r: &mut R, g: &Graph) -> Vec<String> {
         }
     }
     for n in g.nodes.values().take(3) {
-        let qn = Lookup::Qn {
-            qn: n.qn.clone(),
-            file: None,
-            kind: None,
-        };
-        out.push(format!("{:?}", query::get_node(r, qn).await));
+        for file in [None, Some(n.file.clone())] {
+            let qn = Lookup::Qn {
+                qn: n.qn.clone(),
+                file,
+                kind: None,
+                line: None,
+            };
+            out.push(format!("{:?}", query::get_node(r, qn).await));
+        }
         out.push(format!("{:?}", query::file_graph(r, &n.partition_key(), &[]).await));
         out.push(format!(
             "{:?}",
@@ -47,10 +62,10 @@ async fn tools<R: GraphRead>(r: &mut R, g: &Graph) -> Vec<String> {
         ));
         let text: String = n.name.chars().take(1).collect();
         for mode in [Match::Exact, Match::Prefix, Match::Substring] {
-            out.push(format!(
-                "{:?}",
-                query::search_nodes(r, &text, Field::Name, mode, vec![], None, Some(2)).await
-            ));
+            for (field, include_data) in [(Field::Name, true), (Field::Any, false)] {
+                let s = search(&text, field, mode, Some(2), include_data);
+                out.push(format!("{:?}", query::search_nodes(r, &s).await));
+            }
         }
     }
     out
@@ -219,14 +234,21 @@ fn impact_depth_and_cap() {
         // Spec scenario "Truncated in every shape" (impact-shapes D3): the
         // walk limit cuts before the grouping.
         let mut items = Vec::new();
-        for shape in ["full", "names", "files"] {
+        for shape in ["full", "names", "files", "brief"] {
             let args = serde_json::json!({"id": hub.id.to_string(), "shape": shape});
             let v = giraph::serve::tools::call(&mut r, "impact", args.as_object().unwrap())
                 .await
                 .unwrap();
             assert_eq!(v["truncated"], serde_json::json!(true), "{shape}");
-            items.push(v["items"].clone());
+            items.push(if shape == "brief" {
+                v["groups"].clone()
+            } else {
+                v["items"].clone()
+            });
         }
+        // The brief shape: one group, 1,000 hits (query-answer-economy D4).
+        assert_eq!(items[3][0]["file"], serde_json::json!("c.py"));
+        assert_eq!(items[3][0]["hits"].as_array().unwrap().len(), query::IMPACT_MAX);
         assert_eq!(items[0].as_array().unwrap().len(), query::IMPACT_MAX);
         assert_eq!(items[1].as_array().unwrap().len(), query::IMPACT_MAX);
         assert_eq!(
@@ -243,11 +265,12 @@ fn search_limit_and_unknown_node() {
     let g = graph(&nodes.iter().collect::<Vec<_>>(), vec![]);
     block_on(async {
         let mut r = &g;
-        let p = query::search_nodes(&mut r, "s.g", Field::Qn, Match::Prefix, vec![], None, Some(10))
+        let (p, total) = query::search_nodes(&mut r, &search("s.g", Field::Qn, Match::Prefix, Some(10), false))
             .await
             .unwrap();
         assert_eq!(p.items.len(), 10);
         assert!(p.truncated);
+        assert_eq!(total, Some(40));
         assert_eq!(p.items[0].qn, "s.g00");
         let err = query::callers(&mut r, &NodeId([0xee; 16]), false, None)
             .await
@@ -304,6 +327,7 @@ fn get_node_by_qn_and_exact_file() {
             qn: "pkg.f".into(),
             file: Some("a.py".into()),
             kind: Some(Kind::Function),
+            line: None,
         };
         let p = query::get_node(&mut r, lookup).await.unwrap();
         assert_eq!(p.items.len(), 1);
@@ -312,12 +336,14 @@ fn get_node_by_qn_and_exact_file() {
             qn: "pkg.f".into(),
             file: Some("a.py".into()),
             kind: Some(Kind::Class),
+            line: None,
         };
         assert!(query::get_node(&mut r, none).await.unwrap().items.is_empty());
         let all = Lookup::Qn {
             qn: "pkg.f".into(),
             file: None,
             kind: None,
+            line: None,
         };
         let p = query::get_node(&mut r, all).await.unwrap();
         assert_eq!(p.items.len(), query::LIMIT_DEFAULT);

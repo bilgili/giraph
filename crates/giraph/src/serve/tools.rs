@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::graph::changes::Status;
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
 use crate::history::{self, CommitChanges};
-use crate::query::{self, FileGraph, Hit, Impact, Lookup, NodeInfo, Page, Strength};
+use crate::query::{self, FileGraph, Hit, Impact, Lookup, NodeInfo, NodeRef, Page, Search, Strength};
 use crate::read::{Field, GraphRead, Match};
 
 /// A tool error: the MCP layer sends it as a result with `isError` (D12).
@@ -33,8 +33,17 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
     let mut file_kinds = edge_kinds.clone();
     file_kinds["description"] = json!("absent or empty: every kind");
     let node_kinds = json!({"type": "array", "items": {"type": "string", "enum": Kind::ALL.map(Kind::as_str)}});
-    let hit_shape = json!({"enum": ["full", "names"], "default": "full"});
-    let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    let kind = json!({"type": "string", "enum": Kind::ALL.map(Kind::as_str), "description": "a node kind"});
+    let line = json!({"type": "integer", "minimum": 0, "description": "the first line of the node"});
+    let hit_shape = json!({"enum": ["full", "names", "brief"], "default": "full"});
+    // The node reference of query-answer-economy D2, plus `props`.
+    let node_ref = |props: Value| {
+        let mut v = json!({"id": id, "qn": {"type": "string", "description": "exact, or a suffix after a ."},
+                           "file": {"type": "string"}, "kind": kind, "line": line});
+        v.as_object_mut().unwrap().extend(props.as_object().unwrap().clone());
+        v
+    };
+    let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required, "additionalProperties": false});
     vec![
         (
             "graph_status",
@@ -43,51 +52,58 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "search_nodes",
-            "Find nodes by qualified name or name: substring (default), prefix, or exact; byte-exact, case-sensitive. shape \"names\": {id, kind, name, qn, file, span} per node.",
+            "Find nodes by qualified name or name: substring (default), prefix, or exact; byte-exact, case-sensitive. No field: exact and prefix match qn or name, substring matches qn. Order: name equal to the query, then name starts with it, then the rest; each by qn. total: the number of matches (stops at 10000), only when limit cut the list. With no kinds and no file_prefix, nodes of data files (JSON, YAML, TOML, Markdown, ...) are left out unless include_data is true. shape \"names\": {id, kind, name, qn, file, span} per node. shape \"brief\": groups [{file, hits: [[name inside the file, first line, kind]]}], no ids.",
             obj(
-                json!({"query": {"type": "string"}, "field": {"enum": ["qn", "name"], "default": "qn"},
+                json!({"query": {"type": "string"}, "field": {"enum": ["qn", "name"], "description": "absent: qn or name"},
                        "mode": {"enum": ["substring", "prefix", "exact"], "default": "substring"},
-                       "kinds": node_kinds, "file_prefix": {"type": "string"}, "limit": limit, "shape": hit_shape}),
+                       "kinds": node_kinds, "file_prefix": {"type": "string"},
+                       "include_data": {"type": "boolean", "default": false}, "limit": limit, "shape": hit_shape}),
                 &["query"],
             ),
         ),
         (
             "get_node",
-            "One node by id, or the nodes of a qualified name (optional file and kind), with edge counts per kind.",
+            "One node by id, or the nodes of a qualified name, with edge counts per kind. qn: exact, else the nodes whose qn ends with . and qn; file, kind, and line (the first line) filter both steps; with no file and no kind, no node of a data file.",
             obj(
-                json!({"id": id, "qn": {"type": "string"}, "file": {"type": "string"}, "kind": {"type": "string"}}),
+                json!({"id": id, "qn": {"type": "string"}, "file": {"type": "string"}, "kind": kind, "line": line}),
                 &[],
             ),
         ),
         (
             "callers",
-            "CALLS edges to a node (proven); with include_unproven, USAGE edges whose name matches (unproven). shape \"names\": {kind, id, name, file} of the caller (kind: the edge kind), plus to_name for USAGE.",
+            "CALLS edges to a node (proven); with include_unproven, USAGE edges whose name matches (unproven). The node: id; or qn (as in get_node) with optional file, kind, and line, which must name one node; or file with kind Module or File. shape \"names\": {kind, id, name, file} of the caller (kind: the edge kind), plus to_name for USAGE. shape \"brief\": groups [{file, hits: [[name inside the file, first line]]}], [name, line, \"?\"] for USAGE, no ids; ask about a hit again with qn: name and that file (<module>: file with kind Module).",
             obj(
-                json!({"id": id, "include_unproven": {"type": "boolean", "default": false}, "limit": limit, "shape": hit_shape}),
-                &["id"],
+                node_ref(
+                    json!({"include_unproven": {"type": "boolean", "default": false}, "limit": limit, "shape": hit_shape}),
+                ),
+                &[],
             ),
         ),
         (
             "callees",
-            "CALLS edges from a node with their targets; with include_unproven (default), USAGE edges with their names. shape \"names\": {kind, id, name, file} of the target, or {kind, to_name} (kind: the edge kind).",
+            "CALLS edges from a node with their targets; with include_unproven (default), USAGE edges with their names. The node as in callers. shape \"names\": {kind, id, name, file} of the target, or {kind, to_name} (kind: the edge kind). shape \"brief\": groups of the target nodes as in callers, and names: the sorted names of the name-targeted edges.",
             obj(
-                json!({"id": id, "include_unproven": {"type": "boolean", "default": true}, "limit": limit, "shape": hit_shape}),
-                &["id"],
+                node_ref(
+                    json!({"include_unproven": {"type": "boolean", "default": true}, "limit": limit, "shape": hit_shape}),
+                ),
+                &[],
             ),
         ),
         (
             "impact",
-            "The nodes that reach a node through reverse edges of the given kinds, with their smallest depth. kinds absent: CALLS, INHERITS, IMPLEMENTS, IMPORTS; kinds []: every kind. With include_unproven, also through USAGE, INHERITS, IMPLEMENTS, and TYPE_REF edges that match the node name, for the kinds that kinds names (USAGE also for CALLS). The implementors of a trait: kinds [\"IMPLEMENTS\"], include_unproven true. In C#, the first base of a class is an INHERITS edge unless the same file defines that base as an interface, so name both kinds to list the implementors of a C# interface. The functions, methods, fields, and types that take, return, or hold a type: kinds [\"TYPE_REF\"], include_unproven true, depth 1; TYPE_REF edges are name-only, so without include_unproven that call is empty. shape \"full\" (default) gives each item as {depth, node} with every node field. shape \"names\" gives each item as {id, name, kind, file, depth}: use it for the affected symbols. shape \"files\" gives one item {file, depth, count} per file of the reached nodes (\"<dir>/\" for a folder), with their smallest depth and their number, by depth then file: use it for the paths of the affected files or tests. The 1,000-node limit applies before the grouping; when truncated is true, a count is a lower bound and a file can be absent.",
+            "The nodes that reach a node through reverse edges of the given kinds, with their smallest depth. The node as in callers; kind is a node kind, kinds are edge kinds. kinds absent: CALLS, INHERITS, IMPLEMENTS, IMPORTS; kinds []: every kind. With include_unproven, also through USAGE, INHERITS, IMPLEMENTS, and TYPE_REF edges that match the node name, for the kinds that kinds names (USAGE also for CALLS). The implementors of a trait: kinds [\"IMPLEMENTS\"], include_unproven true. In C#, the first base of a class is an INHERITS edge unless the same file defines that base as an interface, so name both kinds to list the implementors of a C# interface. The functions, methods, fields, and types that take, return, or hold a type: kinds [\"TYPE_REF\"], include_unproven true, depth 1; TYPE_REF edges are name-only, so without include_unproven that call is empty. shape \"full\" (default) gives each item as {depth, node} with every node field. shape \"names\" gives each item as {id, name, kind, file, depth}: use it for the affected symbols. shape \"files\" gives one item {file, depth, count} per file of the reached nodes (\"<dir>/\" for a folder), with their smallest depth and their number, by depth then file: use it for the paths of the affected files or tests. shape \"brief\": groups [{file, hits: [[name inside the file, first line, depth]]}], no ids. The 1,000-node limit applies before the grouping; when truncated is true, a count is a lower bound and a file can be absent.",
             obj(
-                json!({"id": id, "kinds": edge_kinds, "include_unproven": {"type": "boolean", "default": false},
-                       "shape": {"enum": ["full", "names", "files"], "default": "full"},
+                node_ref(
+                    json!({"kinds": edge_kinds, "include_unproven": {"type": "boolean", "default": false},
+                       "shape": {"enum": ["full", "names", "files", "brief"], "default": "full"},
                        "depth": {"type": "integer", "minimum": 1, "maximum": query::DEPTH_MAX, "default": query::DEPTH_DEFAULT}}),
-                &["id"],
+                ),
+                &[],
             ),
         ),
         (
             "file_graph",
-            "The nodes of a file partition (\"<dir>/\" for a folder), their outgoing edges, the incoming edges from other partitions, and the deps. shape \"full\" (default) gives every node field and every edge. shape \"names\" gives each node as {id, kind, name, qn, span} and out_edges and in_edges as {count, truncated}; deps unchanged. shape \"edges\": nodes as {count, truncated}, edges and deps in full; with edge_kinds [\"IMPORTS\"] it lists what a file imports. shape \"outline\": nodes as {outline, truncated}, outline as {kind: {name inside the file: first line}} (Group.adopt for a method), a list of two or more lines when a kind and name repeat, no File, Folder, or file Module node, no ids; edges and deps as in \"names\". Use it to list the members of a file. edge_kinds keeps only those kinds in out_edges and in_edges, before the 500-item limit; it does not filter deps. edge_kinds [\"TYPE_REF\"] lists the type names that the signature of each node of the file names.",
+            "The nodes of a file partition (\"<dir>/\" for a folder), their outgoing edges, the incoming edges from other partitions, and the deps. shape \"full\" (default) gives every node field and every edge. shape \"names\" gives each node as {id, kind, name, qn, span} and out_edges and in_edges as {count, truncated}. shape \"edges\": nodes as {count, truncated}, edges in full, plus to_file on an out edge to a node and from_file on an in edge; with edge_kinds [\"IMPORTS\"] it lists what a file imports (to_file: a proven import, to_name: an unproven one). deps: in full only in shape \"full\", else {count}. shape \"outline\": nodes as {outline, truncated}, outline as {kind: {name inside the file: first line}} (Group.adopt for a method), a list of two or more lines when a kind and name repeat, no File, Folder, or file Module node, no ids; edges as in \"names\". Use it to list the members of a file. edge_kinds keeps only those kinds in out_edges and in_edges, before the 500-item limit; it does not filter deps. edge_kinds [\"TYPE_REF\"] lists the type names that the signature of each node of the file names.",
             obj(
                 json!({"path": {"type": "string"}, "shape": {"enum": ["full", "names", "edges", "outline"], "default": "full"},
                        "edge_kinds": file_kinds}),
@@ -104,7 +120,7 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             HISTORY,
-            "The commits that changed a symbol (name) or the files under path, by the rules of commit_changes, over the commits that rev (default HEAD) reaches; merges give no items. Items: {commit, change, file, kind?, qn?, from?}; change is added, changed, removed, moved (to another file), or renamed (a file; from: the old path). change filter, order newest (default) or oldest. First commit of X: change [\"added\"], order oldest. untagged: commits left out for lack of a graph commit. base: on an item whose base is not its first parent.",
+            "The commits that changed a symbol (name) or the files under path, by the rules of commit_changes, over the commits that rev (default HEAD) reaches; merges give no items. Items: {commit, change, file, kind?, qn?, from?}; change is added, changed, removed, moved (to another file), or renamed (a file; from: the old path). change filter, order newest (default) or oldest. First commit of X: change [\"added\"], order oldest. untagged: commits left out for lack of a graph commit. base: on an item whose base is not its first parent. commits: {sha: {subject, date}} for each commit of the items (subject: the first line, at most 72 characters; date: the committer date).",
             obj(
                 json!({"name": {"type": "string"}, "path": {"type": "string"},
                        "change": {"type": "array", "items": {"enum": history::Change::ALL.map(history::Change::as_str)}},
@@ -181,7 +197,16 @@ pub fn history_json(h: &history::History) -> Value {
             v
         })
         .collect();
-    json!({"changes": {"items": items, "truncated": h.truncated}, "untagged": h.untagged})
+    // query-answer-economy D8: the subject is cut at 72 characters.
+    let commits: Map<String, Value> = h
+        .commits
+        .iter()
+        .map(|(sha, m)| {
+            let subject: String = m.subject.chars().take(72).collect();
+            (sha.clone(), json!({"subject": subject, "date": m.date}))
+        })
+        .collect();
+    json!({"changes": {"items": items, "truncated": h.truncated}, "untagged": h.untagged, "commits": commits})
 }
 
 /// `(rev, path, limit)` of a `commit_changes` call.
@@ -363,14 +388,109 @@ fn hit_names_json(h: &Hit, callers: bool) -> Value {
     v
 }
 
-/// `shape` of `search_nodes`, `callers`, and `callees` (compact-answers D5):
-/// true for `names`.
-fn names_shape(args: &Map<String, Value>) -> Result<bool> {
+/// `shape` of `search_nodes`, `callers`, and `callees` (compact-answers D5,
+/// query-answer-economy D4).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HitShape {
+    Full,
+    Names,
+    Brief,
+}
+
+fn hit_shape(args: &Map<String, Value>) -> Result<HitShape> {
     match str_arg(args, "shape")?.as_deref() {
-        None | Some("full") => Ok(false),
-        Some("names") => Ok(true),
-        Some(v) => Err(ToolError(format!("shape must be full or names: {v}"))),
+        None | Some("full") => Ok(HitShape::Full),
+        Some("names") => Ok(HitShape::Names),
+        Some("brief") => Ok(HitShape::Brief),
+        Some(v) => Err(ToolError(format!("shape must be full, names, or brief: {v}"))),
     }
+}
+
+/// `kind` as a node kind (query-answer-economy D2); an edge kind names the
+/// argument `kinds`.
+fn kind_arg(args: &Map<String, Value>) -> Result<Option<Kind>> {
+    let Some(k) = str_arg(args, "kind")? else {
+        return Ok(None);
+    };
+    match Kind::parse(&k) {
+        Some(k) => Ok(Some(k)),
+        None if EdgeKind::parse(&k).is_some() => Err(ToolError(format!(
+            "kind must be a node kind: {k} is an edge kind (edge kinds go in kinds)"
+        ))),
+        None => Err(ToolError(format!("unknown kind {k}"))),
+    }
+}
+
+fn line_arg(args: &Map<String, Value>) -> Result<Option<u32>> {
+    usize_arg(args, "line")?
+        .map(|l| u32::try_from(l).map_err(|_| ToolError(format!("line too large: {l}"))))
+        .transpose()
+}
+
+/// The node reference of `callers`, `callees`, and `impact`
+/// (query-answer-economy D2): exactly one of the three forms.
+fn ref_arg(args: &Map<String, Value>) -> Result<NodeRef> {
+    let (kind, line) = (kind_arg(args)?, line_arg(args)?);
+    let bad = || {
+        ToolError(
+            "give one node reference: id alone; or qn with optional file, kind, and line; or file with kind Module or File"
+                .into(),
+        )
+    };
+    match (str_arg(args, "id")?, str_arg(args, "qn")?, str_arg(args, "file")?) {
+        (Some(_), None, None) if kind.is_none() && line.is_none() => Ok(NodeRef::Id(id_arg(args)?)),
+        (None, Some(qn), file) => Ok(NodeRef::Qn { qn, file, kind, line }),
+        (None, None, Some(file)) => match (kind, line) {
+            (Some(kind @ (Kind::Module | Kind::File)), None) => Ok(NodeRef::File { file, kind }),
+            _ => Err(bad()),
+        },
+        _ => Err(bad()),
+    }
+}
+
+/// A `brief` result (query-answer-economy D4): each hit as `[name, line]`
+/// and the value of `extra`, when it gives one.
+fn groups_json<T>(groups: &[query::Group<T>], extra: impl Fn(&T) -> Option<Value>) -> Value {
+    Value::Array(
+        groups
+            .iter()
+            .map(|g| {
+                let hits: Vec<Value> = g
+                    .hits
+                    .iter()
+                    .map(|(name, line, t)| match extra(t) {
+                        Some(x) => json!([name, line, x]),
+                        None => json!([name, line]),
+                    })
+                    .collect();
+                json!({"file": g.file, "hits": hits})
+            })
+            .collect(),
+    )
+}
+
+/// `callers` and `callees` in the `brief` shape: the hits with a node, `?`
+/// for a `USAGE` edge; `callees` adds the names of its name-targeted edges.
+async fn hits_brief<R: GraphRead>(r: &mut R, p: &Page<Hit>, callees: bool) -> Result<Value> {
+    let nodes: Vec<(Node, bool)> = p
+        .items
+        .iter()
+        .filter_map(|h| h.node.clone().map(|n| (n, h.edge.kind == EdgeKind::Usage)))
+        .collect();
+    let groups = query::brief(r, nodes).await?;
+    let mut v = json!({"groups": groups_json(&groups, |u| u.then(|| json!("?"))), "truncated": p.truncated});
+    if callees {
+        let names: std::collections::BTreeSet<&str> = p
+            .items
+            .iter()
+            .filter_map(|h| match &h.edge.to {
+                Target::Name(n) => Some(n.as_str()),
+                Target::Node(_) => None,
+            })
+            .collect();
+        v["names"] = json!(names);
+    }
+    Ok(v)
 }
 
 fn counts_json(v: &[(EdgeKind, u64)]) -> Value {
@@ -390,12 +510,18 @@ enum ImpactShape {
     Names,
     /// `{file, depth, count}` per partition of the hits (D3).
     Files,
+    /// Groups of `[name, line, depth]` (query-answer-economy D4).
+    Brief,
 }
 
 /// The walk limit cut `i` before this projection, so `truncated` is the
 /// same in every shape (D3).
-fn impact_json(i: &Impact, shape: ImpactShape) -> Value {
+async fn impact_json<R: GraphRead>(r: &mut R, i: &Impact, shape: ImpactShape) -> Result<Value> {
     let hits: Vec<Value> = match shape {
+        ImpactShape::Brief => {
+            let groups = query::brief(r, i.hits.clone()).await?;
+            return Ok(json!({"groups": groups_json(&groups, |d| Some(json!(d))), "truncated": i.truncated}));
+        }
         ImpactShape::Full => i
             .hits
             .iter()
@@ -421,7 +547,7 @@ fn impact_json(i: &Impact, shape: ImpactShape) -> Value {
                 .collect()
         }
     };
-    json!({"items": hits, "truncated": i.truncated})
+    Ok(json!({"items": hits, "truncated": i.truncated}))
 }
 
 /// The shape of a `file_graph` result (file-graph-views D2).
@@ -481,18 +607,36 @@ fn count_json<T>(p: &Page<T>) -> Value {
     json!({"count": p.items.len(), "truncated": p.truncated})
 }
 
-fn file_json(f: &FileGraph, shape: Shape) -> Value {
+/// `files`: the file of each node at the other end of an edge, read for the
+/// `edges` shape only (query-answer-economy D5).
+fn file_json(f: &FileGraph, shape: Shape, files: &BTreeMap<NodeId, String>) -> Value {
+    let deps = json!({"count": f.dep_count});
     match shape {
         Shape::Full => json!({"nodes": page(&f.nodes, node_json), "out_edges": page(&f.out_edges, edge_json),
                              "in_edges": page(&f.in_edges, edge_json), "deps": page(&f.deps, dep_json)}),
         Shape::Names => json!({"nodes": page(&f.nodes, names_json), "out_edges": count_json(&f.out_edges),
-                              "in_edges": count_json(&f.in_edges), "deps": page(&f.deps, dep_json)}),
-        Shape::Edges => json!({"nodes": count_json(&f.nodes), "out_edges": page(&f.out_edges, edge_json),
-                              "in_edges": page(&f.in_edges, edge_json), "deps": page(&f.deps, dep_json)}),
+                              "in_edges": count_json(&f.in_edges), "deps": deps}),
+        Shape::Edges => {
+            let with = |e: &Edge, key: &str, id: Option<&NodeId>| {
+                let mut v = edge_json(e);
+                if let Some(file) = id.and_then(|id| files.get(id)) {
+                    v[key] = json!(file);
+                }
+                v
+            };
+            let to = |e: &Edge| {
+                let id = match &e.to {
+                    Target::Node(id) => Some(id),
+                    Target::Name(_) => None,
+                };
+                with(e, "to_file", id)
+            };
+            json!({"nodes": count_json(&f.nodes), "out_edges": page(&f.out_edges, to),
+                   "in_edges": page(&f.in_edges, |e| with(e, "from_file", Some(&e.from))), "deps": deps})
+        }
         Shape::Outline => json!({
             "nodes": {"outline": outline_json(&f.nodes.items, f.module_qn.as_deref()), "truncated": f.nodes.truncated},
-            "out_edges": count_json(&f.out_edges), "in_edges": count_json(&f.in_edges),
-            "deps": page(&f.deps, dep_json)}),
+            "out_edges": count_json(&f.out_edges), "in_edges": count_json(&f.in_edges), "deps": deps}),
     }
 }
 
@@ -541,9 +685,10 @@ pub fn cap(v: &mut Value, max: usize) {
 pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>) -> Result<Value> {
     match name {
         "search_nodes" => {
-            let names = names_shape(args)?;
+            let shape = hit_shape(args)?;
             let field = match str_arg(args, "field")?.as_deref() {
-                None | Some("qn") => Field::Qn,
+                None => Field::Any,
+                Some("qn") => Field::Qn,
                 Some("name") => Field::Name,
                 Some(f) => return Err(ToolError(format!("field must be qn or name: {f}"))),
             };
@@ -553,84 +698,78 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
                 Some("exact") => Match::Exact,
                 Some(m) => return Err(ToolError(format!("mode must be substring, prefix, or exact: {m}"))),
             };
-            let kinds = list_arg(args, "kinds", Kind::parse)?.unwrap_or_default();
-            let p = query::search_nodes(
-                r,
-                &need(args, "query")?,
+            let s = Search {
+                text: need(args, "query")?,
                 field,
                 mode,
-                kinds,
-                str_arg(args, "file_prefix")?,
-                usize_arg(args, "limit")?,
-            )
-            .await?;
-            Ok(page(&p, if names { search_names_json } else { node_json }))
+                kinds: list_arg(args, "kinds", Kind::parse)?.unwrap_or_default(),
+                file_prefix: str_arg(args, "file_prefix")?,
+                include_data: bool_arg(args, "include_data", false)?,
+                limit: usize_arg(args, "limit")?,
+            };
+            let (p, total) = query::search_nodes(r, &s).await?;
+            let mut v = match shape {
+                HitShape::Full => page(&p, node_json),
+                HitShape::Names => page(&p, search_names_json),
+                HitShape::Brief => {
+                    let nodes = p.items.iter().map(|n| (n.clone(), n.kind)).collect();
+                    let groups = query::brief(r, nodes).await?;
+                    json!({"groups": groups_json(&groups, |k| Some(json!(k.as_str()))), "truncated": p.truncated})
+                }
+            };
+            if let Some(t) = total {
+                v["total"] = json!(t);
+            }
+            Ok(v)
         }
         "get_node" => {
             let lookup = match (str_arg(args, "id")?, str_arg(args, "qn")?) {
                 (Some(_), _) => Lookup::Id(id_arg(args)?),
-                (None, Some(qn)) => {
-                    let kind = match str_arg(args, "kind")? {
-                        Some(k) => Some(Kind::parse(&k).ok_or_else(|| ToolError(format!("unknown kind {k}")))?),
-                        None => None,
-                    };
-                    Lookup::Qn {
-                        qn,
-                        file: str_arg(args, "file")?,
-                        kind,
-                    }
-                }
+                (None, Some(qn)) => Lookup::Qn {
+                    qn,
+                    file: str_arg(args, "file")?,
+                    kind: kind_arg(args)?,
+                    line: line_arg(args)?,
+                },
                 (None, None) => return Err(ToolError("give id or qn".into())),
             };
             Ok(page(&query::get_node(r, lookup).await?, info_json))
         }
-        "callers" => {
-            let names = names_shape(args)?;
-            let p = query::callers(
-                r,
-                &id_arg(args)?,
-                bool_arg(args, "include_unproven", false)?,
-                usize_arg(args, "limit")?,
-            )
-            .await?;
-            Ok(if names {
-                page(&p, |h| hit_names_json(h, true))
-            } else {
-                page(&p, hit_json)
-            })
-        }
-        "callees" => {
-            let names = names_shape(args)?;
-            let p = query::callees(
-                r,
-                &id_arg(args)?,
-                bool_arg(args, "include_unproven", true)?,
-                usize_arg(args, "limit")?,
-            )
-            .await?;
-            Ok(if names {
-                page(&p, |h| hit_names_json(h, false))
-            } else {
-                page(&p, hit_json)
-            })
+        "callers" | "callees" => {
+            let callees = name == "callees";
+            let shape = hit_shape(args)?;
+            let id = query::node_ref(r, ref_arg(args)?).await?;
+            let unproven = bool_arg(args, "include_unproven", callees)?;
+            let limit = usize_arg(args, "limit")?;
+            let p = match callees {
+                true => query::callees(r, &id, unproven, limit).await?,
+                false => query::callers(r, &id, unproven, limit).await?,
+            };
+            match shape {
+                HitShape::Full => Ok(page(&p, hit_json)),
+                HitShape::Names => Ok(page(&p, |h| hit_names_json(h, !callees))),
+                HitShape::Brief => hits_brief(r, &p, callees).await,
+            }
         }
         "impact" => {
             let shape = match str_arg(args, "shape")?.as_deref() {
                 None | Some("full") => ImpactShape::Full,
                 Some("names") => ImpactShape::Names,
                 Some("files") => ImpactShape::Files,
-                Some(v) => return Err(ToolError(format!("shape must be full, names, or files: {v}"))),
+                Some("brief") => ImpactShape::Brief,
+                Some(v) => return Err(ToolError(format!("shape must be full, names, files, or brief: {v}"))),
             };
             let kinds = list_arg(args, "kinds", EdgeKind::parse)?.unwrap_or_else(|| query::IMPACT_KINDS.to_vec());
+            let id = query::node_ref(r, ref_arg(args)?).await?;
             let i = query::impact(
                 r,
-                &id_arg(args)?,
+                &id,
                 &kinds,
                 bool_arg(args, "include_unproven", false)?,
                 usize_arg(args, "depth")?,
             )
             .await?;
-            Ok(impact_json(&i, shape))
+            impact_json(r, &i, shape).await
         }
         "file_graph" => {
             let shape = match str_arg(args, "shape")?.as_deref() {
@@ -642,7 +781,11 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
             };
             let kinds = list_arg(args, "edge_kinds", EdgeKind::parse)?.unwrap_or_default();
             let f = query::file_graph(r, &need(args, "path")?, &kinds).await?;
-            Ok(file_json(&f, shape))
+            let files = match shape {
+                Shape::Edges => query::edge_files(r, &f).await?,
+                _ => BTreeMap::new(),
+            };
+            Ok(file_json(&f, shape, &files))
         }
         other => Err(ToolError(format!("unknown tool {other}"))),
     }
@@ -786,11 +929,13 @@ mod tests {
                 items: vec![],
                 truncated: false,
             },
+            dep_count: 3,
             module_qn: Some("t.a".into()),
         };
-        let v = file_json(&f, Shape::Outline);
+        let v = file_json(&f, Shape::Outline, &BTreeMap::new());
         assert_eq!(v["nodes"]["truncated"], json!(false));
         assert_eq!(v["out_edges"], json!({"count": 0, "truncated": false}));
+        assert_eq!(v["deps"], json!({"count": 3}), "query-answer-economy D5");
         assert_eq!(v["nodes"]["outline"]["Function"], json!({"f": 12}));
     }
 
@@ -888,6 +1033,9 @@ mod tests {
             (node(Kind::Function, "c.py", "m"), 1),
             (node(Kind::Function, "0.py", "n"), 2),
         ];
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let g = crate::graph::model::Graph::default();
+        let impact_json = |i: &Impact, shape| rt.block_on(impact_json(&mut &g, i, shape)).unwrap();
         for truncated in [true, false] {
             let i = Impact {
                 hits: hits.clone(),
@@ -915,7 +1063,9 @@ mod tests {
                     {"file": "crates/x/", "depth": 2, "count": 1},
                 ])
             );
-            for v in [&full, &names, &files] {
+            let brief = impact_json(&i, ImpactShape::Brief);
+            assert_eq!(brief["groups"][0]["file"], json!("0.py"), "{brief}");
+            for v in [&full, &names, &files, &brief] {
                 assert_eq!(v["truncated"], json!(truncated));
             }
         }

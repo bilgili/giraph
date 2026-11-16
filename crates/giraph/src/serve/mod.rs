@@ -266,6 +266,13 @@ impl Server {
     /// result object with its `view` block, or a tool error. A corrupt store
     /// file makes the slot rebuild and the call run once more (codex 5).
     pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        // query-answer-economy D1: the one check of the tool name and the
+        // argument names, before any tool runs.
+        let tools = self.tools();
+        let Some((_, _, schema)) = tools.iter().find(|(n, _, _)| *n == name) else {
+            return Err(ToolError(format!("unknown tool {name}")));
+        };
+        check_args(schema, args)?;
         // The history tools read no store, so a store error text in their
         // result (they echo `rev`) must never rebuild the slot.
         match name {
@@ -326,9 +333,6 @@ impl Server {
     }
 
     async fn call_once(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
-        if !self.tools().iter().any(|(n, _, _)| *n == name) {
-            return Err(ToolError(format!("unknown tool {name}")));
-        }
         // Test seam (cancel, deadline, and ping-during-call tests): live
         // only in builds with the `test-seams` feature.
         #[cfg(feature = "test-seams")]
@@ -402,6 +406,24 @@ impl Server {
         tools::cap(&mut out, tools::MAX_RESULT);
         Ok(out)
     }
+}
+
+/// Strict tool arguments (query-answer-economy D1): every key of `args` is a
+/// property of `schema`. A known key with the value `null` passes; the
+/// readers of `tools` treat it as absent.
+fn check_args(schema: &Value, args: &Map<String, Value>) -> Result<(), ToolError> {
+    let props = schema["properties"].as_object();
+    let Some(bad) = args.keys().find(|k| !props.is_some_and(|p| p.contains_key(*k))) else {
+        return Ok(());
+    };
+    let mut valid: Vec<&str> = props.into_iter().flat_map(|p| p.keys().map(String::as_str)).collect();
+    valid.sort_unstable();
+    let valid = if valid.is_empty() {
+        "none".to_owned()
+    } else {
+        valid.join(", ")
+    };
+    Err(ToolError(format!("unknown argument {bad}; valid arguments: {valid}")))
 }
 
 /// Opens the server for the source worktree at `source`.

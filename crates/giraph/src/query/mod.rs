@@ -14,7 +14,7 @@ use std::fmt;
 use gg_extract::Kind;
 
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
-use crate::read::{self, Dir, Field, GraphRead, Match, NodeQuery, last_segment};
+use crate::read::{self, COUNT_STOP, Dir, Field, GraphRead, Match, NodeQuery, last_segment};
 
 pub const LIMIT_DEFAULT: usize = 50;
 pub const LIMIT_MAX: usize = 500;
@@ -28,6 +28,9 @@ pub enum Error {
     Read(read::Error),
     /// `id` names no node of the view.
     UnknownNode(String),
+    /// A node reference that names no node, or more than one
+    /// (query-answer-economy D2).
+    Ref(String),
 }
 
 impl fmt::Display for Error {
@@ -35,6 +38,7 @@ impl fmt::Display for Error {
         match self {
             Error::Read(e) => e.fmt(f),
             Error::UnknownNode(id) => write!(f, "unknown node {id}"),
+            Error::Ref(m) => f.write_str(m),
         }
     }
 }
@@ -141,35 +145,238 @@ async fn unproven_to<R: GraphRead>(r: &mut R, name: &str, kinds: &[EdgeKind], li
         .collect())
 }
 
-pub async fn search_nodes<R: GraphRead>(
-    r: &mut R,
-    text: &str,
-    field: Field,
-    mode: Match,
-    kinds: Vec<Kind>,
-    file_prefix: Option<String>,
-    limit: Option<usize>,
-) -> Result<Page<Node>> {
-    let limit = clamp_limit(limit);
+/// The data rows of `gg-extract` (query-answer-economy D7), as an
+/// `exclude_langs` list.
+pub fn data_rows() -> Vec<String> {
+    gg_extract::plugin::DATA_ROWS.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// The arguments of `search_nodes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    pub text: String,
+    pub field: Field,
+    pub mode: Match,
+    pub kinds: Vec<Kind>,
+    pub file_prefix: Option<String>,
+    /// Keep the nodes of data rows when `kinds` and `file_prefix` are absent (D7).
+    pub include_data: bool,
+    pub limit: Option<usize>,
+}
+
+/// The matches of `s` in the order of D6, and `total` (stopped at
+/// [`COUNT_STOP`]) when `limit` cut them. With no `kinds`, no
+/// `file_prefix`, and no `include_data`, the store leaves out the nodes of
+/// data rows before the cut (D7), so `limit` and `total` count the rest.
+pub async fn search_nodes<R: GraphRead>(r: &mut R, s: &Search) -> Result<(Page<Node>, Option<u64>)> {
+    let limit = clamp_limit(s.limit);
+    let data = s.include_data || !s.kinds.is_empty() || s.file_prefix.is_some();
     let q = NodeQuery {
-        text: text.to_owned(),
-        field,
-        mode,
-        kinds,
-        file_prefix,
-        exclude_langs: vec![],
+        text: s.text.clone(),
+        field: s.field,
+        mode: s.mode,
+        kinds: s.kinds.clone(),
+        file_prefix: s.file_prefix.clone(),
+        exclude_langs: if data { vec![] } else { data_rows() },
         limit: limit + 1,
     };
-    Ok(Page::of(r.find_nodes(&q).await?, limit))
+    let page = Page::of(r.find_nodes(&q).await?, limit);
+    let total = match page.truncated {
+        true => Some(r.count_nodes(&NodeQuery { limit: COUNT_STOP, ..q }).await?),
+        false => None,
+    };
+    Ok((page, total))
+}
+
+/// A node reference of `callers`, `callees`, and `impact`
+/// (query-answer-economy D2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NodeRef {
+    Id(NodeId),
+    /// Form 2: the one candidate of [`qn_candidates`].
+    Qn {
+        qn: String,
+        file: Option<String>,
+        kind: Option<Kind>,
+        line: Option<u32>,
+    },
+    /// Form 3: the file module (`Module`) or the File node (`File`) of `file`.
+    File {
+        file: String,
+        kind: Kind,
+    },
+}
+
+/// One step of [`qn_candidates`] with no `file`: a QN read that stops at
+/// [`COUNT_STOP`] + 1 nodes, and more is an error.
+async fn qn_step<R: GraphRead>(
+    r: &mut R,
+    qn: &str,
+    text: String,
+    mode: Match,
+    kind: Option<Kind>,
+) -> Result<Vec<Node>> {
+    let q = NodeQuery {
+        text,
+        field: Field::Qn,
+        mode,
+        kinds: kind.into_iter().collect(),
+        file_prefix: None,
+        // D2 step 3: with no `file` and no `kind`, no node of a data row.
+        exclude_langs: if kind.is_none() { data_rows() } else { vec![] },
+        limit: COUNT_STOP + 1,
+    };
+    let v = r.find_nodes(&q).await?;
+    if v.len() > COUNT_STOP {
+        return Err(Error::Ref(format!("too many matches for {qn}; add file")));
+    }
+    Ok(v)
+}
+
+/// The nodes that a `qn` reference names (D2 form 2), in QN order, then id:
+/// the nodes whose QN is `qn`, else the nodes whose QN ends with `.qn`. Both
+/// steps keep only the nodes that pass `file`, `kind`, and `line` (the first
+/// line of the node). With no `file` and no `kind`, a node of a data row is
+/// no candidate.
+pub async fn qn_candidates<R: GraphRead>(
+    r: &mut R,
+    qn: &str,
+    file: Option<&str>,
+    kind: Option<Kind>,
+    line: Option<u32>,
+) -> Result<Vec<Node>> {
+    let keep = |n: &Node| kind.is_none_or(|k| n.kind == k) && line.is_none_or(|l| n.span[0] == l);
+    let dotted = format!(".{qn}");
+    let mut v = match file {
+        // One partition read (and `<file>/` for a Folder) serves both steps:
+        // a limited QN search could miss the file (codex finding 6).
+        Some(file) => {
+            let mine: Vec<Node> = r
+                .nodes_in_files(&[file.to_owned(), format!("{file}/")])
+                .await?
+                .into_iter()
+                .filter(|n| n.file == file && keep(n))
+                .collect();
+            match mine.iter().any(|n| n.qn == qn) {
+                true => mine.into_iter().filter(|n| n.qn == qn).collect(),
+                false => mine.into_iter().filter(|n| n.qn.ends_with(&dotted)).collect(),
+            }
+        }
+        None => {
+            let mut v = qn_step(r, qn, qn.to_owned(), Match::Exact, kind).await?;
+            v.retain(keep);
+            if v.is_empty() {
+                v = qn_step(r, qn, dotted.clone(), Match::Substring, kind).await?;
+                v.retain(|n| n.qn.ends_with(&dotted) && keep(n));
+            }
+            v
+        }
+    };
+    v.sort_by(|a, b| (a.qn.as_bytes(), a.id).cmp(&(b.qn.as_bytes(), b.id)));
+    Ok(v)
+}
+
+/// The id that `rf` names (D2). An `Id` is not checked here: the tool
+/// reads its node and reports an unknown one.
+pub async fn node_ref<R: GraphRead>(r: &mut R, rf: NodeRef) -> Result<NodeId> {
+    match rf {
+        NodeRef::Id(id) => Ok(id),
+        NodeRef::Qn { qn, file, kind, line } => {
+            let v = qn_candidates(r, &qn, file.as_deref(), kind, line).await?;
+            match v.as_slice() {
+                [n] => Ok(n.id),
+                [] => Err(Error::Ref(format!("no node for qn {qn}"))),
+                _ => {
+                    let first: Vec<serde_json::Value> = v
+                        .iter()
+                        .take(10)
+                        .map(|n| serde_json::json!({"qn": n.qn, "kind": n.kind.as_str(), "file": n.file, "line": n.span[0]}))
+                        .collect();
+                    Err(Error::Ref(format!(
+                        "qn {qn} matches {} nodes; add file, kind, or line: {}",
+                        v.len(),
+                        serde_json::Value::Array(first)
+                    )))
+                }
+            }
+        }
+        NodeRef::File { file, kind } => r
+            .nodes_in_files(std::slice::from_ref(&file))
+            .await?
+            .into_iter()
+            .find(|n| match kind {
+                Kind::Module => n.is_file_module(),
+                _ => n.kind == kind && n.file == file,
+            })
+            .map(|n| n.id)
+            .ok_or_else(|| Error::Ref(format!("no {} node for file {file}", kind.as_str()))),
+    }
+}
+
+/// One file of a `brief` result (query-answer-economy D4): the partition
+/// (`<dir>/` for a Folder) and its hits as (name inside the file, first
+/// line, the extra value of the tool), by line, then name, then node id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group<T> {
+    pub file: String,
+    pub hits: Vec<(String, u32, T)>,
+}
+
+/// The `brief` projection (D4): `nodes` grouped by partition, in the byte
+/// order of the partition. The name inside the file is the `qn` rule of
+/// `commit_changes`; the file module and the File node are `<module>`. One
+/// `nodes_in_files` read finds the file module QN of each file.
+pub async fn brief<R: GraphRead, T: Ord>(r: &mut R, nodes: Vec<(Node, T)>) -> Result<Vec<Group<T>>> {
+    let files: Vec<String> = nodes
+        .iter()
+        .filter(|(n, _)| n.kind != Kind::Folder)
+        .map(|(n, _)| n.file.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let modules: BTreeMap<String, String> = match files.is_empty() {
+        true => BTreeMap::new(),
+        false => r
+            .nodes_in_files(&files)
+            .await?
+            .into_iter()
+            .filter(Node::is_file_module)
+            .map(|n| (n.file, n.qn))
+            .collect(),
+    };
+    let mut by: BTreeMap<String, Vec<(u32, String, NodeId, T)>> = BTreeMap::new();
+    for (n, t) in nodes {
+        let name = match n.kind {
+            Kind::File => "<module>".to_owned(),
+            Kind::Folder => n.qn.clone(),
+            _ if n.is_file_module() => "<module>".to_owned(),
+            _ => n.short_qn(modules.get(&n.file).map(String::as_str)).to_owned(),
+        };
+        by.entry(n.partition_key())
+            .or_default()
+            .push((n.span[0], name, n.id, t));
+    }
+    Ok(by
+        .into_iter()
+        .map(|(file, mut v)| {
+            v.sort();
+            Group {
+                file,
+                hits: v.into_iter().map(|(line, name, _, t)| (name, line, t)).collect(),
+            }
+        })
+        .collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
     Id(NodeId),
+    /// Every candidate of [`qn_candidates`] (D2).
     Qn {
         qn: String,
         file: Option<String>,
         kind: Option<Kind>,
+        line: Option<u32>,
     },
 }
 
@@ -184,29 +391,10 @@ pub struct NodeInfo {
 pub async fn get_node<R: GraphRead>(r: &mut R, lookup: Lookup) -> Result<Page<NodeInfo>> {
     let page = match lookup {
         Lookup::Id(id) => Page::of(vec![node(r, &id).await?], 1),
-        // With `file`, read that partition (and `<file>/` for a Folder)
-        // and filter exactly: a limited prefix search could return only
-        // nodes of files that start with `file` (codex finding 6).
-        Lookup::Qn {
-            qn,
-            file: Some(file),
-            kind,
-        } => {
-            let mut v = r.nodes_in_files(&[file.clone(), format!("{file}/")]).await?;
-            v.retain(|n| n.file == file && n.qn == qn && kind.is_none_or(|k| n.kind == k));
+        Lookup::Qn { qn, file, kind, line } => {
+            let mut v = qn_candidates(r, &qn, file.as_deref(), kind, line).await?;
+            v.truncate(LIMIT_DEFAULT + 1);
             Page::of(v, LIMIT_DEFAULT)
-        }
-        Lookup::Qn { qn, file: None, kind } => {
-            let q = NodeQuery {
-                text: qn,
-                field: Field::Qn,
-                mode: Match::Exact,
-                kinds: kind.into_iter().collect(),
-                file_prefix: None,
-                exclude_langs: vec![],
-                limit: LIMIT_DEFAULT + 1,
-            };
-            Page::of(r.find_nodes(&q).await?, LIMIT_DEFAULT)
         }
     };
     let ids: Vec<NodeId> = page.items.iter().map(|n| n.id).collect();
@@ -377,6 +565,9 @@ pub struct FileGraph {
     /// Edges from other partitions to nodes of this one.
     pub in_edges: Page<Edge>,
     pub deps: Page<Dep>,
+    /// The number of dependency rows of the partition, before the limit
+    /// (query-answer-economy D5).
+    pub dep_count: usize,
     /// Qn of the file module, found before the node limit (file-graph-outline D3).
     pub module_qn: Option<String>,
 }
@@ -403,12 +594,33 @@ pub async fn file_graph<R: GraphRead>(r: &mut R, path: &str, kinds: &[EdgeKind])
         .take(LIMIT_MAX + 1)
         .collect();
     let deps = r.deps_of(std::slice::from_ref(&path)).await?;
+    let dep_count = deps.len();
     let take = |v: Vec<Node>| Page::of(v.into_iter().take(LIMIT_MAX + 1).collect(), LIMIT_MAX);
     Ok(FileGraph {
         nodes: take(nodes),
         out_edges: Page::of(out, LIMIT_MAX),
         in_edges: Page::of(inn, LIMIT_MAX),
         deps: Page::of(deps.into_iter().take(LIMIT_MAX + 1).collect(), LIMIT_MAX),
+        dep_count,
         module_qn,
     })
+}
+
+/// The file of each node at the other end of the edges of `f`
+/// (query-answer-economy D5): the targets of `out_edges`, the sources of
+/// `in_edges`. One `nodes` read.
+pub async fn edge_files<R: GraphRead>(r: &mut R, f: &FileGraph) -> Result<BTreeMap<NodeId, String>> {
+    let ids: Vec<NodeId> = f
+        .out_edges
+        .items
+        .iter()
+        .filter_map(|e| match &e.to {
+            Target::Node(id) => Some(*id),
+            Target::Name(_) => None,
+        })
+        .chain(f.in_edges.items.iter().map(|e| e.from))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    Ok(r.nodes(&ids).await?.into_iter().map(|n| (n.id, n.file)).collect())
 }

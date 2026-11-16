@@ -526,19 +526,56 @@ pub fn topo_order(source: &Path, rev: &str) -> Result<Vec<(String, Option<String
     )
 }
 
+/// The committer date (`YYYY-MM-DD`) and the subject of a commit
+/// (query-answer-economy D8).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitMeta {
+    pub date: String,
+    pub subject: String,
+}
+
+/// The commits of [`walk_order`] and their [`CommitMeta`].
+#[derive(Clone, Debug, Default)]
+pub struct Walk {
+    pub order: Vec<(String, Vec<String>)>,
+    pub meta: BTreeMap<String, CommitMeta>,
+}
+
 /// Commits reachable from `rev` with all their parents, parents before
-/// children, by commit date otherwise (add-history-tool D1). Merges stay:
-/// a merge can be the base of a later commit.
-pub fn walk_order(source: &Path, rev: &str) -> Result<Vec<(String, Vec<String>)>> {
-    Ok(
-        run_str(git(source).args(["rev-list", "--date-order", "--reverse", "--parents", rev, "--"]))?
-            .lines()
-            .map(|l| {
-                let mut f = l.split(' ').map(str::to_owned);
-                (f.next().unwrap_or_default(), f.collect())
-            })
-            .collect(),
-    )
+/// children, by commit date otherwise (add-history-tool D1), with the date
+/// and the subject of each, from one `rev-list` call (query-answer-economy
+/// D8). Merges stay: a merge can be the base of a later commit.
+pub fn walk_order(source: &Path, rev: &str) -> Result<Walk> {
+    let out = run_str(git(source).args([
+        "rev-list",
+        "--date-order",
+        "--reverse",
+        "--format=%H%x00%P%x00%cs%x00%s",
+        rev,
+        "--",
+    ]))?;
+    let mut w = Walk::default();
+    // git 2.31 has no `--no-commit-header`: skip the `commit <sha>` lines,
+    // which hold no NUL.
+    for l in out.lines().filter(|l| l.contains('\0')) {
+        let mut f = l.splitn(4, '\0');
+        let (sha, parents, date, subject) = (
+            f.next().unwrap_or_default(),
+            f.next().unwrap_or_default(),
+            f.next().unwrap_or_default(),
+            f.next().unwrap_or_default(),
+        );
+        w.order
+            .push((sha.to_owned(), parents.split_whitespace().map(str::to_owned).collect()));
+        w.meta.insert(
+            sha.to_owned(),
+            CommitMeta {
+                date: date.to_owned(),
+                subject: subject.to_owned(),
+            },
+        );
+    }
+    Ok(w)
 }
 
 /// Changed paths from `base` to `target` with pinned rename detection (D7

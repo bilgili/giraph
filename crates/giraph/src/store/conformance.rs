@@ -188,7 +188,7 @@ pub async fn same_reads_probing<R: GraphRead>(r: &mut R, oracle: &Graph, extra: 
     for text in texts.iter().take(12) {
         let probe: String = text.chars().take(2).collect();
         for t in [text.clone(), probe] {
-            for field in [Field::Qn, Field::Name] {
+            for field in [Field::Qn, Field::Name, Field::Any] {
                 for mode in [Match::Exact, Match::Prefix, Match::Substring] {
                     for (kinds, file_prefix, exclude_langs) in [
                         (vec![], None, vec![]),

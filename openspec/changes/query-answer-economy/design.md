@@ -94,7 +94,7 @@ Discarded: list the dependency paths that are files of the view. The check needs
 
 `NodeQuery::order_key` gets a rank before the QN: 0 when the name equals the query text, 1 when the name starts with it, 2 for every other match. The order is the rank, then the bytes of the QN, then the id. Both backends sort and cut by that key, so the request filters (`kinds`, `file_prefix`, `field`, `mode`) apply before the rank, and one read is enough.
 
-`GraphRead` gets `count_nodes(query)`, which counts the matches of a `NodeQuery` and stops at 10,000. When `limit` cuts the result, it carries `total`.
+`GraphRead` gets `count_nodes(query)`, which counts the matches of a `NodeQuery` and stops at the `limit` of that query. The tool asks with a limit of 10,000. When `limit` cuts the result, it carries `total`.
 
 Discarded: three reads (exact name, name prefix, the rest) and a merge. Each read must repeat the request filters, and the merge is a second owner of the order.
 
@@ -105,6 +105,10 @@ Discarded: three reads (exact name, name prefix, the rest) and a merge. Each rea
 A node row of the index store carries `lang`: the name of the language row of its file path, or the empty text. One owner computes it: `Node::lang()` in the graph model reads the registry with the path. The sqlite store writes it into a column when it writes the row. The memory store computes it from the path when a filter needs it, because its rows are the graph itself and a field there would change the graph format; the result is the same, because the language is a function of the path. The store schema version goes up from 1 to 2, so the server builds each sqlite store again; the store is a cache.
 
 `count_nodes` stops at the `limit` of its query. The tool passes 10,000. A fixed stop inside the store would make the count of the overlay wrong when the count of the base store stopped; with the limit as the stop, the overlay widens it by the number of removed nodes, as `find_nodes` does.
+
+The `lang` column depends on the row table of the binary that wrote it: a row can be behind a cargo feature, and a plugin can claim other extensions in another version. So the sqlite slot records a digest of the row table (the extraction inputs of the engine fingerprint). When a binary opens a slot with another digest, the slot has no revision, and the server builds it again. The schema version alone does not catch this, because it is a constant of the code.
+
+The memory store computes the language of a file one time for each read call, not one time for each node.
 
 `NodeQuery` gets `exclude_langs`. `find_nodes` and `count_nodes` leave out the nodes with one of those languages, except File and Folder nodes, before the cut. `edges_to_last` gets, for each name, an optional set of languages that the source node of the edge must have. The change `unproven-match-scope` uses that argument; it is part of this change so that the store contract changes once. The working overlay applies the same filters, with the language of the path of each working node.
 
@@ -132,6 +136,7 @@ No TLA+ model: this change adds argument checks, projections, and filters to rea
 - [A client that sends an extra argument now gets an error] → The error names the argument. `CHANGELOG.md` lists the change.
 - [The suffix rule of D2 can match more than one node] → The error lists the candidates, and `file`, `kind`, or `line` selects one.
 - [Step 2 of D2 is a scan of the QN column] → A substring search is the same scan today. The exact step runs first.
-- [The language of a row comes from the row table of the binary that wrote the store] → A binary with another row table has another store schema version, so it builds the store again.
+- [The language of a row comes from the row table of the binary that wrote the store] → The slot records a digest of the row table, and a binary with another row table builds the slot again (D7).
+- [An older binary and a newer binary that share one state directory build the store again at each open] → The store is a cache. The cost is one rebuild for each switch of binary.
 - [The data rule hides a JSON key that an agent wants] → `include_data: true`, a `kinds` list, or a `file_prefix` shows it.
 - [A `brief` hit has no id] → D2 makes the name, the file, and the line a reference.

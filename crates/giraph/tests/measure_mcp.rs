@@ -123,7 +123,8 @@ fn measure_tools_on_100k_nodes() {
                     ($r:expr) => {{
                         let mut r = $r;
                         let t = Instant::now();
-                        let p = query::search_nodes(&mut r, "f3", Field::Qn, Match::Substring, vec![], None, Some(50)).await.unwrap();
+                        let s = query::Search { text: "f3".into(), field: Field::Qn, mode: Match::Substring, kinds: vec![], file_prefix: None, include_data: true, limit: Some(50) };
+                        let (p, _) = query::search_nodes(&mut r, &s).await.unwrap();
                         search.push(t.elapsed());
                         assert_eq!(p.items.len(), 50);
                         let t = Instant::now();

@@ -47,6 +47,79 @@ pub trait LanguagePlugin: Sync {
     fn is_data(&self) -> bool {
         DATA_ROWS.contains(&self.name())
     }
+    /// The language family of this row (unproven-match-scope D1): its entry
+    /// in [`FAMILIES`], else its own name. Not an engine fingerprint input.
+    fn family(&self) -> &'static str {
+        FAMILIES
+            .iter()
+            .find(|(row, _)| *row == self.name())
+            .map_or(self.name(), |(_, f)| f)
+    }
+}
+
+/// Row name → language family (unproven-match-scope D1). A row that is not
+/// here is its own family.
+pub const FAMILIES: &[(&str, &str)] = &[
+    ("c", "c"),
+    ("cpp", "c"),
+    ("cuda", "c"),
+    ("javascript", "ecmascript"),
+    ("typescript", "ecmascript"),
+    ("tsx", "ecmascript"),
+    ("arkts", "ecmascript"),
+    ("vue", "ecmascript"),
+    ("svelte", "ecmascript"),
+    ("astro", "ecmascript"),
+    ("html", "ecmascript"),
+    ("qml", "ecmascript"),
+    ("java", "jvm"),
+    ("kotlin", "jvm"),
+    ("scala", "jvm"),
+    ("groovy", "jvm"),
+    ("csharp", "dotnet"),
+    ("fsharp", "dotnet"),
+    ("glsl", "shader"),
+    ("hlsl", "shader"),
+    ("slang", "shader"),
+    ("wgsl", "shader"),
+    ("rust", "rust"),
+    ("rustai", "rust"),
+    ("go", "go"),
+    ("templ", "go"),
+    ("php", "php"),
+    ("blade", "php"),
+    ("lua", "lua"),
+    ("luau", "lua"),
+    ("teal", "lua"),
+    ("fennel", "lua"),
+    ("erlang", "beam"),
+    ("elixir", "beam"),
+    ("gleam", "beam"),
+    ("cfml", "cfml"),
+    ("cfscript", "cfml"),
+    ("objectscript_routine", "objectscript"),
+    ("objectscript_udl", "objectscript"),
+    ("verilog", "verilog"),
+    ("systemverilog", "verilog"),
+];
+
+/// The family of the row of `path`; `""` for a path with no plugin.
+pub fn family_of_path(path: &str) -> &'static str {
+    registry().for_path(path).map_or("", |p| p.family())
+}
+
+/// The row names of `family`: its [`FAMILIES`] rows, else the family name
+/// itself (a row that is its own family, or `""`).
+pub fn family_rows(family: &str) -> Vec<String> {
+    let rows: Vec<String> = FAMILIES
+        .iter()
+        .filter(|(_, f)| *f == family)
+        .map(|(r, _)| (*r).to_owned())
+        .collect();
+    match rows.is_empty() {
+        true => vec![family.to_owned()],
+        false => rows,
+    }
 }
 
 /// The data rows (query-answer-economy D7), keyed by row name. A node of a
@@ -549,6 +622,38 @@ mod tests {
         assert_eq!(data("a.json"), Some(true));
         assert_eq!(data("a.py"), Some(false));
         assert_eq!(data("comp.vue"), Some(false));
+    }
+
+    /// unproven-match-scope D1: the scenarios "Family of a path" and "Row
+    /// with no shared family", and the row sets of a family.
+    #[test]
+    fn families_of_paths() {
+        assert_eq!(family_of_path("src/a.tsx"), "ecmascript");
+        assert_eq!(family_of_path("src/b.js"), "ecmascript");
+        assert_eq!(family_of_path("a.py"), "python");
+        assert_eq!(family_of_path("a.swift"), "swift");
+        assert_eq!(family_of_path("a.cpp"), family_of_path("a.h"));
+        assert_eq!(family_of_path("a.unknownext"), "");
+        assert_eq!(family_rows("python"), ["python"]);
+        assert_eq!(family_rows(""), [""]);
+        assert_eq!(family_rows("jvm"), ["java", "kotlin", "scala", "groovy"]);
+    }
+
+    /// unproven-match-scope D1: each name of the table is a registry row of
+    /// an `all-languages` build, and no family name is the name of a row
+    /// outside its family (a row that is its own family would join it).
+    #[cfg(feature = "all-languages")]
+    #[test]
+    fn family_rows_are_registry_rows() {
+        let names: Vec<&str> = registry().plugins().iter().map(|p| p.name()).collect();
+        for (row, _) in FAMILIES {
+            assert!(names.contains(row), "{row} is not a registry row");
+        }
+        for (_, family) in FAMILIES {
+            if let Some(p) = registry().named(family) {
+                assert_eq!(p.family(), *family, "row {family} is outside the family {family}");
+            }
+        }
     }
 
     #[test]

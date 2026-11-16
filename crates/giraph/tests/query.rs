@@ -37,11 +37,15 @@ async fn tools<R: GraphRead>(r: &mut R, g: &Graph) -> Vec<String> {
     let mut out = Vec::new();
     for id in &ids {
         out.push(format!("{:?}", query::get_node(r, Lookup::Id(*id)).await));
-        for unproven in [false, true] {
-            out.push(format!("{:?}", query::callers(r, id, unproven, Some(3)).await));
+        out.push(format!("{:?}", query::same_name(r, id).await));
+        for (unproven, cross) in [(false, false), (true, false), (true, true)] {
+            out.push(format!("{:?}", query::callers(r, id, unproven, cross, Some(3)).await));
             out.push(format!("{:?}", query::callees(r, id, unproven, Some(3)).await));
             for kinds in [&query::IMPACT_KINDS[..], &[EdgeKind::TypeRef], &[]] {
-                out.push(format!("{:?}", query::impact(r, id, kinds, unproven, Some(3)).await));
+                out.push(format!(
+                    "{:?}",
+                    query::impact(r, id, kinds, unproven, cross, Some(3)).await
+                ));
             }
         }
     }
@@ -172,9 +176,9 @@ fn callers_proven_then_unproven() {
     );
     block_on(async {
         let mut r = &g;
-        let proven = query::callers(&mut r, &f.id, false, None).await.unwrap();
+        let proven = query::callers(&mut r, &f.id, false, false, None).await.unwrap();
         assert_eq!(proven.items.iter().map(|h| h.edge.from).collect::<Vec<_>>(), [a.id]);
-        let all = query::callers(&mut r, &f.id, true, None).await.unwrap();
+        let all = query::callers(&mut r, &f.id, true, false, None).await.unwrap();
         let got: Vec<(NodeId, Option<Strength>)> = all
             .items
             .iter()
@@ -204,13 +208,13 @@ fn impact_depth_and_cap() {
     );
     block_on(async {
         let mut r = &g;
-        let two = query::impact(&mut r, &z.id, &query::IMPACT_KINDS, false, Some(2))
+        let two = query::impact(&mut r, &z.id, &query::IMPACT_KINDS, false, false, Some(2))
             .await
             .unwrap();
         let got: Vec<(&str, usize)> = two.hits.iter().map(|(n, d)| (n.qn.as_str(), *d)).collect();
         assert_eq!(got, [("a.y", 1), ("a.x", 2)]);
         assert!(!two.truncated);
-        let one = query::impact(&mut r, &z.id, &query::IMPACT_KINDS, false, Some(1))
+        let one = query::impact(&mut r, &z.id, &query::IMPACT_KINDS, false, false, Some(1))
             .await
             .unwrap();
         assert_eq!(one.hits.len(), 1);
@@ -226,7 +230,7 @@ fn impact_depth_and_cap() {
     let g = graph(&refs, edges);
     block_on(async {
         let mut r = &g;
-        let i = query::impact(&mut r, &hub.id, &query::IMPACT_KINDS, false, None)
+        let i = query::impact(&mut r, &hub.id, &query::IMPACT_KINDS, false, false, None)
             .await
             .unwrap();
         assert_eq!(i.hits.len(), query::IMPACT_MAX);
@@ -272,7 +276,7 @@ fn search_limit_and_unknown_node() {
         assert!(p.truncated);
         assert_eq!(total, Some(40));
         assert_eq!(p.items[0].qn, "s.g00");
-        let err = query::callers(&mut r, &NodeId([0xee; 16]), false, None)
+        let err = query::callers(&mut r, &NodeId([0xee; 16]), false, false, None)
             .await
             .unwrap_err();
         assert!(
@@ -375,7 +379,7 @@ fn impact_follows_name_targeted_bases() {
             v.sort();
             v
         };
-        let one = query::impact(&mut r, &t.id, &[EdgeKind::Implements], true, Some(1))
+        let one = query::impact(&mut r, &t.id, &[EdgeKind::Implements], true, false, Some(1))
             .await
             .unwrap();
         assert_eq!(hits(one), [("s.Sqlite".to_owned(), 1)]);
@@ -384,16 +388,17 @@ fn impact_follows_name_targeted_bases() {
             &t.id,
             &[EdgeKind::Implements, EdgeKind::Inherits],
             true,
+            false,
             Some(1),
         )
         .await
         .unwrap();
         assert_eq!(hits(both), [("o.Other".to_owned(), 1), ("s.Sqlite".to_owned(), 1)]);
-        let proven = query::impact(&mut r, &t.id, &[EdgeKind::Implements], false, Some(1))
+        let proven = query::impact(&mut r, &t.id, &[EdgeKind::Implements], false, false, Some(1))
             .await
             .unwrap();
         assert!(proven.hits.is_empty());
-        let calls = query::impact(&mut r, &t.id, &[EdgeKind::Calls], true, Some(1))
+        let calls = query::impact(&mut r, &t.id, &[EdgeKind::Calls], true, false, Some(1))
             .await
             .unwrap();
         assert!(calls.hits.is_empty());
@@ -478,7 +483,7 @@ fn impact_follows_type_refs_by_name() {
         };
         // USAGE by name joins only for CALLS, USAGE, or every kind, so the
         // call-name hit `other` is not a type reference.
-        let typed = query::impact(&mut r, &t.id, &[EdgeKind::TypeRef], true, Some(1))
+        let typed = query::impact(&mut r, &t.id, &[EdgeKind::TypeRef], true, false, Some(1))
             .await
             .unwrap();
         assert_eq!(
@@ -486,19 +491,19 @@ fn impact_follows_type_refs_by_name() {
             [("r.GraphRepo.open".to_owned(), 1), ("u.run".to_owned(), 1)]
         );
         // No name kind requested: no name read (an empty list reads every kind).
-        let imports = query::impact(&mut r, &t.id, &[EdgeKind::Imports], true, Some(1))
+        let imports = query::impact(&mut r, &t.id, &[EdgeKind::Imports], true, false, Some(1))
             .await
             .unwrap();
         assert!(imports.hits.is_empty());
-        let proven = query::impact(&mut r, &t.id, &[EdgeKind::TypeRef], false, Some(1))
+        let proven = query::impact(&mut r, &t.id, &[EdgeKind::TypeRef], false, false, Some(1))
             .await
             .unwrap();
         assert!(proven.hits.is_empty());
-        let calls = query::impact(&mut r, &t.id, &[EdgeKind::Calls], true, Some(1))
+        let calls = query::impact(&mut r, &t.id, &[EdgeKind::Calls], true, false, Some(1))
             .await
             .unwrap();
         assert_eq!(hits(calls), [("o.other".to_owned(), 1)]);
-        let all = query::impact(&mut r, &t.id, &[], true, Some(1)).await.unwrap();
+        let all = query::impact(&mut r, &t.id, &[], true, false, Some(1)).await.unwrap();
         assert_eq!(hits(all).len(), 3);
     });
 }

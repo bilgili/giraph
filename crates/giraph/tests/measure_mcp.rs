@@ -128,7 +128,7 @@ fn measure_tools_on_100k_nodes() {
                         search.push(t.elapsed());
                         assert_eq!(p.items.len(), 50);
                         let t = Instant::now();
-                        query::callers(&mut r, &hub, true, Some(50)).await.unwrap();
+                        query::callers(&mut r, &hub, true, false, Some(50)).await.unwrap();
                         callers.push(t.elapsed());
                     }};
                 }
@@ -244,7 +244,7 @@ fn measure_impact_1000_on_sqlite() {
         for _ in 0..5 {
             let mut r = sql.read(&slot()).await.unwrap();
             let t = Instant::now();
-            let i = query::impact(&mut r, &root.id, &query::IMPACT_KINDS, false, Some(3))
+            let i = query::impact(&mut r, &root.id, &query::IMPACT_KINDS, false, false, Some(3))
                 .await
                 .unwrap();
             runs.push(t.elapsed());

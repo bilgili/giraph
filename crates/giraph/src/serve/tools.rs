@@ -36,6 +36,7 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
     let kind = json!({"type": "string", "enum": Kind::ALL.map(Kind::as_str), "description": "a node kind"});
     let line = json!({"type": "integer", "minimum": 0, "description": "the first line of the node"});
     let hit_shape = json!({"enum": ["full", "names", "brief"], "default": "full"});
+    let cross_language = json!({"type": "boolean", "default": false, "description": "with include_unproven: also match edges from another language family"});
     // The node reference of query-answer-economy D2, plus `props`.
     let node_ref = |props: Value| {
         let mut v = json!({"id": id, "qn": {"type": "string", "description": "exact, or a suffix after a ."},
@@ -71,10 +72,10 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "callers",
-            "CALLS edges to a node (proven); with include_unproven, USAGE edges whose name matches (unproven). The node: id; or qn (as in get_node) with optional file, kind, and line, which must name one node; or file with kind Module or File. shape \"names\": {kind, id, name, file} of the caller (kind: the edge kind), plus to_name for USAGE. shape \"brief\": groups [{file, hits: [[name inside the file, first line]]}], [name, line, \"?\"] for USAGE, no ids; ask about a hit again with qn: name, file: its group, and line: its line (<module>: file with kind Module; <file>: file with kind File).",
+            "CALLS edges to a node (proven); with include_unproven, USAGE edges whose name matches (unproven) and whose source node is in a file of the language family of the node (for example C with C++, or Java with Kotlin); cross_language true also keeps the other languages. With include_unproven, same_name is the number of other nodes with the name, a kind of the same class (Function or Method, Class, Variable), and the same family; it stops at 100 and is absent when 0 or for a File, Folder, or Module node. The node: id; or qn (as in get_node) with optional file, kind, and line, which must name one node; or file with kind Module or File. shape \"names\": {kind, id, name, file} of the caller (kind: the edge kind), plus to_name for USAGE. shape \"brief\": groups [{file, hits: [[name inside the file, first line]]}], [name, line, \"?\"] for USAGE, no ids; ask about a hit again with qn: name, file: its group, and line: its line (<module>: file with kind Module; <file>: file with kind File).",
             obj(
                 node_ref(
-                    json!({"include_unproven": {"type": "boolean", "default": false}, "limit": limit, "shape": hit_shape}),
+                    json!({"include_unproven": {"type": "boolean", "default": false}, "cross_language": cross_language, "limit": limit, "shape": hit_shape}),
                 ),
                 &[],
             ),
@@ -91,10 +92,10 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "impact",
-            "The nodes that reach a node through reverse edges of the given kinds, with their smallest depth. The node as in callers; kind is a node kind, kinds are edge kinds. kinds absent: CALLS, INHERITS, IMPLEMENTS, IMPORTS; kinds []: every kind. With include_unproven, also through USAGE, INHERITS, IMPLEMENTS, and TYPE_REF edges that match the node name, for the kinds that kinds names (USAGE also for CALLS). The implementors of a trait: kinds [\"IMPLEMENTS\"], include_unproven true. In C#, the first base of a class is an INHERITS edge unless the same file defines that base as an interface, so name both kinds to list the implementors of a C# interface. The functions, methods, fields, and types that take, return, or hold a type: kinds [\"TYPE_REF\"], include_unproven true, depth 1; TYPE_REF edges are name-only, so without include_unproven that call is empty. shape \"full\" (default) gives each item as {depth, node} with every node field. shape \"names\" gives each item as {id, name, kind, file, depth}: use it for the affected symbols. shape \"files\" gives one item {file, depth, count} per file of the reached nodes (\"<dir>/\" for a folder), with their smallest depth and their number, by depth then file: use it for the paths of the affected files or tests. shape \"brief\": groups [{file, hits: [[name inside the file, first line, depth]]}], no ids. The 1,000-node limit applies before the grouping; when truncated is true, a count is a lower bound and a file can be absent.",
+            "The nodes that reach a node through reverse edges of the given kinds, with their smallest depth. The node as in callers; kind is a node kind, kinds are edge kinds. kinds absent: CALLS, INHERITS, IMPLEMENTS, IMPORTS; kinds []: every kind. With include_unproven, also through USAGE, INHERITS, IMPLEMENTS, and TYPE_REF edges that match the node name, for the kinds that kinds names (USAGE also for CALLS), from the language family of each node as in callers; cross_language true also keeps the other languages. One call reads at most 8,000 of these name edges; then the walk stops and truncated is true. same_name of the start node as in callers. The implementors of a trait: kinds [\"IMPLEMENTS\"], include_unproven true. In C#, the first base of a class is an INHERITS edge unless the same file defines that base as an interface, so name both kinds to list the implementors of a C# interface. The functions, methods, fields, and types that take, return, or hold a type: kinds [\"TYPE_REF\"], include_unproven true, depth 1; TYPE_REF edges are name-only, so without include_unproven that call is empty. shape \"full\" (default) gives each item as {depth, node} with every node field. shape \"names\" gives each item as {id, name, kind, file, depth}: use it for the affected symbols. shape \"files\" gives one item {file, depth, count} per file of the reached nodes (\"<dir>/\" for a folder), with their smallest depth and their number, by depth then file: use it for the paths of the affected files or tests. shape \"brief\": groups [{file, hits: [[name inside the file, first line, depth]]}], no ids. The 1,000-node limit applies before the grouping; when truncated is true, a count is a lower bound and a file can be absent.",
             obj(
                 node_ref(
-                    json!({"kinds": edge_kinds, "include_unproven": {"type": "boolean", "default": false},
+                    json!({"kinds": edge_kinds, "include_unproven": {"type": "boolean", "default": false}, "cross_language": cross_language,
                        "shape": {"enum": ["full", "names", "files", "brief"], "default": "full"},
                        "depth": {"type": "integer", "minimum": 1, "maximum": query::DEPTH_MAX, "default": query::DEPTH_DEFAULT}}),
                 ),
@@ -507,6 +508,15 @@ async fn hits_brief<R: GraphRead>(r: &mut R, p: &Page<Hit>, callees: bool) -> Re
     Ok(v)
 }
 
+/// `same_name` of an unproven `callers` or `impact` answer, in every shape
+/// (unproven-match-scope D5); absent when 0.
+async fn add_same_name<R: GraphRead>(r: &mut R, id: &NodeId, v: &mut Value) -> Result<()> {
+    if let Some(n) = query::same_name(r, id).await? {
+        v["same_name"] = json!(n);
+    }
+    Ok(())
+}
+
 fn counts_json(v: &[(EdgeKind, u64)]) -> Value {
     Value::Object(v.iter().map(|(k, n)| (k.as_str().to_owned(), json!(n))).collect())
 }
@@ -799,13 +809,17 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
             let limit = usize_arg(args, "limit")?;
             let p = match callees {
                 true => query::callees(r, &id, unproven, limit).await?,
-                false => query::callers(r, &id, unproven, limit).await?,
+                false => query::callers(r, &id, unproven, bool_arg(args, "cross_language", false)?, limit).await?,
             };
-            match shape {
-                HitShape::Full => Ok(page(&p, hit_json)),
-                HitShape::Names => Ok(page(&p, |h| hit_names_json(h, !callees))),
-                HitShape::Brief => hits_brief(r, &p, callees).await,
+            let mut v = match shape {
+                HitShape::Full => page(&p, hit_json),
+                HitShape::Names => page(&p, |h| hit_names_json(h, !callees)),
+                HitShape::Brief => hits_brief(r, &p, callees).await?,
+            };
+            if !callees && unproven {
+                add_same_name(r, &id, &mut v).await?;
             }
+            Ok(v)
         }
         "impact" => {
             let shape = match str_arg(args, "shape")?.as_deref() {
@@ -817,15 +831,21 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
             };
             let kinds = list_arg(args, "kinds", EdgeKind::parse)?.unwrap_or_else(|| query::IMPACT_KINDS.to_vec());
             let id = query::node_ref(r, ref_arg(args)?).await?;
+            let unproven = bool_arg(args, "include_unproven", false)?;
             let i = query::impact(
                 r,
                 &id,
                 &kinds,
-                bool_arg(args, "include_unproven", false)?,
+                unproven,
+                bool_arg(args, "cross_language", false)?,
                 usize_arg(args, "depth")?,
             )
             .await?;
-            impact_json(r, &i, shape).await
+            let mut v = impact_json(r, &i, shape).await?;
+            if unproven {
+                add_same_name(r, &id, &mut v).await?;
+            }
+            Ok(v)
         }
         "file_graph" => {
             let shape = match str_arg(args, "shape")?.as_deref() {

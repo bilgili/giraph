@@ -14,7 +14,7 @@ use std::fmt;
 use gg_extract::Kind;
 
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
-use crate::read::{self, COUNT_STOP, Dir, Field, GraphRead, Match, NodeQuery, last_segment};
+use crate::read::{self, COUNT_STOP, Dir, Field, GraphRead, LastName, Match, NodeQuery, last_segment};
 
 pub const LIMIT_DEFAULT: usize = 50;
 pub const LIMIT_MAX: usize = 500;
@@ -22,6 +22,9 @@ pub const DEPTH_DEFAULT: usize = 3;
 pub const DEPTH_MAX: usize = 8;
 /// `impact` visits at most this many nodes.
 pub const IMPACT_MAX: usize = 1_000;
+/// One `impact` call reads at most this many name-targeted edges over all
+/// depths (unproven-match-scope D4).
+pub const IMPACT_NAME_EDGES: usize = 8_000;
 
 #[derive(Debug)]
 pub enum Error {
@@ -130,19 +133,86 @@ async fn with_nodes<R: GraphRead>(
         .collect())
 }
 
-/// Edges of `kinds` whose `to_name` is `name` or ends with `.` + `name`
-/// (D13). The store reads them by [`last_segment`]; a `name` with a `.` has
-/// no such segment, so then the read is unlimited and the rule filters.
-async fn unproven_to<R: GraphRead>(r: &mut R, name: &str, kinds: &[EdgeKind], limit: usize) -> Result<Vec<Edge>> {
-    let plain = !name.contains('.');
-    let key = last_segment(name).to_owned();
-    let rows = r.edges_to_last(&[(key, None)], kinds, plain.then_some(limit)).await?;
-    let dotted = format!(".{name}");
+/// Whether the name target `to` matches the node name `name` (D13): equal,
+/// or ends with `.` + `name`.
+fn name_hit(to: &Target, name: &str) -> bool {
+    matches!(to, Target::Name(n) if n == name || n.strip_suffix(name).is_some_and(|p| p.ends_with('.')))
+}
+
+/// The language set of a [`LastName`].
+type LastLangs = Option<Vec<String>>;
+
+/// The `edges_to_last` entry of a target node (unproven-match-scope D2): the
+/// [`last_segment`] of its name, with the rows of the language family of its
+/// file, or any language with `cross_language`.
+fn last_name(n: &Node, cross_language: bool) -> LastName {
+    let langs = (!cross_language).then(|| gg_extract::plugin::family_rows(gg_extract::plugin::family_of_path(&n.file)));
+    (last_segment(&n.name).to_owned(), langs)
+}
+
+/// Edges of `kinds` whose `to_name` matches the name of `n` (D13), from a
+/// source node of the family of `n` unless `cross_language`. The store reads
+/// them by [`last_segment`] and applies the family before the limit; a name
+/// with a `.` has no such segment, so then the read is unlimited and the
+/// rule filters.
+async fn unproven_to<R: GraphRead>(
+    r: &mut R,
+    n: &Node,
+    cross_language: bool,
+    kinds: &[EdgeKind],
+    limit: usize,
+) -> Result<Vec<Edge>> {
+    let plain = !n.name.contains('.');
+    let rows = r
+        .edges_to_last(&[last_name(n, cross_language)], kinds, plain.then_some(limit))
+        .await?;
     Ok(rows
         .into_iter()
-        .filter(|e| matches!(&e.to, Target::Name(n) if n == name || n.ends_with(&dotted)))
+        .filter(|e| name_hit(&e.to, &n.name))
         .take(limit)
         .collect())
+}
+
+/// The kinds of a class of `same_name` (D5); none for a File, Folder, or
+/// Module node.
+fn name_class(k: Kind) -> &'static [Kind] {
+    match k {
+        Kind::Function | Kind::Method => &[Kind::Function, Kind::Method],
+        Kind::Class => &[Kind::Class],
+        Kind::Variable => &[Kind::Variable],
+        Kind::File | Kind::Folder | Kind::Module => &[],
+    }
+}
+
+/// `same_name` stops at this count (D5).
+pub const SAME_NAME_STOP: u64 = 100;
+
+/// The number of other nodes of the view with the name of `id`, a kind of
+/// its class, and a file of its language family (D5), stopped at
+/// [`SAME_NAME_STOP`]; `None` when it is 0 or the node has no class.
+pub async fn same_name<R: GraphRead>(r: &mut R, id: &NodeId) -> Result<Option<u64>> {
+    let n = node(r, id).await?;
+    let kinds = name_class(n.kind);
+    if kinds.is_empty() {
+        return Ok(None);
+    }
+    let q = NodeQuery {
+        text: n.name.clone(),
+        field: Field::Name,
+        mode: Match::Exact,
+        kinds: kinds.to_vec(),
+        file_prefix: None,
+        exclude_langs: vec![],
+        limit: 1_001,
+    };
+    let family = gg_extract::plugin::family_of_path(&n.file);
+    let count = r
+        .find_nodes(&q)
+        .await?
+        .iter()
+        .filter(|m| m.id != n.id && gg_extract::plugin::family_of_path(&m.file) == family)
+        .count() as u64;
+    Ok((count > 0).then_some(count.min(SAME_NAME_STOP)))
 }
 
 /// The data rows of `gg-extract` (query-answer-economy D7), as an
@@ -435,12 +505,14 @@ pub async fn get_node<R: GraphRead>(r: &mut R, lookup: Lookup) -> Result<Page<No
 }
 
 /// `CALLS` edges to `id`; with `include_unproven`, also the `USAGE` edges
-/// whose name matches the node name (D13). Edge order: canonical, so proven
-/// edges come first. Each hit carries the calling node.
+/// whose name matches the node name (D13), from the language family of the
+/// node unless `cross_language` (unproven-match-scope D2). Edge order:
+/// canonical, so proven edges come first. Each hit carries the calling node.
 pub async fn callers<R: GraphRead>(
     r: &mut R,
     id: &NodeId,
     include_unproven: bool,
+    cross_language: bool,
     limit: Option<usize>,
 ) -> Result<Page<Hit>> {
     let limit = clamp_limit(limit);
@@ -449,7 +521,7 @@ pub async fn callers<R: GraphRead>(
         .edges_to(&[Target::Node(*id)], &[EdgeKind::Calls], Some(limit + 1))
         .await?;
     if include_unproven {
-        edges.extend(unproven_to(r, &n.name, &[EdgeKind::Usage], limit + 1).await?);
+        edges.extend(unproven_to(r, &n, cross_language, &[EdgeKind::Usage], limit + 1).await?);
     }
     edges.sort();
     edges.truncate(limit + 1);
@@ -500,12 +572,16 @@ pub struct Impact {
 /// breadth first, at most `depth` steps and [`IMPACT_MAX`] nodes. A File or
 /// Module start adds every node of its partition to the start set. One
 /// capped `edges_to` batch per depth level (N3); a batch that hits its cap
-/// marks the result truncated.
+/// marks the result truncated. With `include_unproven`, also one
+/// `edges_to_last` batch per depth for the names of the frontier, each with
+/// the family of its node (unproven-match-scope D4), within one budget of
+/// [`IMPACT_NAME_EDGES`]; past it the walk stops, truncated.
 pub async fn impact<R: GraphRead>(
     r: &mut R,
     id: &NodeId,
     kinds: &[EdgeKind],
     include_unproven: bool,
+    cross_language: bool,
     depth: Option<usize>,
 ) -> Result<Impact> {
     let depth = clamp_depth(depth);
@@ -532,23 +608,58 @@ pub async fn impact<R: GraphRead>(
     .into_iter()
     .filter(|k| kinds.is_empty() || kinds.contains(k) || (*k == EdgeKind::Usage && kinds.contains(&EdgeKind::Calls)))
     .collect();
+    let mut budget = IMPACT_NAME_EDGES;
+    let mut stop = false;
     for d in 1..=depth {
-        if frontier.is_empty() || found.len() >= IMPACT_MAX {
+        if stop || frontier.is_empty() || found.len() >= IMPACT_MAX {
             break;
         }
         let cap = IMPACT_MAX - found.len() + 1;
         let targets: Vec<Target> = frontier.iter().map(|n| Target::Node(n.id)).collect();
-        let mut edges = r.edges_to(&targets, kinds, Some(cap)).await?;
+        let edges = r.edges_to(&targets, kinds, Some(cap)).await?;
         truncated |= edges.len() >= cap;
+        let mut next: BTreeSet<NodeId> = edges.iter().map(|e| e.from).filter(|f| !seen.contains(f)).collect();
         // An empty kind list reads every kind, so no name kind means no read.
         if include_unproven && !by_name.is_empty() {
+            // The frontier by the key of its names: (name, family rows).
+            let mut by_key: BTreeMap<String, Vec<(&str, LastLangs)>> = BTreeMap::new();
             for n in &frontier {
-                let u = unproven_to(r, &n.name, &by_name, cap).await?;
-                truncated |= u.len() >= cap;
-                edges.extend(u);
+                let (key, langs) = last_name(n, cross_language);
+                by_key.entry(key).or_default().push((&n.name, langs));
+            }
+            let names: BTreeSet<LastName> = by_key
+                .iter()
+                .flat_map(|(k, v)| v.iter().map(|(_, l)| (k.clone(), l.clone())))
+                .collect();
+            let names: Vec<LastName> = names.into_iter().collect();
+            let mut u = r.edges_to_last(&names, &by_name, Some(budget + 1)).await?;
+            if u.len() > budget {
+                u.truncate(budget);
+                truncated = true;
+                stop = true;
+            }
+            budget -= u.len();
+            // The read keeps an edge for some name of its key; the source
+            // node decides which frontier node it reaches (D4).
+            u.retain(|e| !seen.contains(&e.from) && !next.contains(&e.from));
+            let ids: Vec<NodeId> = u.iter().map(|e| e.from).collect::<BTreeSet<_>>().into_iter().collect();
+            let src: BTreeMap<NodeId, Node> = r.nodes(&ids).await?.into_iter().map(|n| (n.id, n)).collect();
+            for e in &u {
+                let Target::Name(to) = &e.to else { continue };
+                let lang = src.get(&e.from).map(Node::lang);
+                let hit = by_key.get(last_segment(to)).is_some_and(|v| {
+                    v.iter().any(|(name, langs)| {
+                        name_hit(&e.to, name)
+                            && langs
+                                .as_ref()
+                                .is_none_or(|ls| lang.is_some_and(|l| ls.iter().any(|x| x == l)))
+                    })
+                });
+                if hit {
+                    next.insert(e.from);
+                }
             }
         }
-        let next: BTreeSet<NodeId> = edges.iter().map(|e| e.from).filter(|f| !seen.contains(f)).collect();
         let mut level = Vec::new();
         for f in next {
             if found.len() >= IMPACT_MAX {

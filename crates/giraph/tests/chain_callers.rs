@@ -44,7 +44,7 @@ fn callers_find_a_call_through_a_pointer() {
         .unwrap()
         .block_on(async {
             let mut r = &g;
-            query::callers(&mut r, &bump, true, None).await.unwrap()
+            query::callers(&mut r, &bump, true, false, None).await.unwrap()
         });
     let mut callers: Vec<String> = page
         .items

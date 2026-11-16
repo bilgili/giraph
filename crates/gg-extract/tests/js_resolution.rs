@@ -1034,3 +1034,60 @@ fn one_line_bundle_extracts_in_linear_time() {
     let (small, large) = (time(2000), time(16000));
     assert!(large < 16.0 * small, "2000: {small:.3}s, 16000: {large:.3}s");
 }
+
+// ---- second re-check: N1 (the value of a declarator), N2 (redeclaration) ----
+
+/// N1: only a function or class value is the definition of a declarator. A
+/// call, a member, or a `bind` whose left end is a named function or class
+/// expression starts at the same byte, but its value is something else.
+#[cfg(feature = "lang-javascript")]
+#[test]
+fn declarator_value_must_be_the_definition() {
+    for (value, extra) in [
+        ("function f() { return 1; }()", ""),
+        ("class K { static s() {} }.s", ""),
+        ("function f() {}.bind(this)", ""),
+    ] {
+        let block = format!("function w() {{ const h = {value}; h(); }}\n{extra}");
+        assert_eq!(target(&[("a.js", &block)], "h"), None, "{block}");
+        let top = format!("const h = {value};\nfunction w() {{ h(); }}\n{extra}");
+        assert_eq!(target(&[("a.js", &top)], "h"), None, "{top}");
+    }
+}
+
+/// N1: the definitions pass gives a value in parentheses or a cast no
+/// definition (its declarator is a `Variable`), so the call stays unproven,
+/// as before the change.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn wrapped_declarator_value_has_no_definition() {
+    for value in ["(() => 1)", "(() => 1) as F", "(() => 1) satisfies F"] {
+        let block = format!("function w() {{ const h = {value}; h(); }}\n");
+        assert_eq!(target(&[("a.ts", &block)], "h"), None, "{block}");
+        let top = format!("const h = {value};\nfunction w() {{ h(); }}\n");
+        assert_eq!(target(&[("a.ts", &top)], "h"), None, "{top}");
+    }
+}
+
+/// N2: a name with two declarations proves only when each one owns the
+/// definition; `var h = function () {}` with `function h() {}` assigns at
+/// run time, so the call is unproven. The same in a block and through the
+/// implicit export. An overload set keeps its proof.
+#[test]
+fn redeclared_name_needs_every_declaration_to_own_it() {
+    if cfg!(feature = "lang-javascript") {
+        let top = "var h = function () {};\nfunction h() {}\nfunction g() { h(); }\n";
+        assert_eq!(target(&[("a.js", top)], "h"), None);
+        let block = "function g() { var h = function () {}; function h() {} h(); }\n";
+        assert_eq!(target(&[("a.js", block)], "h"), None);
+        let m = "var h = function () {};\nexport function h() {}\n";
+        let main = "import { h } from './m';\nfunction go() { h(); }\n";
+        assert_eq!(target(&[("main.js", main), ("m.js", m)], "h"), None);
+    }
+    if cfg!(feature = "lang-typescript") {
+        let a = "declare function f(a: string): void;\ndeclare function f(a: number): void;\nfunction g() { f(1); }\n";
+        assert_eq!(target(&[("a.ts", a)], "f").as_deref(), Some("a.ts:a.f"));
+        let block = "function g() { function f(a: number): void; function f(a: any) {} f(1); }\n";
+        assert_eq!(target(&[("b.ts", block)], "f").as_deref(), Some("b.ts:b.f"));
+    }
+}

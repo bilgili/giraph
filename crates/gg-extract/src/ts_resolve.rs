@@ -202,14 +202,16 @@ fn import_binding<'f>(f: &'f FileFacts, name: &str) -> Option<(&'f String, &'f O
 }
 
 /// How a top-level statement declares `name` (`javascript-resolver` D8):
-/// `None` when none does; `Some(true)` when one of them has its own
-/// definition with the top-level QN; `Some(false)` when every one lacks it
-/// (a function expression, a destructuring, a `declare const`). An
+/// `None` when none does; `Some(true)` when each of them has its own
+/// definition with the top-level QN; `Some(false)` when one lacks it (a
+/// function expression, a destructuring, a `declare const`). An
 /// object-literal method or a function nested in a function gets the
 /// top-level QN with no declaration.
 fn declared(f: &FileFacts, name: &str) -> Option<bool> {
+    // N2: every declaration must own it; `var h = function () {}` with
+    // `function h() {}` assigns another value at run time.
     f.es_namespace.iter().fold(None, |acc, n| match n {
-        EsNsFact::Decl { name: d, own } if d == name => Some(acc == Some(true) || *own),
+        EsNsFact::Decl { name: d, own } if d == name => Some(acc.unwrap_or(true) && *own),
         _ => acc,
     })
 }

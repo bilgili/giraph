@@ -62,3 +62,10 @@
 
   The fix loses no edge of `e338f91`. Each of the 8 new edges is a call in an object-literal member that wraps its imported namesake (m2).
 - [x] 7.9 Run the four checks.
+
+## 8. Second re-check fixes (re-check of `f698527`)
+
+- [x] 8.1 Write the probes first: a declarator value that is a call, a member, or a `bind` of a named function or class expression, in a block and at the top level; a value in parentheses or a cast; a name with a function declaration and an assignment, at the top level, in a block, and through the implicit export; an overload set.
+- [x] 8.2 Take the definition of a declarator only from a value of the kind `arrow_function`, `function_expression`, `generator_function`, or `class` (N1).
+- [x] 8.3 Prove a module name only when each declaration owns the definition; merge two declarations of one block the same way; give a non-kept overload signature no fact (N2).
+- [x] 8.4 Measure the three repositories against the build of `f698527`, and run the four checks.

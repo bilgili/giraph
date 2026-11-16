@@ -316,7 +316,7 @@ fn stmt_decls(ctx: &ExtractCtx, stmt: Node, types: bool, out: &mut Vec<(String, 
                     continue;
                 };
                 if pat.kind() == "identifier" {
-                    let qn = v.child_by_field_name("value").and_then(def);
+                    let qn = v.child_by_field_name("value").and_then(value_node).and_then(def);
                     out.push((node_text(pat, ctx.src), qn));
                     continue;
                 }
@@ -325,6 +325,10 @@ fn stmt_decls(ctx: &ExtractCtx, stmt: Node, types: bool, out: &mut Vec<(String, 
                 out.extend(names.into_iter().map(|n| (n, None)));
             }
         }
+        // A signature of an overload set that is not the kept member has no
+        // definition; it declares the same function, so it is no statement of
+        // its own (`javascript-resolver` N2).
+        "function_signature" if def(d).is_none() => {}
         "function_declaration"
         | "generator_function_declaration"
         | "function_signature"
@@ -336,6 +340,19 @@ fn stmt_decls(ctx: &ExtractCtx, stmt: Node, types: bool, out: &mut Vec<(String, 
         }
         _ => {}
     }
+}
+
+/// The node of a declarator value that is itself a function or class value
+/// (`javascript-resolver` N1). A call or a member access whose left end is a
+/// named function or class expression starts at the same byte, but holds
+/// another value. A value in parentheses or a cast has no definition of its
+/// own (the definitions pass gives the declarator a `Variable`).
+fn value_node(v: Node) -> Option<Node> {
+    matches!(
+        v.kind(),
+        "arrow_function" | "function_expression" | "generator_function" | "class"
+    )
+    .then_some(v)
 }
 
 /// The names that the statements of a block (a function body and a
@@ -352,7 +369,21 @@ fn block_decls(ctx: &ExtractCtx, walk: &mut Walk, block: Node) {
     for s in block.named_children(&mut c) {
         stmt_decls(ctx, s, false, &mut out);
     }
+    // N2: a name that the block declares twice (`var h = ..; function h()
+    // {}`) carries a definition only when each declaration has that one.
+    let mut merged: Vec<(String, Option<String>)> = Vec::new();
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (n, qn) in out {
+        match at.get(&n) {
+            Some(&i) if merged[i].1 != qn => merged[i].1 = None,
+            Some(_) => {}
+            None => {
+                at.insert(n.clone(), merged.len());
+                merged.push((n, qn));
+            }
+        }
+    }
+    for (n, qn) in merged {
         walk.bind_decl(n, qn);
     }
 }

@@ -5,19 +5,22 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use common::{Env, WAIT, write};
+use common::{Env, WAIT, wait_until, write};
 use serde_json::{Value, json};
 
 struct Mcp {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Receiver<Value>,
+    /// Responses read but not asked for yet, by id.
+    seen: HashMap<i64, Value>,
 }
 
 impl Mcp {
@@ -46,7 +49,12 @@ impl Mcp {
             }
         });
         let stdin = child.stdin.take();
-        Mcp { child, stdin, lines }
+        Mcp {
+            child,
+            stdin,
+            lines,
+            seen: HashMap::new(),
+        }
     }
 
     fn send_raw(&mut self, bytes: &[u8]) {
@@ -65,14 +73,23 @@ impl Mcp {
         self.lines.recv_timeout(timeout).ok()
     }
 
-    /// The response with `id`, skipping notifications.
-    fn response(&self, id: i64) -> Value {
-        loop {
-            let v = self.next(WAIT).unwrap_or_else(|| panic!("no response {id}"));
-            if v["id"] == json!(id) {
-                return v;
+    /// The response with `id`, skipping notifications. Responses to other
+    /// ids wait in `seen`: the server may answer pipelined calls in any order.
+    fn response(&mut self, id: i64) -> Value {
+        self.responses(&[id]).remove(&id).unwrap()
+    }
+
+    /// The responses with `ids`, in any order of arrival.
+    fn responses(&mut self, ids: &[i64]) -> HashMap<i64, Value> {
+        while !ids.iter().all(|i| self.seen.contains_key(i)) {
+            let v = self
+                .next(WAIT)
+                .unwrap_or_else(|| panic!("no responses {ids:?}; got {:?}", self.seen));
+            if let Some(i) = v["id"].as_i64() {
+                self.seen.insert(i, v);
             }
         }
+        ids.iter().map(|i| (*i, self.seen.remove(i).unwrap())).collect()
     }
 
     fn handshake(&mut self) -> Value {
@@ -219,6 +236,7 @@ fn ping_during_a_call_cancel_and_deadline() {
     );
     m.send(json!({"jsonrpc": "2.0", "id": 13, "method": "ping"}));
     assert_eq!(m.response(13)["id"], json!(13));
+    assert!(!m.seen.contains_key(&12), "a cancelled call gets no response");
     while let Some(v) = m.next(Duration::from_secs(4)) {
         assert_ne!(v["id"], json!(12), "a cancelled call gets no response: {v}");
     }
@@ -301,7 +319,7 @@ fn only_the_mcp_command_builds_a_runtime() {
 
 /// `giraph mcp <args>` in `dir`, after the handshake, with its standard
 /// error in `<tmp>/mcp.err`.
-fn closed(e: &Env, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (Mcp, PathBuf) {
+fn started(e: &Env, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (Mcp, PathBuf) {
     let log = e.root().join("mcp.err");
     let err = std::fs::File::create(&log).unwrap();
     let mut a = vec!["mcp"];
@@ -347,7 +365,7 @@ fn closed_in_a_directory_that_is_not_a_git_worktree() {
     let e = Env::new();
     let dir = e.root().join("plain");
     std::fs::create_dir(&dir).unwrap();
-    let (mut m, log) = closed(&e, &dir, &["--store", "memory:"], &[]);
+    let (mut m, log) = started(&e, &dir, &["--store", "memory:"], &[]);
     m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
     let list = m.response(1);
     let names: Vec<&str> = list["result"]["tools"]
@@ -372,7 +390,7 @@ fn closed_in_a_directory_that_is_not_a_git_worktree() {
 fn init_during_the_session_opens_the_graph() {
     let e = Env::new();
     let src = uninitialized(&e);
-    let (mut m, log) = closed(&e, &src, &["--store", "memory:"], &[]);
+    let (mut m, log) = started(&e, &src, &["--store", "memory:"], &[]);
     m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
     assert!(m.response(1)["result"]["tools"].is_array());
     assert_names_init(&m.call(2, "graph_status", json!({})), &src);
@@ -393,30 +411,88 @@ fn two_calls_share_one_open() {
     let e = Env::new();
     let src = uninitialized(&e);
     let pause = [("GIRAPH_MCP_OPEN_PAUSE_MS", "1500")];
-    let (mut m, log) = closed(&e, &src, &["--store", "memory:"], &pause);
+    let (mut m, log) = started(&e, &src, &["--store", "memory:"], &pause);
     e.init(&src);
     m.send(status_call(1));
     m.send(status_call(2));
-    for id in [1, 2] {
-        let r = m.response(id);
-        assert_eq!(r["result"]["isError"], json!(false), "{r}");
+    for (id, r) in m.responses(&[1, 2]) {
+        assert_eq!(r["result"]["isError"], json!(false), "{id}: {r}");
     }
     assert_eq!(opened_lines(&log), 1);
 }
 
-/// Spec requirement: `ping` gets its answer while an open runs.
+/// Spec requirement: `ping` gets its answer while an open runs. The pause
+/// sleeps inside the blocking closure of the open (D2 step 9), so this test
+/// fails when that work runs on the runtime thread.
 #[test]
 fn ping_during_a_paused_open() {
     let e = Env::new();
     let src = uninitialized(&e);
     let pause = [("GIRAPH_MCP_OPEN_PAUSE_MS", "3000")];
-    let (mut m, _log) = closed(&e, &src, &["--store", "memory:"], &pause);
+    let (mut m, _log) = started(&e, &src, &["--store", "memory:"], &pause);
     e.init(&src);
     m.send(status_call(1));
+    std::thread::sleep(Duration::from_millis(500));
+    let t0 = std::time::Instant::now();
     m.send(json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}));
     let first = m.next(WAIT).unwrap();
     assert_eq!(first["id"], json!(2), "ping answers before the open ends: {first}");
+    assert!(
+        t0.elapsed() < Duration::from_millis(1500),
+        "ping waited for the open: {:?}",
+        t0.elapsed()
+    );
     assert_eq!(m.response(1)["result"]["isError"], json!(false));
+}
+
+/// A deadline during a late open drops only the calls; the open finishes,
+/// and a later call runs on it (D2 step 7).
+#[test]
+fn deadline_during_a_late_open() {
+    let e = Env::new();
+    let src = uninitialized(&e);
+    let env = [("GIRAPH_MCP_OPEN_PAUSE_MS", "3000"), ("GIRAPH_MCP_DEADLINE_SECS", "1")];
+    let (mut m, log) = started(&e, &src, &["--store", "memory:"], &env);
+    e.init(&src);
+    m.send(status_call(1));
+    m.send(status_call(2));
+    for (id, r) in m.responses(&[1, 2]) {
+        assert_eq!(error_text(&r), "timed out", "{id}");
+    }
+    assert!(wait_until(WAIT, || opened_lines(&log) == 1), "the open finished");
+    let st = m.call(3, "graph_status", json!({}));
+    assert_eq!(st["result"]["isError"], json!(false), "{st}");
+    assert_eq!(opened_lines(&log), 1);
+}
+
+/// D2 step 8: a closed standard error does not fail a late open.
+#[test]
+fn late_open_with_a_closed_stderr() {
+    let e = Env::new();
+    let src = uninitialized(&e);
+    let mut m = Mcp::spawn(&e, &src, &["mcp", "--store", "memory:"], &[], Stdio::piped());
+    m.handshake();
+    drop(m.child.stderr.take());
+    e.init(&src);
+    for id in [1, 2] {
+        let st = m.call(id, "graph_status", json!({}));
+        assert_eq!(st["result"]["isError"], json!(false), "{st}");
+    }
+}
+
+/// D4: a start with a graph repository logs `serving` and one `opened`.
+#[test]
+fn start_with_a_graph_logs_serving() {
+    let e = Env::new();
+    let src = source(&e);
+    let (mut m, log) = started(&e, &src, &["--store", "memory:"], &[]);
+    assert_eq!(m.call(1, "graph_status", json!({}))["result"]["isError"], json!(false));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains(&format!("giraph mcp: serving {}", src.display())),
+        "{text}"
+    );
+    assert_eq!(opened_lines(&log), 1);
 }
 
 /// Spec scenario "Failed open": the marker exists, but the store URL in the
@@ -425,11 +501,16 @@ fn ping_during_a_paused_open() {
 fn failed_open_is_tried_again() {
     let e = Env::new();
     let src = uninitialized(&e);
-    let (mut m, log) = closed(&e, &src, &[], &[]);
-    e.init(&src);
+    let (mut m, log) = started(&e, &src, &[], &[]);
+    let graph = e.init(&src);
     e.git(&src, &["config", "giraph.indexUrl", "postgres://u:secret@localhost/db"]);
     let text = error_text(&m.call(1, "graph_status", json!({}))).to_owned();
-    assert!(text.contains("giraph init") && text.contains("password"), "{text}");
+    let want = format!("graph repository {} did not open: ", graph.display());
+    assert!(
+        text.starts_with(&want) && text.contains("password") && text.ends_with("; call the tool again"),
+        "{text}"
+    );
+    assert!(!text.contains("giraph init"), "{text}");
     e.git(&src, &["config", "--unset", "giraph.indexUrl"]);
     let st = m.call(2, "graph_status", json!({}));
     assert_eq!(st["result"]["isError"], json!(false), "{st}");
@@ -444,6 +525,10 @@ fn bad_store_url_ends_the_process_at_the_start() {
     std::fs::create_dir(&dir).unwrap();
     let out = e.giraph(&dir, &["mcp", "--store", "bogus:"], &[]);
     assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("bogus:"), "{err}");
+    let out = e.giraph(&dir, &["mcp"], &[("GIRAPH_INDEX_URL", "bogus:")]);
+    assert!(!out.status.success(), "a bad GIRAPH_INDEX_URL ends the start");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("bogus:"), "{err}");
 }

@@ -26,15 +26,27 @@ The server reads the graph repository and never writes it. It takes no graph loc
 
 ### Start without a graph repository
 
-The server also starts in a directory that has no graph repository, and in a directory that is not a git worktree. Thus a user-level MCP configuration works in each repository. In that state, the server answers `initialize`, `ping`, and `tools/list`. Each tool call gives a tool error with this text:
+The server also starts in a directory that has no graph repository, and in a directory that is not a git worktree. Thus a user-level MCP configuration works in each repository. In that state, the server answers `initialize`, `ping`, and `tools/list`. `tools/list` gives the tools that need no vector store.
 
-```text
-no graph repository for <directory>: run "giraph init" there, then call the tool again (<cause>)
-```
+For each tool call in that state, the server looks for the graph repository again. When it finds one, it opens it and runs the tool. You do not restart the client after `giraph init`. After the first successful open, the server stays open until it stops. When an open fails, the tool call gives a tool error, and the next tool call tries again. The error has one of two texts:
 
-For each tool call in that state, the server looks for the graph repository again. When it finds one, it opens it and runs the tool. You do not restart the client after `giraph init`. After the first successful open, the server stays open until it stops. When an open fails, the next tool call tries again.
+- No graph repository is found (no `giraph.graphRepo` key, or a git error, such as a directory that is not a git worktree):
 
-A bad `--store` value, a bad `GIRAPH_INDEX_URL` value, or a bad `--vectors` value still stops the server at the start.
+  ```text
+  no graph repository for <directory>: run "giraph init" there, then call the tool again (<cause>)
+  ```
+
+- The graph repository is found, but it or its index store does not open:
+
+  ```text
+  graph repository <path> did not open: <cause>; call the tool again
+  ```
+
+In that state, the repository error replaces the check of the tool name and of the arguments (see "Tool arguments"). The server does not know the tools and their input schemas before it opens. So a call with an unknown tool or an unknown argument also gets the repository error. After the open, the check applies as usual.
+
+A deadline or a cancel ends the tool call, but not the open. The open runs to its end, and the next tool call uses the open server.
+
+A bad `--store` value, a bad `GIRAPH_INDEX_URL` value, or a bad `--vectors` value still stops the server at the start. A `giraph.indexUrl` that holds a password stops the server at the start when the graph repository exists. After a late open, the same value gives the second error text, and the next tool call tries again.
 
 An open after the start gives no `semantic_search` tool, also when a vector store URL is set. To get `semantic_search`, restart the server after `giraph init`.
 
@@ -43,7 +55,7 @@ At the start, the server writes one of these lines to standard error:
 - `giraph mcp: serving <source worktree>`
 - `giraph mcp: no graph repository for <directory>; tools return an error until "giraph init"`
 
-For each successful open, it writes `giraph mcp: opened <graph repository>`.
+For each successful open, also the open at the start, it writes `giraph mcp: opened <graph repository>`. A failed write to standard error, for example a closed pipe, does not stop the open.
 
 ## Tools
 
@@ -62,7 +74,7 @@ For each successful open, it writes `giraph mcp: opened <graph repository>`.
 
 ## Tool arguments
 
-Each tool accepts only the arguments of its input schema. Each input schema has `additionalProperties: false`. An argument name that the schema does not define gives the tool error `unknown argument <name>; valid arguments: <names>`, with the names in alphabetical order. The tool does not run. A known argument with the value `null` counts as absent. The rule applies to every tool, `commit_changes`, `history`, `graph_status`, and `semantic_search` included.
+Each tool accepts only the arguments of its input schema. Each input schema has `additionalProperties: false`. An argument name that the schema does not define gives the tool error `unknown argument <name>; valid arguments: <names>`, with the names in alphabetical order. The tool does not run. A known argument with the value `null` counts as absent. The rule applies to every tool, `commit_changes`, `history`, `graph_status`, and `semantic_search` included. With no graph repository, the repository error comes first (see "Start without a graph repository").
 
 ## Node reference
 

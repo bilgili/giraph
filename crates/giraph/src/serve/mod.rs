@@ -178,7 +178,7 @@ impl Server {
             Ok(s) => (s, None),
             Err(e) => {
                 let why = format!("index store {url} not usable ({e}); using memory: for this session");
-                eprintln!("giraph mcp: {why}");
+                log(format_args!("{why}"));
                 (
                     connect(&StoreUrl::Memory, &opts, &default_dir)
                         .await
@@ -208,7 +208,6 @@ impl Server {
             semantic,
         };
         server.prune_slots().await;
-        eprintln!("giraph mcp: opened {}", server.repo.path.display());
         Ok(server)
     }
 
@@ -488,14 +487,16 @@ impl Session {
         }
         match crate::repo::marker::open(cwd) {
             Ok(Some(repo)) => {
-                eprintln!("giraph mcp: serving {}", repo.source.display());
-                Ok(Session::opened(Server::open_flags(repo, flag, vectors, model).await?))
+                log(format_args!("serving {}", repo.source.display()));
+                let server = Server::open_flags(repo, flag, vectors, model).await?;
+                log_opened(&server);
+                Ok(Session::opened(server))
             }
             Ok(None) | Err(_) => {
-                eprintln!(
-                    "giraph mcp: no graph repository for {}; tools return an error until \"giraph init\"",
+                log(format_args!(
+                    "no graph repository for {}; tools return an error until \"giraph init\"",
                     cwd.display()
-                );
+                ));
                 Ok(Session {
                     cwd: cwd.to_path_buf(),
                     flag: flag.map(str::to_owned),
@@ -529,22 +530,34 @@ impl Session {
         server.call(name, args).await
     }
 
-    /// D2 steps 2 to 5. The open runs in its own task, so a deadline or a
+    /// D2 steps 2 to 8. The open runs in its own task, so a deadline or a
     /// cancel of this call leaves it running. `get_or_try_init` runs one open
     /// at a time, and a waiter reads the cell again when it gets the lock, so
     /// it never opens a second time. A failed open leaves the cell empty.
     async fn open(&self) -> Result<Arc<Server>, ToolError> {
         let (cell, cwd, flag) = (self.server.clone(), self.cwd.clone(), self.flag.clone());
-        tokio::spawn(async move { cell.get_or_try_init(|| open_late(cwd, flag)).await.cloned() })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
-            .map_err(|e| {
-                ToolError(format!(
-                    "no graph repository for {}: run \"giraph init\" there, then call the tool again ({e})",
-                    self.cwd.display()
-                ))
-            })
+        tokio::spawn(async move {
+            let mut installed = false;
+            let s = cell
+                .get_or_try_init(|| async {
+                    let r = open_late(cwd, flag).await;
+                    installed = r.is_ok();
+                    r
+                })
+                .await?;
+            // Outside the init future: a failed write cannot undo the install.
+            if installed {
+                log_opened(s);
+            }
+            Ok(s.clone())
+        })
+        .await
+        .unwrap_or_else(|e| {
+            Err(format!(
+                "the open of the graph repository failed: {e}; call the tool again"
+            ))
+        })
+        .map_err(ToolError)
     }
 
     /// Closes the store of the open server; a closed session has none.
@@ -555,23 +568,55 @@ impl Session {
     }
 }
 
-/// A late open (D2 step 3): the marker read on the blocking pool, then the
-/// server with no vector store (D3).
+/// A late open (D2 steps 3, 5, 9): the marker read on the blocking pool, then
+/// the server with no vector store (D3). The error is the tool error text.
 async fn open_late(cwd: PathBuf, flag: Option<String>) -> Result<Arc<Server>, String> {
-    // Test seam (D5): holds the cell lock, live only with `test-seams`.
-    #[cfg(feature = "test-seams")]
-    if let Some(ms) = std::env::var("GIRAPH_MCP_OPEN_PAUSE_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-    {
-        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-    }
-    let repo = tokio::task::spawn_blocking(move || crate::repo::marker::open(&cwd))
+    let dir = cwd.clone();
+    let repo = tokio::task::spawn_blocking(move || {
+        // Test seam (D5, D2 step 9): inside the blocking closure, so a test
+        // of `ping` during the pause fails if this work moves onto the
+        // runtime thread. Live only with `test-seams`.
+        #[cfg(feature = "test-seams")]
+        if let Some(ms) = std::env::var("GIRAPH_MCP_OPEN_PAUSE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        crate::repo::marker::open(&cwd)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r.map_err(|e| e.to_string()))
+    .and_then(|r| r.ok_or_else(|| format!("no {} key", crate::repo::marker::GRAPH_REPO_KEY)))
+    .map_err(|e| {
+        format!(
+            "no graph repository for {}: run \"giraph init\" there, then call the tool again ({e})",
+            dir.display()
+        )
+    })?;
+    let path = repo.path.clone();
+    Server::open_with(repo, flag.as_deref(), None)
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no {} key", crate::repo::marker::GRAPH_REPO_KEY))?;
-    Server::open_with(repo, flag.as_deref(), None).await.map(Arc::new)
+        .map(Arc::new)
+        .map_err(|e| {
+            format!(
+                "graph repository {} did not open: {e}; call the tool again",
+                path.display()
+            )
+        })
+}
+
+/// A log line on standard error. A failed write (a closed pipe) is ignored,
+/// so it never fails the open (D2 step 8).
+fn log(line: std::fmt::Arguments) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "giraph mcp: {line}");
+}
+
+/// The D4 line for one successful install.
+fn log_opened(s: &Server) {
+    log(format_args!("opened {}", s.repo.path.display()));
 }
 
 /// An open session for the source worktree at `source`.

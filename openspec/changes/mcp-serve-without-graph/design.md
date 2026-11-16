@@ -42,8 +42,12 @@ Discarded: the state in `protocol.rs`. The module comment of `protocol.rs` says 
 2. Else the session calls `get_or_try_init` on the cell. The cell runs at most one open at a time. A call that waited reads the cell again when the wait ends, so it never starts a second open after a successful one.
 3. The open runs as a detached task. Its synchronous parts (`marker::open`, the config read, the host name) run on the blocking pool. A deadline or a cancel of the tool call that started the open does not stop it.
 4. The cell gets a server only after the open succeeds. A failed open leaves the cell empty, and the next tool call tries again.
-5. When the open fails, the answer is a result with `isError` true and the text `no graph repository for <cwd>: run "giraph init" there, then call the tool again (<error text>)`.
-6. The cell is not locked while a tool runs.
+5. When the open fails, the answer is a result with `isError` true. When no graph repository is found (no marker, or a git error), the text is `no graph repository for <cwd>: run "giraph init" there, then call the tool again (<error text>)`. When the marker is found and the open of the repository or the store fails, the text is `graph repository <path> did not open: <error text>; call the tool again`.
+6. In the closed state the repository error replaces the check of the tool name and of the arguments: the server cannot know the tools and their schemas before it is open.
+7. A deadline or a cancel drops only the wait of the caller. The open task still runs to its end and can install the server. A task whose caller ended while the task waited for the lock still runs its open when it gets the lock. The model `design.tla` has this split of caller and task.
+8. The `opened` log line comes from `Session` after `get_or_try_init` returns, and a failure to write it does not fail the open.
+9. The synchronous parts of the open run on the blocking pool: `marker::open`, the git config read, the host name, the list of linked worktrees, and the file work of the slot prune (`slots()`, the removal of stale slot files). The test pause seam sleeps inside that blocking closure, so a test of `ping` during the pause fails when that work moves to the runtime thread.
+10. The cell is not locked while a tool runs.
 
 The session never leaves the open state.
 
@@ -72,11 +76,12 @@ The server writes one line to standard error at the start: `giraph mcp: serving 
 
 ## TLA+ model
 
-`design.tla` and `design.cfg` model D2: the cell, a marker that an outside process can create at any step, three concurrent tool calls, one open that can fail, and one call that can be aborted. The design review wrote the model and ran TLC: 22,678 states, 6,794 distinct states, depth 30.
+`design.tla` models D2 as the code does it. Each tool call has two parts: the caller (the request future) and the open task (the detached `get_or_try_init` task). A deadline or a cancel ends only the caller. The task of an aborted caller (an orphan) keeps the lock and can install the server. A queued orphan still runs its open when it gets the lock (D2 step 7). The model also has the cell, a marker that an outside process can create at any step, an open that can fail one time, and two aborts.
 
-- Invariants that hold: `TypeOK`, `AtMostOneStore`, `OpenOnce`, `NoToolInClosed`, `NoMarkerNoOpen`.
-- Temporal properties that hold, with weak fairness on the server steps and strong fairness on the lock: `NeverBackToClosed` and `LaterCallsRun`.
-- `LaterCallsRun` needs the assumption that an open succeeds after a finite number of failures.
+- `design.cfg`: 3 calls and 5 tasks. TLC checks the invariants `TypeOK`, `AtMostOneStore`, `OpenOnce`, `NoToolInClosed`, and `NoMarkerNoOpen`, and the property `NeverBackToClosed`. Result: no error, 100,276,071 states, 19,678,981 distinct states, depth 48.
+- `design-live.cfg`: 2 calls and 4 tasks. TLC checks the same invariants and the properties `NeverBackToClosed` and `LaterCallsRun`, with weak fairness on the server steps and strong fairness on the lock. Result: no error, 1,463,734 states, 389,253 distinct states, depth 38.
+- `LaterCallsRun` needs the assumption that an open succeeds after a finite number of failures and aborts.
+- The model has the invariant `NoOrphanHoldsLock` (a lock holder always has a live caller). It is no property of the design: a TLC run with only that invariant finds a violation in 5 steps. That trace shows the orphan state of D2 step 7.
 
 The first draft of this design said only that "one lock guards the check and the open". The model of that weaker text (the state is not read again after the lock) violates `AtMostOneStore` at depth 13: the second call waits, the first call opens and releases the lock, and the second call opens again. Steps 2 and 4 of D2 are the result.
 

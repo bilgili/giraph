@@ -462,7 +462,13 @@ The server also starts with no graph repository, and in a directory that is not 
 
 **Output.** Standard output holds only protocol messages. Standard error holds logs.
 
-**Exit status.** 0 when standard input closes. 1 for a startup error: an unknown store URL or a refused URL. A missing graph repository is no startup error. 2 for a wrong command line.
+**Exit status.** 0 when standard input closes. 2 for a wrong command line. 1 for a startup error:
+
+- A bad `--store` value or a bad `GIRAPH_INDEX_URL` value.
+- With the feature `embed`, a bad `--vectors` value.
+- An open that fails at the start when the graph repository exists. An example is a `giraph.indexUrl` that holds a password.
+
+A missing graph repository is no startup error. The server then starts with no graph repository. An open after the start that fails is no startup error either: it is a tool error, and the next tool call tries again. So a `giraph.indexUrl` with a password stops the server when the graph repository exists at the start. After `giraph init` during the session, the same value gives a tool error.
 
 **Side effects.** With the default store, the server creates `<graph common dir>/giraph/index/` with mode 0700. It writes the SQLite files for the slot of the worktree there (`main.sqlite` for the main worktree). The index store is a cache. You can delete it.
 

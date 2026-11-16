@@ -829,6 +829,29 @@ pub(crate) fn check_files(db: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The slot files in `dir` with the newest modification time of each.
+fn slot_files(dir: &Path, ns: &str) -> Result<Vec<(SlotKey, SystemTime)>> {
+    let mut out = Vec::new();
+    let rd = std::fs::read_dir(dir).map_err(|e| Error::Backend(e.to_string()))?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(worktree) = name.strip_suffix(".sqlite") else {
+            continue;
+        };
+        let used = side_files(&entry.path())
+            .iter()
+            .filter_map(|p| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok())
+            .max()
+            .unwrap_or(UNIX_EPOCH);
+        let key = SlotKey {
+            ns: ns.to_owned(),
+            worktree: worktree.to_owned(),
+        };
+        out.push((key, used));
+    }
+    Ok(out)
+}
+
 fn remove_files(db: &Path) -> Result<()> {
     for p in side_files(db) {
         match platform::unlink(&p) {
@@ -958,7 +981,11 @@ impl Shared {
                     if let Some(p) = old {
                         p.close().await;
                     }
-                    (after(), None)
+                    // File work (unlink) on the blocking pool, off the runtime thread.
+                    let done = tokio::task::spawn_blocking(after)
+                        .await
+                        .unwrap_or_else(|e| Err(Error::Backend(e.to_string())));
+                    (done, None)
                 })
             });
             drop(map);
@@ -1159,26 +1186,11 @@ impl IndexStore for SqliteStore {
     }
 
     async fn slots(&self) -> Result<Vec<(SlotKey, SystemTime)>> {
-        let mut out = Vec::new();
-        let rd = std::fs::read_dir(&self.0.dir).map_err(|e| Error::Backend(e.to_string()))?;
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(worktree) = name.strip_suffix(".sqlite") else {
-                continue;
-            };
-            let path = entry.path();
-            let used = side_files(&path)
-                .iter()
-                .filter_map(|p| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok())
-                .max()
-                .unwrap_or(UNIX_EPOCH);
-            let key = SlotKey {
-                ns: self.0.opts.namespace.clone(),
-                worktree: worktree.to_owned(),
-            };
-            out.push((key, used));
-        }
-        Ok(out)
+        // The directory scan and the stats run on the blocking pool.
+        let (dir, ns) = (self.0.dir.clone(), self.0.opts.namespace.clone());
+        tokio::task::spawn_blocking(move || slot_files(&dir, &ns))
+            .await
+            .map_err(|e| Error::Backend(e.to_string()))?
     }
 
     async fn drop_slot(&self, slot: &SlotKey) -> Result<()> {

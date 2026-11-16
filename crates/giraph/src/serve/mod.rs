@@ -1,7 +1,9 @@
 //! The MCP query server (add-mcp-query-server D1, D2, D15): one per source
 //! worktree, read-only for the graph repository. It owns the request
 //! pipeline (view, slot advance, working overlay, tool) and the store; the
-//! protocol layer passes tool calls in.
+//! protocol layer passes tool calls in. A [`Session`] holds the server, or no
+//! server while the directory has no graph repository
+//! (mcp-serve-without-graph D1).
 //!
 //! The v1 code it calls (`view`, `repo`, `sync`) is synchronous and runs on
 //! the blocking pool, so no git child stops the runtime thread.
@@ -13,7 +15,7 @@ pub mod protocol;
 pub mod semantic;
 pub mod tools;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -32,6 +34,8 @@ use tools::ToolError;
 
 /// The git config key of the index store URL (D6).
 pub const INDEX_URL_KEY: &str = "giraph.indexUrl";
+/// The environment variable of the index store URL (D6).
+const INDEX_URL_ENV: &str = "GIRAPH_INDEX_URL";
 
 pub struct Server {
     repo: Arc<GraphRepo>,
@@ -88,6 +92,37 @@ fn slot_of(repo: &GraphRepo, namespace: &str) -> SlotKey {
     }
 }
 
+/// The store URL (D6), the connect options, the default SQLite directory,
+/// and the slot of `repo`. Synchronous: it runs git children.
+fn store_args(repo: &GraphRepo, flag: Option<&str>) -> Result<(StoreUrl, ConnectOptions, PathBuf, SlotKey), String> {
+    let env = std::env::var(INDEX_URL_ENV).ok();
+    let git = git_config_url(repo)?;
+    let default = if cfg!(feature = "store-sqlite") {
+        "sqlite:"
+    } else {
+        "memory:"
+    };
+    let url = select(
+        flag,
+        env.as_deref(),
+        git.as_deref().map(|u| (INDEX_URL_KEY, u)),
+        default,
+    )?;
+    let mut opts = ConnectOptions::default();
+    if !matches!(url, StoreUrl::Sqlite { .. } | StoreUrl::Memory) {
+        opts.namespace = std::env::var("GIRAPH_INDEX_NAMESPACE").unwrap_or_else(|_| {
+            let host = std::process::Command::new("hostname")
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .unwrap_or_default();
+            format!("{host}:{}", repo.path.join(".git").display())
+        });
+    }
+    let common = crate::repo::common_dir(&repo.path).map_err(|e| e.to_string())?;
+    let slot = slot_of(repo, &opts.namespace);
+    Ok((url, opts, common.join("giraph").join("index"), slot))
+}
+
 impl Server {
     /// Opens the server for the source worktree of `repo`. `flag` is the
     /// `--store` option. A store that does not open makes the server use
@@ -104,32 +139,25 @@ impl Server {
         vectors: Option<&str>,
         model: Option<&str>,
     ) -> Result<Server, String> {
-        let env = std::env::var("GIRAPH_INDEX_URL").ok();
-        let git = git_config_url(&repo)?;
-        let default = if cfg!(feature = "store-sqlite") {
-            "sqlite:"
-        } else {
-            "memory:"
-        };
-        let url = select(
-            flag,
-            env.as_deref(),
-            git.as_deref().map(|u| (INDEX_URL_KEY, u)),
-            default,
-        )?;
-        let mut opts = ConnectOptions::default();
-        if !matches!(url, StoreUrl::Sqlite { .. } | StoreUrl::Memory) {
-            opts.namespace = std::env::var("GIRAPH_INDEX_NAMESPACE").unwrap_or_else(|_| {
-                let host = std::process::Command::new("hostname")
-                    .output()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-                    .unwrap_or_default();
-                format!("{host}:{}", repo.path.join(".git").display())
-            });
-        }
-        let common = crate::repo::common_dir(&repo.path).map_err(|e| e.to_string())?;
-        let default_dir = common.join("giraph").join("index");
-        let slot = slot_of(&repo, &opts.namespace);
+        Server::open_with(repo, flag, Some((vectors, model))).await
+    }
+
+    /// The open. `embed` is `None` for a late open (mcp-serve-without-graph
+    /// D3): no `semantic_search`, and no vector or model config read.
+    async fn open_with(
+        repo: GraphRepo,
+        flag: Option<&str>,
+        embed: Option<(Option<&str>, Option<&str>)>,
+    ) -> Result<Server, String> {
+        // The git children (config, host name) run on the blocking pool, so
+        // a late open does not stop the request thread (D2 step 3).
+        let owned = flag.map(str::to_owned);
+        let (repo, url, opts, default_dir, slot) = tokio::task::spawn_blocking(move || {
+            let (url, opts, default_dir, slot) = store_args(&repo, owned.as_deref())?;
+            Ok::<_, String>((repo, url, opts, default_dir, slot))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         // Open the slot now (codex finding 3): SQLite opens lazily, so an
         // unusable file must fail here, where the server can still fall
         // back to `memory:`, not at the first tool call.
@@ -161,9 +189,12 @@ impl Server {
         };
         let repo = Arc::new(repo);
         #[cfg(feature = "embed")]
-        let semantic = semantic::Tool::open(repo.clone(), vectors, model)?;
+        let semantic = match embed {
+            Some((vectors, model)) => semantic::Tool::open(repo.clone(), vectors, model)?,
+            None => None,
+        };
         #[cfg(not(feature = "embed"))]
-        let _ = (vectors, model);
+        let _ = embed;
         let server = Server {
             repo,
             store,
@@ -177,6 +208,7 @@ impl Server {
             semantic,
         };
         server.prune_slots().await;
+        eprintln!("giraph mcp: opened {}", server.repo.path.display());
         Ok(server)
     }
 
@@ -198,13 +230,14 @@ impl Server {
     /// Drops the slots whose graph worktree is gone (D7, best effort).
     async fn prune_slots(&self) {
         let Ok(slots) = self.store.slots().await else { return };
-        let live: Vec<String> = match self.repo.linked_worktrees() {
-            Ok(v) => v
+        let repo = self.repo.clone();
+        let live: Vec<String> = match tokio::task::spawn_blocking(move || repo.linked_worktrees()).await {
+            Ok(Ok(v)) => v
                 .into_iter()
                 .filter(|(_, live)| *live)
                 .filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .collect(),
-            Err(_) => return,
+            _ => return,
         };
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 3600);
         for (key, used) in slots {
@@ -427,10 +460,124 @@ fn check_args(schema: &Value, args: &Map<String, Value>) -> Result<(), ToolError
     Err(ToolError(format!("unknown argument {bad}; valid arguments: {valid}")))
 }
 
-/// Opens the server for the source worktree at `source`.
-pub async fn open(source: &Path, flag: Option<&str>) -> Result<Server, String> {
+/// One `giraph mcp` session (mcp-serve-without-graph D1): Closed while the
+/// cell is empty, Open when it holds the server. It never goes back.
+pub struct Session {
+    cwd: PathBuf,
+    /// The `--store` option, checked at the start, for a late open.
+    flag: Option<String>,
+    server: Arc<tokio::sync::OnceCell<Arc<Server>>>,
+}
+
+impl Session {
+    /// The session of `giraph mcp` in `cwd` (D1, D4). A bad `--store`,
+    /// `GIRAPH_INDEX_URL`, or `--vectors` value ends the start; each error
+    /// of the marker read gives a closed session.
+    pub async fn start(
+        cwd: &Path,
+        flag: Option<&str>,
+        vectors: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Session, String> {
+        if let Some(s) = flag.map(str::to_owned).or_else(|| std::env::var(INDEX_URL_ENV).ok()) {
+            StoreUrl::parse(&s)?;
+        }
+        #[cfg(feature = "embed")]
+        if let Some(v) = vectors {
+            crate::embed::config::VectorUrl::parse(v)?;
+        }
+        match crate::repo::marker::open(cwd) {
+            Ok(Some(repo)) => {
+                eprintln!("giraph mcp: serving {}", repo.source.display());
+                Ok(Session::opened(Server::open_flags(repo, flag, vectors, model).await?))
+            }
+            Ok(None) | Err(_) => {
+                eprintln!(
+                    "giraph mcp: no graph repository for {}; tools return an error until \"giraph init\"",
+                    cwd.display()
+                );
+                Ok(Session {
+                    cwd: cwd.to_path_buf(),
+                    flag: flag.map(str::to_owned),
+                    server: Arc::default(),
+                })
+            }
+        }
+    }
+
+    fn opened(server: Server) -> Session {
+        Session {
+            cwd: server.repo.source.clone(),
+            flag: None,
+            server: Arc::new(tokio::sync::OnceCell::new_with(Some(Arc::new(server)))),
+        }
+    }
+
+    /// The tools in list order; while closed, the tools that need no vector
+    /// store (D3).
+    pub fn tools(&self) -> Vec<(&'static str, &'static str, Value)> {
+        self.server.get().map_or_else(tools::list, |s| s.tools())
+    }
+
+    /// [`Server::call`] on the open server. While closed, each call tries the
+    /// open first (D2); the cell is not locked while the tool runs.
+    pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        let server = match self.server.get() {
+            Some(s) => s.clone(),
+            None => self.open().await?,
+        };
+        server.call(name, args).await
+    }
+
+    /// D2 steps 2 to 5. The open runs in its own task, so a deadline or a
+    /// cancel of this call leaves it running. `get_or_try_init` runs one open
+    /// at a time, and a waiter reads the cell again when it gets the lock, so
+    /// it never opens a second time. A failed open leaves the cell empty.
+    async fn open(&self) -> Result<Arc<Server>, ToolError> {
+        let (cell, cwd, flag) = (self.server.clone(), self.cwd.clone(), self.flag.clone());
+        tokio::spawn(async move { cell.get_or_try_init(|| open_late(cwd, flag)).await.cloned() })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+            .map_err(|e| {
+                ToolError(format!(
+                    "no graph repository for {}: run \"giraph init\" there, then call the tool again ({e})",
+                    self.cwd.display()
+                ))
+            })
+    }
+
+    /// Closes the store of the open server; a closed session has none.
+    pub async fn close(&self) {
+        if let Some(s) = self.server.get() {
+            s.store().close().await;
+        }
+    }
+}
+
+/// A late open (D2 step 3): the marker read on the blocking pool, then the
+/// server with no vector store (D3).
+async fn open_late(cwd: PathBuf, flag: Option<String>) -> Result<Arc<Server>, String> {
+    // Test seam (D5): holds the cell lock, live only with `test-seams`.
+    #[cfg(feature = "test-seams")]
+    if let Some(ms) = std::env::var("GIRAPH_MCP_OPEN_PAUSE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
+    let repo = tokio::task::spawn_blocking(move || crate::repo::marker::open(&cwd))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no {} key", crate::repo::marker::GRAPH_REPO_KEY))?;
+    Server::open_with(repo, flag.as_deref(), None).await.map(Arc::new)
+}
+
+/// An open session for the source worktree at `source`.
+pub async fn open(source: &Path, flag: Option<&str>) -> Result<Session, String> {
     let repo = crate::repo::marker::open(source)
         .map_err(|e| e.to_string())?
         .ok_or("no graph repository: run giraph init")?;
-    Server::open(repo, flag).await
+    Server::open(repo, flag).await.map(Session::opened)
 }

@@ -24,6 +24,27 @@ The server writes protocol messages to standard output only. It writes logs to s
 
 The server reads the graph repository and never writes it. It takes no graph lock, so a hook never waits for it. To see uncommitted edits, start the watcher (`giraph watch -d`) in the same worktree.
 
+### Start without a graph repository
+
+The server also starts in a directory that has no graph repository, and in a directory that is not a git worktree. Thus a user-level MCP configuration works in each repository. In that state, the server answers `initialize`, `ping`, and `tools/list`. Each tool call gives a tool error with this text:
+
+```text
+no graph repository for <directory>: run "giraph init" there, then call the tool again (<cause>)
+```
+
+For each tool call in that state, the server looks for the graph repository again. When it finds one, it opens it and runs the tool. You do not restart the client after `giraph init`. After the first successful open, the server stays open until it stops. When an open fails, the next tool call tries again.
+
+A bad `--store` value, a bad `GIRAPH_INDEX_URL` value, or a bad `--vectors` value still stops the server at the start.
+
+An open after the start gives no `semantic_search` tool, also when a vector store URL is set. To get `semantic_search`, restart the server after `giraph init`.
+
+At the start, the server writes one of these lines to standard error:
+
+- `giraph mcp: serving <source worktree>`
+- `giraph mcp: no graph repository for <directory>; tools return an error until "giraph init"`
+
+For each successful open, it writes `giraph mcp: opened <graph repository>`.
+
 ## Tools
 
 | Tool | What it returns |

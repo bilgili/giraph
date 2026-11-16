@@ -57,7 +57,7 @@ The usage text that giraph prints omits the options `--model` and `--vectors` of
 
 **Terms.** The source repository is the git repository that holds your code. The graph repository is the second git repository that holds the graph. A source commit is a commit of the source repository. A graph commit is a commit of the graph repository. The state directory of a source worktree is `<git dir>/giraph`. The working delta is the file `deltas/WORKING.jsonl` of a graph worktree.
 
-**Where to run.** Run each command except `index`, `init`, `install`, and `--version` in a source worktree that has a graph repository. The commands `init` and `install` need a git repository only. Without a graph repository, the other commands fail with the message ``no graph repository; run `giraph init` ``. The command `mcp` prints the same text without the backticks and with a colon: `no graph repository: run giraph init`.
+**Where to run.** Run each command except `index`, `init`, `install`, and `--version` in a source worktree that has a graph repository. The commands `init` and `install` need a git repository only. Without a graph repository, the other commands fail with the message ``no graph repository; run `giraph init` ``. The command `mcp` starts and gives a tool error for each tool call (see [mcp](#mcp)).
 
 **Exit status.**
 
@@ -458,9 +458,11 @@ The server does not read `GIRAPH_EMBED_MAX_MEMORY` or `giraph.embedMaxMemory`. I
 
 **Behavior.** The server answers `initialize`, `ping`, `tools/list`, and `tools/call`. It ends a tool call that runs longer than the deadline with the tool error `timed out`. The deadline is `GIRAPH_MCP_DEADLINE_SECS` seconds (60 by default). The server reads the graph repository and never writes it. It takes no graph lock. It stops when standard input closes.
 
+The server also starts with no graph repository, and in a directory that is not a git worktree. Each tool call then gives a tool error that names the directory and `giraph init`. Each tool call also looks for the graph repository again. After `giraph init`, the next tool call opens it. See `docs/mcp-server.md`, section "Start without a graph repository".
+
 **Output.** Standard output holds only protocol messages. Standard error holds logs.
 
-**Exit status.** 0 when standard input closes. 1 for a startup error: `no graph repository: run giraph init`, an unknown store URL, or a refused URL. 2 for a wrong command line.
+**Exit status.** 0 when standard input closes. 1 for a startup error: an unknown store URL or a refused URL. A missing graph repository is no startup error. 2 for a wrong command line.
 
 **Side effects.** With the default store, the server creates `<graph common dir>/giraph/index/` with mode 0700. It writes the SQLite files for the slot of the worktree there (`main.sqlite` for the main worktree). The index store is a cache. You can delete it.
 

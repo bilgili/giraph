@@ -10,7 +10,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use common::{Daemon, Env, WAIT, alive, wait_until, write};
-use giraph::serve::{self, Server};
+use giraph::serve::{self, Session};
 use serde_json::{Map, Value, json};
 
 fn rt() -> tokio::runtime::Runtime {
@@ -36,13 +36,13 @@ fn source(e: &Env) -> (PathBuf, PathBuf) {
     (src, graph)
 }
 
-async fn call(s: &Server, tool: &str, args: Value) -> Value {
+async fn call(s: &Session, tool: &str, args: Value) -> Value {
     s.call(tool, &obj(args))
         .await
         .unwrap_or_else(|e| panic!("{tool}: {}", e.0))
 }
 
-async fn id_of(s: &Server, name: &str) -> Option<String> {
+async fn id_of(s: &Session, name: &str) -> Option<String> {
     let v = call(
         s,
         "search_nodes",
@@ -92,7 +92,7 @@ fn exact_view_and_tools_on_both_stores() {
                 .await
                 .unwrap_err();
             assert!(err.0.contains("unknown node"), "{}", err.0);
-            s.store().close().await;
+            s.close().await;
         });
     }
 }
@@ -186,7 +186,7 @@ fn tools_change_nothing_in_the_graph_repository() {
         ] {
             call(&s, tool, args).await;
         }
-        s.store().close().await;
+        s.close().await;
     });
     assert_eq!(graph_state(&e, &graph, &src), before);
 }
@@ -575,7 +575,7 @@ fn worktrees_slots_and_concurrent_calls() {
         assert_eq!(x["counts"], y["counts"]);
         assert!(z.is_ok() && w.is_ok());
         for s in [&a, &a2, &b] {
-            s.store().close().await;
+            s.close().await;
         }
     });
     let index = graph.join(".git/giraph/index");
@@ -1133,7 +1133,7 @@ fn history_tool() {
 /// `history` over every file gives, for each commit that `commit_changes`
 /// answers, the same files with the same status (add-history-tool D7: the
 /// prefilter skips no item). A rename is one item in `history`.
-async fn same_as_commit_changes(s: &Server, src: &Path) {
+async fn same_as_commit_changes(s: &Session, src: &Path) {
     let all = call(s, "history", json!({"path": "", "limit": 500})).await;
     assert_eq!(all["changes"]["truncated"], json!(false));
     let e = Env::new();

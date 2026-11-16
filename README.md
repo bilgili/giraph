@@ -293,6 +293,8 @@ Add it to an MCP client. For Claude Code, put this in `.mcp.json` in the source 
 }
 ```
 
+The server also starts in a directory with no graph repository. There, each tool call gives an error that tells you to run `giraph init`. After `giraph init`, the next tool call works, and you do not restart the client. `semantic_search` then stays absent until the next restart. See `docs/mcp-server.md`, section "Start without a graph repository".
+
 The server has these tools:
 
 | Tool | What it returns |

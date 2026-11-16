@@ -132,12 +132,11 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     rt.block_on(async {
-        let repo = giraph::repo::marker::open(cwd)
-            .map_err(|e| e.to_string())?
-            .ok_or("no graph repository: run giraph init")?;
-        let server = giraph::serve::Server::open_flags(repo, flag, vectors, model).await?;
+        // mcp-serve-without-graph D1: a bad option ends the start; a missing
+        // graph repository gives a closed session.
+        let session = giraph::serve::Session::start(cwd, flag, vectors, model).await?;
         let deadline = giraph::serve::protocol::deadline_from_env();
-        giraph::serve::protocol::run(server, tokio::io::stdin(), tokio::io::stdout(), deadline)
+        giraph::serve::protocol::run(session, tokio::io::stdin(), tokio::io::stdout(), deadline)
             .await
             .map_err(|e| e.to_string())
     })

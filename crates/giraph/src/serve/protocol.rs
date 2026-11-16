@@ -1,6 +1,6 @@
 //! The MCP protocol layer (add-mcp-query-server D12, D15) on `rmcp`, with a
 //! hand-written handler: `tools/list` from `serve::tools::list`, and
-//! `tools/call` through `Server::call` under the cancellation token of the
+//! `tools/call` through `Session::call` under the cancellation token of the
 //! request and the tool deadline. `rmcp` runs each request as its own task
 //! and drops the response of a cancelled request.
 
@@ -16,7 +16,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::Server;
+use super::Session;
 use super::frame::framed;
 
 /// Default tool call deadline (D15).
@@ -32,7 +32,7 @@ pub fn deadline_from_env() -> Duration {
 }
 
 struct Mcp {
-    server: Arc<Server>,
+    session: Arc<Session>,
     deadline: Duration,
 }
 
@@ -54,7 +54,7 @@ impl ServerHandler for Mcp {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let tools = self
-            .server
+            .session
             .tools()
             .into_iter()
             .map(|(name, description, schema)| {
@@ -71,7 +71,7 @@ impl ServerHandler for Mcp {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = request.arguments.unwrap_or_default();
-        let work = tokio::time::timeout(self.deadline, self.server.call(&request.name, &args));
+        let work = tokio::time::timeout(self.deadline, self.session.call(&request.name, &args));
         // A cancel drops `work`, and with it any open write transaction,
         // which rolls back (D15).
         let result = tokio::select! {
@@ -87,15 +87,15 @@ impl ServerHandler for Mcp {
 }
 
 /// Serves MCP on `input` and `output` until `input` closes (D12).
-pub async fn run<I, O>(server: Server, input: I, output: O, deadline: Duration) -> io::Result<()>
+pub async fn run<I, O>(session: Session, input: I, output: O, deadline: Duration) -> io::Result<()>
 where
     I: AsyncRead + Unpin + Send + 'static,
     O: AsyncWrite + Unpin + Send + 'static,
 {
-    let server = Arc::new(server);
+    let session = Arc::new(session);
     let f = framed(input, output);
     let mcp = Mcp {
-        server: server.clone(),
+        session: session.clone(),
         deadline,
     };
     match mcp.serve(f.library).await {
@@ -107,6 +107,6 @@ where
         Err(e) => eprintln!("giraph mcp: session ended: {e}"),
     }
     f.done.await.map_err(io::Error::other)??;
-    server.store().close().await;
+    session.close().await;
     Ok(())
 }

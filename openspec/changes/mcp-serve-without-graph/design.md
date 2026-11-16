@@ -30,7 +30,7 @@ The tool list is static, except for `semantic_search`, which the server lists on
 - Closed: the cell is empty.
 - Open: the cell holds the server of today.
 
-`main.rs` parses `--store`, `GIRAPH_INDEX_URL`, `--vectors`, and `--model` before it builds the session. A bad flag or URL ends the process, as today. Every error of `marker::open` gives a closed session: no repository, a directory that is not a git worktree, and a marker that git refuses. `serve::open(source, flag)`, which the tests use, builds a session that is open from the start.
+`main.rs` parses the options. `Session::start` checks the store URL (`--store` or `GIRAPH_INDEX_URL`) and, with the feature `embed`, the vector URL before it reads the marker, because `serve` owns the read of the environment variable. A bad flag or URL ends the process, as today. A bad model setting only turns `semantic_search` off, as today. Every error of `marker::open` gives a closed session: no repository, a directory that is not a git worktree, and a marker that git refuses. `serve::open(source, flag)`, which the tests use, builds a session that is open from the start.
 
 Discarded: the state in `protocol.rs`. The module comment of `protocol.rs` says that it passes tool calls in, and the state would have two owners. Also discarded: a separate reason for "not a git worktree". That case is a git error whose text depends on the locale; the session gives the text of the error as it is.
 

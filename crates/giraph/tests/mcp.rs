@@ -22,13 +22,17 @@ struct Mcp {
 
 impl Mcp {
     fn start(e: &Env, src: &Path, env: &[(&str, &str)]) -> Mcp {
+        Mcp::spawn(e, src, &["mcp", "--store", "memory:"], env, Stdio::null())
+    }
+
+    fn spawn(e: &Env, dir: &Path, args: &[&str], env: &[(&str, &str)], stderr: Stdio) -> Mcp {
         let mut child = e
-            .cmd(env!("CARGO_BIN_EXE_giraph"), src)
-            .args(["mcp", "--store", "memory:"])
+            .cmd(env!("CARGO_BIN_EXE_giraph"), dir)
+            .args(args)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let out = child.stdout.take().unwrap();
@@ -291,4 +295,155 @@ fn only_the_mcp_command_builds_a_runtime() {
             f.path().display()
         );
     }
+}
+
+// mcp-serve-without-graph D5: the start with no graph repository.
+
+/// `giraph mcp <args>` in `dir`, after the handshake, with its standard
+/// error in `<tmp>/mcp.err`.
+fn closed(e: &Env, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (Mcp, PathBuf) {
+    let log = e.root().join("mcp.err");
+    let err = std::fs::File::create(&log).unwrap();
+    let mut a = vec!["mcp"];
+    a.extend_from_slice(args);
+    let mut m = Mcp::spawn(e, dir, &a, env, err.into());
+    m.handshake();
+    (m, log)
+}
+
+fn opened_lines(log: &Path) -> usize {
+    let text = std::fs::read_to_string(log).unwrap();
+    text.lines().filter(|l| l.starts_with("giraph mcp: opened ")).count()
+}
+
+fn error_text(r: &Value) -> &str {
+    assert_eq!(r["result"]["isError"], json!(true), "{r}");
+    r["result"]["content"][0]["text"].as_str().unwrap()
+}
+
+fn assert_names_init(r: &Value, dir: &Path) {
+    let text = error_text(r);
+    assert!(
+        text.contains(dir.to_str().unwrap()) && text.contains("giraph init"),
+        "{text}"
+    );
+}
+
+fn status_call(id: i64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "graph_status", "arguments": {}}})
+}
+
+/// A source with one commit and no graph repository.
+fn uninitialized(e: &Env) -> PathBuf {
+    let src = e.bare_source();
+    write(&src, "a.py", "def f():\n    return 1\n");
+    e.commit(&src, "one");
+    src
+}
+
+/// Spec scenario "Not a git worktree".
+#[test]
+fn closed_in_a_directory_that_is_not_a_git_worktree() {
+    let e = Env::new();
+    let dir = e.root().join("plain");
+    std::fs::create_dir(&dir).unwrap();
+    let (mut m, log) = closed(&e, &dir, &["--store", "memory:"], &[]);
+    m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let list = m.response(1);
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"graph_status") && !names.contains(&"semantic_search"),
+        "{list}"
+    );
+    assert_names_init(&m.call(2, "graph_status", json!({})), &dir);
+    assert!(m.child.try_wait().unwrap().is_none(), "the server still runs");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("giraph mcp: no graph repository for "), "{text}");
+}
+
+/// Spec scenarios "Directory with no graph repository" and "Init during the
+/// session".
+#[test]
+fn init_during_the_session_opens_the_graph() {
+    let e = Env::new();
+    let src = uninitialized(&e);
+    let (mut m, log) = closed(&e, &src, &["--store", "memory:"], &[]);
+    m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    assert!(m.response(1)["result"]["tools"].is_array());
+    assert_names_init(&m.call(2, "graph_status", json!({})), &src);
+    assert!(m.child.try_wait().unwrap().is_none(), "the server still runs");
+    e.init(&src);
+    let st = m.call(3, "graph_status", json!({}));
+    assert_eq!(st["result"]["isError"], json!(false), "{st}");
+    let out = &st["result"]["structuredContent"];
+    assert_eq!(out["view"]["exact"], json!(true), "{st}");
+    assert!(out["counts"]["nodes"].as_u64().unwrap() > 0, "{st}");
+    assert_eq!(opened_lines(&log), 1);
+}
+
+/// Spec scenario "Two calls at the same time": the open pauses, so the
+/// second call arrives while the first one holds the cell.
+#[test]
+fn two_calls_share_one_open() {
+    let e = Env::new();
+    let src = uninitialized(&e);
+    let pause = [("GIRAPH_MCP_OPEN_PAUSE_MS", "1500")];
+    let (mut m, log) = closed(&e, &src, &["--store", "memory:"], &pause);
+    e.init(&src);
+    m.send(status_call(1));
+    m.send(status_call(2));
+    for id in [1, 2] {
+        let r = m.response(id);
+        assert_eq!(r["result"]["isError"], json!(false), "{r}");
+    }
+    assert_eq!(opened_lines(&log), 1);
+}
+
+/// Spec requirement: `ping` gets its answer while an open runs.
+#[test]
+fn ping_during_a_paused_open() {
+    let e = Env::new();
+    let src = uninitialized(&e);
+    let pause = [("GIRAPH_MCP_OPEN_PAUSE_MS", "3000")];
+    let (mut m, _log) = closed(&e, &src, &["--store", "memory:"], &pause);
+    e.init(&src);
+    m.send(status_call(1));
+    m.send(json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}));
+    let first = m.next(WAIT).unwrap();
+    assert_eq!(first["id"], json!(2), "ping answers before the open ends: {first}");
+    assert_eq!(m.response(1)["result"]["isError"], json!(false));
+}
+
+/// Spec scenario "Failed open": the marker exists, but the store URL in the
+/// git config holds a password, so the open fails; then the cause goes away.
+#[test]
+fn failed_open_is_tried_again() {
+    let e = Env::new();
+    let src = uninitialized(&e);
+    let (mut m, log) = closed(&e, &src, &[], &[]);
+    e.init(&src);
+    e.git(&src, &["config", "giraph.indexUrl", "postgres://u:secret@localhost/db"]);
+    let text = error_text(&m.call(1, "graph_status", json!({}))).to_owned();
+    assert!(text.contains("giraph init") && text.contains("password"), "{text}");
+    e.git(&src, &["config", "--unset", "giraph.indexUrl"]);
+    let st = m.call(2, "graph_status", json!({}));
+    assert_eq!(st["result"]["isError"], json!(false), "{st}");
+    assert_eq!(opened_lines(&log), 1);
+}
+
+/// Spec scenario "Bad store URL".
+#[test]
+fn bad_store_url_ends_the_process_at_the_start() {
+    let e = Env::new();
+    let dir = e.root().join("plain");
+    std::fs::create_dir(&dir).unwrap();
+    let out = e.giraph(&dir, &["mcp", "--store", "bogus:"], &[]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("bogus:"), "{err}");
 }

@@ -12,7 +12,7 @@ The change `query-answer-economy` adds a node reference by name and the shape `b
 - A new corpus `bench/questions/skinny.jsonl` for the Python repository `skinny` at commit `fe91152f`.
 - A new question type `importers`: which files import module M.
 - The giraph recipes of `callers`, `callees`, `impact`, `tests`, `inherits`, `typeref`, and `at_rev` send `qn` and `file` in place of a `search_nodes` call. `callers` and `callees` send the shape `brief`. Each question of these types needs `args.file`.
-- `setup.json` records the number of `CALLS` edges and of `USAGE` edges of the giraph graph and their ratio, in total and for each language.
+- `setup.json` records the number of `CALLS` edges and of `USAGE` edges of the giraph graph and their ratio, in total and for each file extension.
 
 ## Capabilities
 

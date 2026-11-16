@@ -16,3 +16,13 @@
 - [x] 3.1 Run the corpus on `skinny` with `tiktoken` and store the result under `bench/results/skinny-<date>/`.
 - [x] 3.2 Run the `giraph` corpus and compare its hit counts with `bench/results/giraph-2026-11-06-v0.13.0`.
 - [x] 3.3 Run `openspec validate bench-python-corpus --strict`.
+
+## 4. Review fixes
+
+- [x] 4.1 Make the recipes proven-only by default; move `include_unproven` to the corpus header; keep it always on for `typeref`; remove `proven_only` from the questions (design D4).
+- [x] 4.2 Make the scorer read an expected sha that has no letter, bounded by non-alphanumerics; add `60678710` to s23.
+- [x] 4.3 Run the skinny corpus against the giraph binary from before the Python proof rules and store it as the control.
+- [x] 4.4 Make `proven_share()` safe (try/except, `proven_share_error`, skip on a nonzero `index_exit`, parse `add_` lines with `json.loads`); count by file extension (design D5).
+- [x] 4.5 Resolve the corpus revision before the clone; re-pin `giraph.jsonl` to `93feaff`; add `skip` to the history questions; run the giraph corpus and compare it with v0.13.0.
+- [x] 4.6 Warn on a nonzero setup exit; record repository names, the commit, and the `tiktoken` version; document the limit of `import_pattern`; add `importers` to `NEEDS_FILE`; document the stored `proven_share`.
+- [x] 4.7 Re-derive the keys s03, s04, s05, s06, s09, s10, s18, s19 of `skinny.jsonl` from the source; fix the counts in design D2.

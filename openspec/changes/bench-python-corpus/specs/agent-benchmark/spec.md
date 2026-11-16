@@ -18,7 +18,7 @@ For each call the script SHALL record the wall time, the input bytes and tokens 
 - **AND** the first line of `summary.md` says that the token numbers are estimates
 
 ### Requirement: One recipe per backend and question type
-Each backend SHALL answer a question type with one fixed sequence of calls that depends only on `args`. A backend with no recipe for a type SHALL record the row with `supported: false` and a reason, and SHALL make no call. The giraph backend SHALL have a recipe for every history type (`commit`, `history`, `first`, `removed`, `renamed`, `at_rev`). The giraph recipes of `callers`, `callees`, `impact`, `tests`, `inherits`, `typeref`, and `at_rev` SHALL name the node with `qn` and `file`, and SHALL make no `search_nodes` call. A question of one of these types with no `args.file` SHALL be a corpus error, which the script SHALL report before it calls a backend.
+Each backend SHALL answer a question type with one fixed sequence of calls that depends only on `args`. A backend with no recipe for a type SHALL record the row with `supported: false` and a reason, and SHALL make no call. The giraph backend SHALL have a recipe for every history type (`commit`, `history`, `first`, `removed`, `renamed`, `at_rev`). The giraph recipes of `callers`, `callees`, `impact`, `tests`, `inherits`, `typeref`, and `at_rev` SHALL name the node with `qn` and `file`, and SHALL make no `search_nodes` call. The recipes of `callers`, `impact`, `tests`, and `inherits` SHALL send proven edges only, unless the header of the corpus has `"include_unproven": true`. The recipe of `typeref` SHALL always send unproven edges, because a `TYPE_REF` edge targets a name. A question with a `skip` field SHALL get `supported: false` with that reason and no call. A question of one of these types with no `args.file` SHALL be a corpus error, which the script SHALL report before it calls a backend.
 
 #### Scenario: Unsupported type
 - **WHEN** the GitNexus backend gets a question of type `history`
@@ -26,7 +26,7 @@ Each backend SHALL answer a question type with one fixed sequence of calls that 
 
 #### Scenario: One-call recipe
 - **WHEN** the giraph backend gets a question of type `callers`
-- **THEN** it calls `callers` with `qn`, `file`, and `shape` `brief`, and the row has `calls: 1`
+- **THEN** it calls `callers` with `qn`, `file`, and `shape` `brief`, with no `include_unproven`, and the row has `calls: 1`
 
 #### Scenario: Question with no file
 - **WHEN** a corpus has a `callers` question with no `args.file`
@@ -47,7 +47,7 @@ The repository SHALL hold a corpus `bench/questions/skinny.jsonl` for the Python
 - **THEN** a backend whose output does not hold that file gets `hit: false`
 
 ### Requirement: Proven share
-After the giraph setup, the script SHALL count the `CALLS` edges and the `USAGE` edges of a full index of the clone, in total and for each language row of the source file of the edge. `setup.json` SHALL hold `calls`, `usage`, and `proven_share`, which is `calls` divided by the sum of both, rounded to three decimals, in total and for each language. The setup table of the report SHALL show the three total numbers.
+After the giraph setup, the script SHALL count the `CALLS` edges and the `USAGE` edges of a full index of the clone, in total and for each file extension of the source file of the edge. `setup.json` SHALL hold `calls`, `usage`, and `proven_share`, which is `calls` divided by the sum of both, rounded to three decimals, in total and for each extension (`by_extension`). A failure of the count SHALL give `proven_share_error` and SHALL NOT stop the setup. The setup table of the report SHALL show the three total numbers.
 
 #### Scenario: Proven share of a Python repository
 - **WHEN** the full index of the clone has 5,589 `CALLS` edges and 46,637 `USAGE` edges

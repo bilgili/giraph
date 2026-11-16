@@ -211,6 +211,8 @@ fn target(view: &mut dyn ModuleView, m: &FileFacts, p: &str) -> Option<Resolved>
     if let Some(r) = facet(find(m, p)) {
         return Some(r);
     }
+    // A parent that is neither a facet def nor an extension scope occurs
+    // only after error recovery drops a type def: an unknown member source.
     if !m.slang_extensions.iter().any(|(q, _)| q == p) {
         return None;
     }

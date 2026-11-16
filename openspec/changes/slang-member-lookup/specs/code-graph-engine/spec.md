@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Slang member lookup
-The Slang resolver SHALL prove an unqualified call only when the Slang candidate set of the call has exactly one definition, of the kind Function, Method or Class. The candidate set SHALL hold the members of each facet in the file of that facet, the extension methods in the visible modules whose target type resolves to a facet, the members of each enclosing namespace in each visible module, and the module-scope definitions of each visible module. The facets SHALL be the enclosing types of the call and the closure over their bases and the bases of their visible extensions. A visible module SHALL be the own file or the file of one of its module imports. An overload SHALL count as two candidates. The resolver SHALL give no proof when a member source is unknown: an open scope in the own file or in the file of a facet, an unresolved module import, an imported module with open exports, a base or extension target that does not resolve to exactly one `Class` or `Interface` definition, or a member of a facet that gives no definition.
+The Slang resolver SHALL prove an unqualified call only when the Slang candidate set of the call has exactly one definition, of the kind Function, Method or Class. The candidate set SHALL hold the members of each facet in the file of that facet, the extension methods in the visible modules whose target type resolves to a facet, the members of each enclosing namespace in each visible module, and the module-scope definitions of each visible module. The facets SHALL be the enclosing types of the call and the closure over their bases and the bases of their visible extensions. A visible module SHALL be the own file or the file of one of its module imports. An overload SHALL count as two candidates. The resolver SHALL give no proof when a member source is unknown: an open scope in the own file or in the file of a facet, an unresolved module import, an imported module with open exports, a base or extension target that does not resolve to exactly one `Class` or `Interface` definition, a qualified base text, a generic parameter of an enclosing declaration named like the callee, or a member of a facet that gives no definition, fields included. A dotted callee whose head resolves to a type SHALL give no proof.
 
 #### Scenario: Method calls an imported free function
 - **WHEN** `a.slang` imports `b`, `b.slang` defines a free function `helper`, and a method of `struct S` in `a.slang` calls `helper()`, and `S` has no base and defines no `helper`
@@ -46,6 +46,22 @@ The Slang resolver SHALL prove an unqualified call only when the Slang candidate
 #### Scenario: Implementing and using
 - **WHEN** `a.slang` defines a free function `f`, calls `f()` in a method of `struct S`, and also holds `implementing m;` or `using namespace N;`
 - **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Callable field
+- **WHEN** `a.slang` defines `struct F { float operator()() { return 1.0; } }`, a free function `h`, and `struct S { F h; float e() { return h(); } }`
+- **THEN** the call `h()` gives a `USAGE` edge with the callee text `h`
+
+#### Scenario: Dotted callee with a type head
+- **WHEN** `c.slang` defines `struct S { static float k(float x) { return x; } }`, `b.slang` imports `c` and holds `extension S { static float k(int x) { return 1.0; } }`, and a method of `struct T` in `a.slang` calls `S.k(1)`, and `a.slang` imports `b` and `c`
+- **THEN** the call gives a `USAGE` edge with the callee text `S.k`
+
+#### Scenario: Generic parameter
+- **WHEN** `b.slang` defines `struct T {}`, `a.slang` imports `b`, and `a.slang` holds `struct G<T> { T make() { return T(); } }`
+- **THEN** the call `T()` gives a `USAGE` edge with the callee text `T`
+
+#### Scenario: Qualified base
+- **WHEN** `a.slang` defines a free function `k`, `namespace N { struct S { float k(int x) { return 1.0; } } }`, and `struct T : N::S { float e() { return k(1); } }`
+- **THEN** the call gives a `USAGE` edge with the callee text `k`
 
 #### Scenario: Base cycle
 - **WHEN** `struct A : B` and `struct B : A` are in `a.slang`, and a method of `A` calls `k()`, and no type and no module defines `k`

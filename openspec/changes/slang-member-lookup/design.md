@@ -22,7 +22,6 @@ The design review (`review.md`) found 4 blocking and 6 changing issues in the fi
 - Calls through a receiver (`t.eval()`, `this.k()`).
 - Overload selection by argument types, including the Slang rule "nearer scope wins when signatures are equal" (review N7).
 - Names of the Slang core module (`dot`, `max`, `lerp`). The resolver does not see them (review N3, unchanged behaviour).
-- Qualified bases (`N::B`). The base walk reads them as `B`, as the existing `INHERITS` edge does.
 
 ## Decisions
 
@@ -94,7 +93,17 @@ The extraction facts of D3 stay in the Slang plugin: `lang/slang.rs` and the Sla
 
 The resolver reads other files only through `ModuleView`, so `graph::build` records every probe on the calling file (`build.rs:419`). New dependencies of a calling file: the file of each facet, every import probe of each file whose module scope resolves a base or an extension target, and each visible module that holds a Method named `head` or an extension with bases.
 
-The Slang `LangSpec` version changes from 4 to 5, because the facts change. The `slang` resolver version changes from 1 to 2. The graph output of extraction does not change.
+The Slang `LangSpec` version changes from 4 to 5, because the facts change. The `slang` resolver version changes from 1 to 2. The graph output of extraction does not change. The resolution output changes, `INHERITS` edges included (D8).
+
+### D8. Pre-merge review fixes
+
+The pre-merge review found three new wrong `CALLS` edges and checked each with `slangc`. These rules close them:
+- A field of a facet gives no definition but is a name of the type. A callable field (a type with `operator()`) hides the free function of its name. The Slang plugin records each field declarator name of a type or extension body in `slang_members`, `static` fields included. A field named `head` is then an unknown member source.
+- A dotted callee whose head resolves to a type gives no proof. The core member step reads only the body of the type and misses extension overloads and bases. Discarded: a core hook `Lang::member`. It changes the core for a case with no proof on `skinny`.
+- A generic parameter shadows an outer name. The Slang plugin records `slang_generics: Vec<(String, Vec<String>)>`, the QN of each generic type or function and its parameter names. The Slang `lexical` checks every prefix of the call scope, Function and Method prefixes included. A prefix that declares `head` as a generic parameter gives no proof.
+- A qualified base (`N::S`) is an unknown member source. The Slang plugin records `slang_qualified_bases: Vec<String>`, the QN of each type or extension with a qualified base text. `Def::bases` and the `INHERITS` edge do not change.
+
+The base resolution of `resolve::run` uses the Slang lookup, so this change also changes `INHERITS` edges. A base name that the own file defines no longer resolves when the own file has an open scope, when an import does not resolve, or when an imported module also defines it. On `skinny` the base edges do not change. Task 4.2 measures them.
 
 ## TLA+ model
 
@@ -134,5 +143,5 @@ The Slang `LangSpec` version changes from 4 to 5, because the facts change. The 
 - [D1 follows the Slang source at one revision] → A later Slang release can change the lookup. Task 3.4 checks the extension rule with the installed `slangc`.
 - [Parse errors in a type body can hide a member] → 33 of 105 `skinny` files are incomplete. A scan finds 29 error nodes in type bodies, all attributes such as `[mutating]`, none a dropped method. The design accepts this.
 - [Names of the core module] → A user function `max` competes with the core `max`. The resolver proves it, as on `develop`.
-- [Qualified bases read as their last name] → A wrong type `B` can join the facets. `skinny` has no qualified base.
+- [A lost type definition] → A parse error can drop a type or turn a parameter into a false namespace prefix. Calls in it then fall to the namespace and module scopes. On `skinny`, 79 proofs sit in a false prefix and are correct, because the real scope is a free function. A later change can add a fact for real namespaces.
 - [More dependencies] → A change to a base file or to its imports re-resolves more files.

@@ -99,11 +99,16 @@ fn tsx_this_calls() {
     );
 }
 
-/// JavaScript has no resolver yet; the fact is the same.
+/// JavaScript uses the TypeScript resolver (`javascript-resolver` D1).
 #[cfg(feature = "lang-javascript")]
 #[test]
-fn javascript_this_facts() {
+fn javascript_this_calls() {
     check_facts("a.js");
+    let w = Some("a.W.bump".to_owned());
+    assert_eq!(
+        this_targets("javascript", &[("a.js", SRC)]),
+        [w.clone(), w.clone(), w.clone(), w, None, None, None]
+    );
 }
 
 /// W4: a class field that is no method definition is a binding of the

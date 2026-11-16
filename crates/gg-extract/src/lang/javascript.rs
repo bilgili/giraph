@@ -5,7 +5,8 @@
 //! self-maintained fork of tree-sitter-javascript (lone `&` in JSX). No crate
 //! ships that fork. The hooks are the TypeScript hooks minus the
 //! TypeScript-only branches (heritage walker, namespaces), as upstream gates
-//! them; they live in `lang/typescript.rs`.
+//! them; they live in `lang/typescript.rs`. The row uses the TypeScript
+//! resolver (`javascript-resolver` D1) and records CommonJS exports (D4).
 //!
 //! Deliberate deviation (PORTING.md, Batch B3): JavaScript classes use the
 //! TypeScript heritage walker (`ts_bases` in `lang/typescript.rs`), so
@@ -20,9 +21,11 @@ use crate::spec::LangSpec;
 pub static JAVASCRIPT: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_javascript)),
     hooks: &JS_HOOKS,
+    resolver: Some(&crate::ts_resolve::TS_RESOLVER),
     // batch B3 changed the output; wave 1 consolidation: heritage bases (D3); 4: member call callees
-    // (`callee-name-chains`); 5: the class of `this` (`python-proof-coverage`).
-    version: 5,
+    // (`callee-name-chains`); 5: the class of `this` (`python-proof-coverage`); 6: the TypeScript
+    // resolver, `require` bindings, CommonJS exports (`javascript-resolver`).
+    version: 6,
     ..crate::rows::JAVASCRIPT
 };
 

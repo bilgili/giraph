@@ -60,8 +60,9 @@ pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| tree_sitter_html::LANGUAGE.into()),
     hooks: &HOOKS,
     // 3: the embedded TypeScript row emits type names (`signature-type-edges`); 4: the embedded
-    // JavaScript and TypeScript rows give member call callees (`callee-name-chains`).
-    version: 4,
+    // JavaScript and TypeScript rows give member call callees (`callee-name-chains`); 5: a `require`
+    // binding of an embedded script gives no `Variable` node (`javascript-resolver` D3).
+    version: 5,
     ..crate::rows::HTML
 };
 

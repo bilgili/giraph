@@ -14,11 +14,13 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The GitLab release now has seven files: three archives, three checksum files, and `SHA256SUMS`.
 - Add a wheel for the Windows target, `giraph-<version>-py3-none-win_amd64.whl`. `uv tool install giraph --default-index giraph=<URL>` now installs `giraph.exe` on Windows too. The PyPI registry of the project holds three wheels for each version, one for each package. The README, section "With uv", shows the PowerShell form of the credentials and `uv tool update-shell`.
 - On Windows, stop `giraph watch` and the query server before `uv tool upgrade giraph`. Windows locks a running exe, so the upgrade fails while one of them runs. Windows on ARM64 with an ARM64 Python gets no wheel. Use an x86_64 Python or the archive.
+- JavaScript files get proven calls. A call through `import` or `require` is a `CALLS` edge when one definition is the target. The `IMPORTS` edge of a relative `require` goes to the Module node of the file. The resolver reads CommonJS exports (`module.exports`, `exports.a`). A TypeScript file can import a JavaScript file. When `util.ts` and `util.js` both exist, `./util` and `./util.js` still resolve to `util.ts`.
 
 ### Changed
 
 - **Breaking:** The watcher no longer writes its pid to `watch.lock`. It writes the pid to `watch.pid`. For a watcher of an older version, `giraph watch --stop` of this version prints `pid unknown`. The stop itself still works.
 - The stop channel is a local named pipe on Windows. On Unix it stays the socket `watch.sock`.
+- A variable whose value is a `require` call gives no `Variable` node, also for a destructuring `const { a, b } = require("./m")`. These nodes were import bindings. The change applies to JavaScript, TypeScript, TSX, and ArkTS files, and to the scripts of HTML, Vue, Svelte, and Astro files. A search for such a name now finds only its definition.
 - The supervisor link now fails closed on all platforms. A hook worker or watcher child that cannot open its link to the supervisor refuses every write section. It starts no git write.
 
 ## [1.0.1] - 2026-11-14

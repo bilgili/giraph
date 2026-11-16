@@ -199,14 +199,14 @@ pub struct PyScopeBinding {
     pub kind: PyBindingKind,
 }
 
-/// Module-scope ES namespace fact of a TypeScript / TSX file (resolver
+/// Module-scope ES namespace fact of a TypeScript / TSX / JavaScript file (resolver
 /// input, design D5), in source order. Not an upstream record: upstream
 /// binds ES imports in its LSP pass, which v1 does not port.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EsNsFact {
-    /// `import { member as local } from 'module'`; a default import has
-    /// member `default`; `import * as local` and `const local =
-    /// require('module')` have no member.
+    /// `import { member as local } from 'module'` and `const { member: local }
+    /// = require('module')`; a default import has member `default`; `import *
+    /// as local` and `const local = require('module')` have no member.
     Import {
         local: String,
         module: String,
@@ -221,8 +221,16 @@ pub enum EsNsFact {
         module: String,
         member: Option<String>,
     },
-    /// `export { local as name }`, `export default local`.
+    /// `export { local as name }`, `export default local`; in a `javascript`
+    /// file also a CommonJS export that the reset rule keeps
+    /// (`module.exports = { name: local }`, `module.exports.name = local`,
+    /// `exports.name = local`; `javascript-resolver` D4).
     Export { name: String, local: String },
+    /// The `javascript` file has a CommonJS export statement (D4), once per
+    /// file: its exports are exactly its export facts (no top-level
+    /// definition is an implicit export). `whole` is the local that the last
+    /// `module.exports = local` assigns.
+    CommonJs { whole: Option<String> },
 }
 
 /// Everything one file yields. Order is source/walk order, as upstream.

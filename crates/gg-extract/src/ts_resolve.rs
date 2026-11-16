@@ -1,12 +1,15 @@
-//! TypeScript / TSX resolver (design D5, task 5.3). Module-specifier rules
-//! follow the TypeScript compiler and upstream `src/pipeline/path_alias.c`
-//! and `doc_links_ts.c` `tr_path_file` (codebase-memory-mcp @ d4980ad7570b,
-//! MIT):
+//! TypeScript / TSX / JavaScript resolver (design D5, task 5.3;
+//! `javascript-resolver` D1). Module-specifier rules follow the TypeScript
+//! compiler and upstream `src/pipeline/path_alias.c` and `doc_links_ts.c`
+//! `tr_path_file` (codebase-memory-mcp @ d4980ad7570b, MIT):
 //!
-//! - Candidates of a path `p`, in this fixed order: `p` itself when it has a
-//!   `.ts`/`.tsx` extension, then the stem (`p` without `.js .jsx .mjs .cjs
-//!   .ts .tsx`) with `.ts`, `.tsx`, `.d.ts`, then `/index.ts`,
-//!   `/index.tsx`, `/index.d.ts`. The first indexable candidate wins.
+//! - Candidates of a path `p`, in this fixed order (`javascript-resolver`
+//!   D6): `p` itself when it has a `.ts .tsx .mts .cts` extension; the stem
+//!   (`p` without one of those or `.js .jsx .mjs .cjs`) with `.ts`, `.tsx`,
+//!   `.d.ts`, `.mts`, `.cts`; `p` itself when it has a JavaScript extension;
+//!   the stem with `.js`, `.jsx`, `.mjs`, `.cjs`; the stem with `/index.ts`,
+//!   `/index.tsx`, `/index.d.ts`; the stem with `/index.js`, `/index.jsx`,
+//!   `/index.mjs`, `/index.cjs`. The first indexable candidate wins.
 //! - A relative specifier (`./`, `../`) joins the importer's directory.
 //! - Otherwise the nearest `tsconfig.json` (importer directory upward) gives
 //!   `compilerOptions.paths` (exact pattern first, then the wildcard with the
@@ -20,7 +23,10 @@
 //!   `default`, namespace imports bind the module. Exports of a module:
 //!   `export { a as b }`, `export default a`, `export { x } from`, `export *
 //!   as n from`, the module's own top-level definitions, then `export *
-//!   from` (never `default`).
+//!   from` (never `default`). A `require` binds like an import: an
+//!   identifier binds the module, an object pattern binds members. A
+//!   CommonJS module (`EsNsFact::CommonJs`) exports only its export facts,
+//!   and a call of the module gives its whole export (`module.exports = f`).
 //! - JSX: an uppercase tag is a call fact; it gives CALLS when the tag name
 //!   resolves to one definition, else USAGE (same rule as any call).
 
@@ -44,9 +50,10 @@ impl Resolver for TsResolver {
     }
     // 2: the top-level scope is `def_scope` (def-scope-one-owner D3); 3: no proof for a
     // dropped receiver (`callee-name-chains` D4); 4: receiver rule for `this`, name guard, one
-    // binding per nested scope (`python-proof-coverage`).
+    // binding per nested scope (`python-proof-coverage`); 5: JavaScript files, the JavaScript
+    // candidates, CommonJS exports, a call of a module (`javascript-resolver`).
     fn version(&self) -> u32 {
-        4
+        5
     }
     fn manifests(&self) -> &'static [&'static str] {
         &["tsconfig.json", "package.json"]
@@ -151,19 +158,30 @@ fn normalize(path: &str) -> Option<String> {
     Some(out.join("/"))
 }
 
-/// Candidate files of a module path, in the fixed order of the module doc.
+const TS_EXT: [&str; 4] = [".ts", ".tsx", ".mts", ".cts"];
+const JS_EXT: [&str; 4] = [".js", ".jsx", ".mjs", ".cjs"];
+
+/// Candidate files of a module path, in the fixed order of the module doc
+/// (`javascript-resolver` D6). Each TypeScript candidate of today keeps its
+/// place before every new one, so no specifier changes its target.
 fn candidates(p: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if p.ends_with(".ts") || p.ends_with(".tsx") {
-        out.push(p.to_owned());
-    }
-    let stem = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"]
+    let stem = TS_EXT
         .iter()
+        .chain(&JS_EXT)
         .find_map(|e| p.strip_suffix(e))
         .unwrap_or(p);
-    for e in [".ts", ".tsx", ".d.ts", "/index.ts", "/index.tsx", "/index.d.ts"] {
-        out.push(format!("{stem}{e}"));
+    let with = |exts: &[&str]| exts.iter().map(|e| format!("{stem}{e}")).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    if TS_EXT.iter().any(|e| p.ends_with(e)) {
+        out.push(p.to_owned());
     }
+    out.extend(with(&[".ts", ".tsx", ".d.ts", ".mts", ".cts"]));
+    if JS_EXT.iter().any(|e| p.ends_with(e)) {
+        out.push(p.to_owned());
+    }
+    out.extend(with(&JS_EXT));
+    out.extend(with(&["/index.ts", "/index.tsx", "/index.d.ts"]));
+    out.extend(with(&["/index.js", "/index.jsx", "/index.mjs", "/index.cjs"]));
     out
 }
 
@@ -330,10 +348,13 @@ impl Ts<'_> {
                 _ => {}
             }
         }
+        // A CommonJS module exports only its facts (`javascript-resolver` D4):
+        // `exports.b = b` before `module.exports = { a }` leaves `b` unexported.
         if name == "default" {
             return None;
         }
-        if let Some(v) = def_val(&f, &top_qn(&f, name)) {
+        let commonjs = f.es_namespace.iter().any(|n| matches!(n, EsNsFact::CommonJs { .. }));
+        if !commonjs && let Some(v) = def_val(&f, &top_qn(&f, name)) {
             return Some(v);
         }
         for n in &f.es_namespace {
@@ -364,6 +385,22 @@ impl Lang for Ts<'_> {
     fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String> {
         self.module(&file.path, &i.module_path)
     }
+
+    /// The whole export of a CommonJS module (`module.exports = f`); an ES
+    /// namespace object is not callable (`javascript-resolver` D5).
+    fn call_module(&mut self, m: &Mod, depth: u32) -> Option<Val> {
+        let file = m.file.as_deref()?;
+        let f = self.view.facts(file).filter(|_| depth <= MAX_DEPTH)?;
+        let whole = f.es_namespace.iter().find_map(|n| match n {
+            EsNsFact::CommonJs { whole } => whole.clone(),
+            _ => None,
+        })?;
+        match self.local(file, &whole, depth + 1) {
+            Lookup::Bound(Some(Val::Module(m))) => self.call_module(&m, depth + 1),
+            Lookup::Bound(v) => v,
+            Lookup::Unbound => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -386,12 +423,27 @@ mod tests {
                 "src/b.ts",
                 "src/b.tsx",
                 "src/b.d.ts",
+                "src/b.mts",
+                "src/b.cts",
+                "src/b.js",
+                "src/b.jsx",
+                "src/b.mjs",
+                "src/b.cjs",
                 "src/b/index.ts",
                 "src/b/index.tsx",
-                "src/b/index.d.ts"
+                "src/b/index.d.ts",
+                "src/b/index.js",
+                "src/b/index.jsx",
+                "src/b/index.mjs",
+                "src/b/index.cjs",
             ]
         );
-        assert_eq!(candidates("b.js")[0], "b.ts");
+        // `javascript-resolver` D6: the TypeScript stem comes before `p` with a
+        // JavaScript extension.
+        assert_eq!(candidates("b.js")[..2], ["b.ts", "b.tsx"]);
+        assert_eq!(candidates("b.js")[5], "b.js");
+        assert_eq!(candidates("b.mts")[..2], ["b.mts", "b.ts"]);
+        assert_eq!(candidates("b.tsx")[..2], ["b.tsx", "b.ts"]);
         assert_eq!(normalize("a/./b/../c"), Some("a/c".into()));
         assert_eq!(normalize("../x"), None);
     }

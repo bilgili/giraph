@@ -452,15 +452,20 @@ mod tests {
             inputs.iter().any(|l| l == "plugin python [py] v5 resolver python v4"),
             "{inputs:?}"
         );
+        for row in ["tsx", "typescript"] {
+            assert!(
+                inputs
+                    .iter()
+                    .any(|l| l.starts_with(&format!("plugin {row} ")) && l.ends_with("v7 resolver typescript v5")),
+                "{row}: {inputs:?}"
+            );
+        }
+        // `javascript-resolver` D1: the JavaScript row uses the TypeScript resolver.
         assert!(
             inputs
                 .iter()
-                .any(|l| l.starts_with("plugin tsx ") && l.ends_with("v6 resolver typescript v4"))
-        );
-        assert!(
-            inputs
-                .iter()
-                .any(|l| l.starts_with("plugin typescript ") && l.ends_with("v6 resolver typescript v4"))
+                .any(|l| l.starts_with("plugin javascript ") && l.ends_with("v6 resolver typescript v5")),
+            "{inputs:?}"
         );
         // `signature-type-edges` D8: the bumps are load-bearing (a row whose
         // output changes without one folds TYPE_REF for changed files only),
@@ -468,15 +473,18 @@ mod tests {
         // `callee-name-chains`). `python-proof-coverage` D6: the JS call hook
         // records `self_class_qn`, which only a resolver reads; the host rows
         // and ArkTS have none, so their graph output and version stay.
+        // `javascript-resolver` D3: a `require` binding gives no `Variable`
+        // node in the shared hooks, so ArkTS and the hosts of an embedded
+        // script change their output (tests/js_resolution.rs).
         for (row, v) in [
             ("rust", 4),
             ("rustai", 3),
-            ("javascript", 5),
-            ("html", 4),
-            ("vue", 4),
-            ("svelte", 4),
-            ("astro", 4),
-            ("arkts", 4),
+            ("javascript", 6),
+            ("html", 5),
+            ("vue", 5),
+            ("svelte", 5),
+            ("astro", 5),
+            ("arkts", 5),
         ] {
             assert!(
                 inputs

@@ -24,7 +24,9 @@
 //! an import gives its target; any other binding, or two, stops the walk
 //! with no proof), then the module scope (`Lang::scope`), then one member
 //! step for each further dotted segment (`Lang::member_module` for a module,
-//! or a definition nested in a class or namespace). A callee segment that
+//! or a definition nested in a class or namespace). A chain that ends at a
+//! module gives the value of a call of that module (`Lang::call_module`,
+//! `javascript-resolver` D5), else no proof. A callee segment that
 //! no name can hold gives no proof and no probe (`python-proof-coverage` D5).
 //!
 //! Receiver rule (`python-proof-coverage` D2): a call with `self_class_qn`
@@ -141,6 +143,12 @@ pub(crate) trait Lang {
     /// import statement (`python-proof-coverage` D5 rule 3).
     fn member_module(&mut self, m: &Mod, name: &str, depth: u32) -> Option<Val> {
         self.attr(m, name, depth)
+    }
+    /// The value of a call of the module `m` itself (`const f =
+    /// require("./m"); f()`, `javascript-resolver` D5). The default: a module
+    /// is not callable.
+    fn call_module(&mut self, _m: &Mod, _depth: u32) -> Option<Val> {
+        None
     }
 }
 
@@ -263,6 +271,9 @@ fn value<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str) -> Opt
     };
     for s in segs {
         v = member(cx, v, s)?;
+    }
+    if let Val::Module(m) = v {
+        v = cx.call_module(&m, 0)?;
     }
     match v {
         Val::Def(r) => Some(r),

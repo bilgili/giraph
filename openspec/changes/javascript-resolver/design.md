@@ -61,6 +61,8 @@ A reset removes each CommonJS export that an earlier statement gave. So only the
 
 A file that has both CommonJS exports and ES `export` statements keeps both sets of facts.
 
+The resolver has one more export rule for a file with a CommonJS export statement: a top-level definition of that file is not an export unless a statement exports it. Node.js exports only what the file assigns to `module.exports`. Without this rule, `exports.b = b; module.exports = { a };` with `function b() {}` would still prove `b` through the rule that the own top-level definitions of a module are exports. An `export * from` statement still counts, because it is an explicit fact. The rule of a file with no CommonJS export statement does not change.
+
 ### D5. A call of a module value
 
 The trait `Lang` gets `call_module(m, depth) -> Option<Val>`, with a default that gives nothing. `value` calls it when the whole callee resolves to a module value. The TypeScript implementation gives the whole export of the module (`module.exports = f`) when the module has one. An ES namespace object is not callable, so it gives nothing.

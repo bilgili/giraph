@@ -222,6 +222,8 @@ fn rust_impl_methods_are_qualified_by_the_type_without_generics() {
 #[test]
 fn rust_consts_statics_imports_and_macros() {
     // extract_vars_mainstream Rust case (9810), parse_rust_imports (1333), rust_keywords (helpers.c:93)
+    // Deviation (`row-fixes-from-probe` D1): one import for each `use` leaf, no visibility
+    // prefix, and the `use` inside `mod m` is an import too (PORTING.md).
     let f = x(
         "a.rs",
         "use std::io::{self, Write};\npub use crate::a::B;\nconst MAX: u32 = 1;\nstatic mut N: u32 = 0;\nfn f() { println!(\"x\"); vec![1]; foo!(); Some(1); g(h); }\nmod m { use inner::X; pub const Q: u8 = 1; }\n",
@@ -229,8 +231,10 @@ fn rust_consts_statics_imports_and_macros() {
     assert_eq!(
         imports(&f),
         vec![
-            ("{self, Write}", "std::io::{self, Write}"),
-            ("B", "pub use crate::a::B")
+            ("io", "std::io"),
+            ("Write", "std::io::Write"),
+            ("B", "crate::a::B"),
+            ("X", "inner::X")
         ]
     );
     assert!(has_def(&f, "Variable", "MAX"));

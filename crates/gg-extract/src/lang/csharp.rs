@@ -6,6 +6,7 @@ use tree_sitter::Node;
 use super::common::{self};
 use crate::ExtractCtx;
 use crate::defs::{new_def, push_var_def};
+use crate::facts::Impl;
 use crate::helpers::find_child_by_kind;
 use crate::helpers::node_text;
 use crate::imports::generic_import;
@@ -14,7 +15,7 @@ use crate::spec::{Flow, LangHooks, LangSpec};
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| tree_sitter_c_sharp::LANGUAGE.into()),
     hooks: &HOOKS,
-    version: 4, // 3: declared implementations (`declared-implements-edges`); 4: `callee-type-arguments`
+    version: 5, // 3: declared implementations (`declared-implements-edges`); 4: `callee-type-arguments`; 5: `row-fixes-from-probe`
     ..crate::rows::CSHARP
 };
 
@@ -27,6 +28,7 @@ static HOOKS: LangHooks = LangHooks {
     exported: Some(common::is_exported_upper),
     bases: Some(common::bases),
     implements: Some(common::csharp_implements),
+    defs_done: Some(first_base_interfaces),
     callee_first: Some(callee_first),
     decorator_wrapper: "attribute_list",
     conditional_blocks: CONDITIONAL_BLOCKS,
@@ -225,4 +227,37 @@ fn callee_first(ctx: &ExtractCtx, node: Node) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// `defs_done` pass (`row-fixes-from-probe` D3): the first base of a class or
+/// record is a declared implementation when the file defines exactly one
+/// class or interface of its last name and that definition is an interface.
+/// The `implements` hook cannot decide this: an interface declared after the
+/// class is not in the facts yet. A struct and a `record struct` already
+/// declare every base, and an interface has no `Impl`, so only a def that has
+/// no `Impl` for that base is added to.
+fn first_base_interfaces(ctx: &mut ExtractCtx, first: usize) {
+    let mut found: Vec<Impl> = Vec::new();
+    for d in &ctx.facts.defs[first..] {
+        let Some(base) = d.bases.first().filter(|_| d.label == "Class") else {
+            continue;
+        };
+        let last = base.rsplit('.').next().unwrap_or(base);
+        let mut same = ctx
+            .facts
+            .defs
+            .iter()
+            .filter(|t| matches!(t.label.as_str(), "Class" | "Interface") && t.name == last);
+        let (Some(only), None) = (same.next(), same.next()) else {
+            continue;
+        };
+        let same_impl = |i: &Impl| i.type_qn == d.qn && &i.trait_name == base;
+        if only.label == "Interface" && !ctx.facts.impls.iter().chain(&found).any(same_impl) {
+            found.push(Impl {
+                type_qn: d.qn.clone(),
+                trait_name: base.clone(),
+            });
+        }
+    }
+    ctx.facts.impls.extend(found);
 }

@@ -17,7 +17,7 @@ use crate::spec::{ClassNameSite, Flow, LangHooks, LangSpec};
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_kotlin)),
     hooks: &HOOKS,
-    version: 4, // 3: declared implementations (`declared-implements-edges`); 4: member call callees (`callee-name-chains`)
+    version: 5, // 3: declared implementations (`declared-implements-edges`); 4: member call callees (`callee-name-chains`); 5: member names (`row-fixes-from-probe`)
     ..crate::rows::KOTLIN
 };
 
@@ -222,7 +222,10 @@ fn def_hook<'t>(ctx: &mut ExtractCtx<'t>, _s: &mut DefWalk<'t>, node: Node<'t>) 
 /// `call_reference_candidate_site` Kotlin cases (extract_usages.c:1677, 1610)
 /// and the callable reference of `handle_usages` (extract_usages.c:2690): the
 /// name of `::name` (not `Type::class`), a navigation member, a direct
-/// argument, or a parenthesised direct argument.
+/// argument, or a parenthesised direct argument. A navigation member is a
+/// site only when its `navigation_expression` is a direct argument
+/// (`row-fixes-from-probe` D4; upstream takes every member), so a member call
+/// records its callee only.
 fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
     if common::is_callable_reference_name(false, node, ancestors) {
         return true;
@@ -230,8 +233,10 @@ fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
     if !matches!(node.kind(), "simple_identifier" | "identifier") {
         return false;
     }
-    if ancestors.last().is_some_and(|p| p.kind() == "navigation_suffix") {
-        return true;
+    if let [rest @ .., nav, suffix] = ancestors
+        && suffix.kind() == "navigation_suffix"
+    {
+        return nav.kind() == "navigation_expression" && crate::usages::is_direct_argument_value(*nav, rest);
     }
     crate::usages::is_direct_argument_value(node, ancestors)
         || crate::usages::paren_wrapped_direct_argument(node, ancestors)

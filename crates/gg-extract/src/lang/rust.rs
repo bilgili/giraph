@@ -20,7 +20,7 @@ use crate::ExtractCtx;
 use crate::calls::ChainSpec;
 use crate::defs::{DefWalk, func_name_node, new_def, push_var_def};
 use crate::facts::Impl;
-use crate::helpers::{node_text, path_last};
+use crate::helpers::node_text;
 use crate::spec::{Flow, LangHooks, LangSpec, kind_in};
 use crate::type_refs::TypeNames;
 use crate::unified::Walk;
@@ -123,6 +123,7 @@ pub(super) static HOOKS: LangHooks = LangHooks {
     class_qn: Some(impl_scope_qn),
     usage_site: Some(usage_site),
     callee_first: Some(callee_first),
+    callee_resolve: Some(callee_resolve),
     chain: Some(&CHAIN),
     type_refs: Some(type_refs),
     ..LangHooks::NONE
@@ -135,7 +136,8 @@ pub static SPEC: LangSpec = LangSpec {
     // 3: path callees, path usages, and `Impl` facts (`rust-qualified-calls-and-impls`).
     // 4: type names of defs (`signature-type-edges`) and method names for chained receivers
     //    (`rust-method-chain-callees`); neither was released at version 3.
-    version: 4,
+    // 5: one import for each `use` leaf, and the alias rewrite (`row-fixes-from-probe`).
+    version: 5,
     ..crate::rows::RUST
 };
 
@@ -339,21 +341,155 @@ fn vars(ctx: &mut ExtractCtx, node: Node) {
     }
 }
 
-/// `parse_rust_imports` (extract_imports.c:1333): each root `use_declaration`,
-/// its text without the `use ` prefix and the trailing `;`.
+/// `parse_rust_imports` (extract_imports.c:1333) with the deviation of
+/// `row-fixes-from-probe` D1: one import for each leaf of a `use` tree and
+/// for each `extern crate`, at any depth of the file, in source order. The
+/// module path is the full path of the leaf joined by `::`, with no
+/// visibility prefix and no leading `::` (upstream keeps the text of the
+/// declaration).
 fn imports(ctx: &mut ExtractCtx) {
+    let mut stack = vec![ctx.root];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "use_declaration" => {
+                for (path, local) in use_leaves(ctx, n) {
+                    push_import_as(ctx, local, path);
+                }
+            }
+            "extern_crate_declaration" => {
+                let Some(name) = n.child_by_field_name("name") else {
+                    continue;
+                };
+                let name = node_text(name, ctx.src);
+                let local = n
+                    .child_by_field_name("alias")
+                    .map_or_else(|| name.clone(), |a| node_text(a, ctx.src));
+                push_import_as(ctx, local, name);
+            }
+            _ => {
+                let mut c = n.walk();
+                let kids: Vec<Node> = n.children(&mut c).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+    }
+}
+
+/// The names of a `use` path (`a::b::c`, `crate`, `self`), outermost first.
+/// A leading `::` has no name. A loop: a path has no depth bound.
+fn use_names(ctx: &ExtractCtx, mut n: Node) -> Vec<String> {
+    let mut names = Vec::new();
+    while n.kind() == "scoped_identifier" {
+        if let Some(name) = n.child_by_field_name("name") {
+            names.push(node_text(name, ctx.src));
+        }
+        match n.child_by_field_name("path") {
+            Some(p) => n = p,
+            None => {
+                names.reverse();
+                return names;
+            }
+        }
+    }
+    names.push(node_text(n, ctx.src));
+    names.reverse();
+    names
+}
+
+/// The `(full path, local name)` of each leaf of a `use_declaration`
+/// (`row-fixes-from-probe` D1). The local name is the alias, else the last
+/// name, and empty for a glob. A `self` leaf of a list is the path of the
+/// list. A loop over an explicit stack: a list has no depth bound.
+fn use_leaves(ctx: &ExtractCtx, decl: Node) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Some(arg) = decl.child_by_field_name("argument") else {
+        return out;
+    };
+    // A stack in reverse source order, so the leaves come out in source order.
+    let mut stack: Vec<(Node, Vec<String>)> = vec![(arg, Vec::new())];
+    while let Some((n, prefix)) = stack.pop() {
+        let with = |names: Vec<String>| [prefix.clone(), names].concat();
+        match n.kind() {
+            "scoped_use_list" => {
+                let Some(list) = n.child_by_field_name("list") else {
+                    continue;
+                };
+                let base = n
+                    .child_by_field_name("path")
+                    .map_or_else(Vec::new, |p| use_names(ctx, p));
+                let mut c = list.walk();
+                let kids: Vec<Node> = list.named_children(&mut c).collect();
+                stack.extend(kids.into_iter().rev().map(|k| (k, with(base.clone()))));
+            }
+            "use_list" => {
+                let mut c = n.walk();
+                let kids: Vec<Node> = n.named_children(&mut c).collect();
+                stack.extend(kids.into_iter().rev().map(|k| (k, prefix.clone())));
+            }
+            "use_wildcard" => {
+                let mut c = n.walk();
+                let base = n
+                    .named_children(&mut c)
+                    .next()
+                    .map_or_else(Vec::new, |p| use_names(ctx, p));
+                out.push((with([base, vec!["*".to_owned()]].concat()).join("::"), String::new()));
+            }
+            "use_as_clause" => {
+                let (Some(p), Some(a)) = (n.child_by_field_name("path"), n.child_by_field_name("alias")) else {
+                    continue;
+                };
+                let names = if p.kind() == "self" && !prefix.is_empty() {
+                    prefix.clone()
+                } else {
+                    with(use_names(ctx, p))
+                };
+                out.push((names.join("::"), node_text(a, ctx.src)));
+            }
+            "identifier" | "scoped_identifier" | "self" | "crate" | "super" | "metavariable" => {
+                let names = if n.kind() == "self" && !prefix.is_empty() {
+                    prefix.clone()
+                } else {
+                    with(use_names(ctx, n))
+                };
+                let local = names.last().cloned().unwrap_or_default();
+                out.push((names.join("::"), local));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `callee_resolve` (`row-fixes-from-probe` D2): a callee that is exactly the
+/// alias of a leaf of a top-level `use` (`use a::helper as h2;`, `h2(3)`)
+/// becomes the last name of that leaf, unless the file defines the alias
+/// name. The imports of the file are the first filter; the top-level
+/// declarations decide, because an import carries no scope.
+/// ponytail: no scopes; an alias of a `use` inside a function or a `mod`
+/// block gives no rewrite, and a local variable of the alias name is not
+/// seen. Add a scope key if a wrong match appears.
+fn callee_resolve(ctx: &ExtractCtx, _walk: &Walk, _node: Node, callee: Option<String>) -> Option<String> {
+    let name = callee.as_deref()?;
+    let last = |path: &str| path.rsplit("::").next().unwrap_or(path).to_owned();
+    if !ctx
+        .facts
+        .imports
+        .iter()
+        .any(|i| i.local_name == name && last(&i.module_path) != name)
+        || ctx.facts.defs.iter().any(|d| d.name == name)
+    {
+        return callee;
+    }
     let root = ctx.root;
     let mut c = root.walk();
-    let decls: Vec<Node> = root
-        .children(&mut c)
-        .filter(|d| d.kind() == "use_declaration")
-        .collect();
-    for decl in decls {
-        let text = node_text(decl, ctx.src);
-        let full = text.strip_prefix("use ").unwrap_or(&text);
-        let full = full.strip_suffix(';').unwrap_or(full);
-        push_import_as(ctx, path_last(full), full.to_owned());
+    for decl in root.children(&mut c).filter(|d| d.kind() == "use_declaration") {
+        for (path, local) in use_leaves(ctx, decl) {
+            if local == name && last(&path) != name {
+                return Some(last(&path));
+            }
+        }
     }
+    callee
 }
 
 /// `compute_class_qn` Rust branch (extract_unified.c:1167, 1184): the scope of an

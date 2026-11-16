@@ -470,8 +470,10 @@ mod tests {
         // `signature-type-edges` D8: the bumps are load-bearing (a row whose
         // output changes without one folds TYPE_REF for changed files only),
         // and ArkTS, which clears the copied hook, keeps its version (4 is
-        // `callee-name-chains`). `python-proof-coverage` D6: the JS call hook
-        // records `self_class_qn`, which only a resolver reads; the host rows
+        // `callee-name-chains`). `row-fixes-from-probe` D5: `rust`, `rustai`,
+        // `csharp`, and `kotlin` each go up by one. `python-proof-coverage`
+        // D6: the JS call hook records `self_class_qn`, which only a resolver
+        // reads; the host rows
         // and ArkTS have none, so their graph output and version stay.
         // `javascript-resolver` D3: a `require` binding gives no `Variable`
         // node in the shared hooks, so ArkTS and the hosts of an embedded
@@ -481,8 +483,10 @@ mod tests {
         // the hosts of an embedded TypeScript script change and JavaScript
         // does not (tests/ts_overload_sets.rs).
         for (row, v) in [
-            ("rust", 4),
-            ("rustai", 3),
+            ("rust", 5),
+            ("rustai", 4),
+            ("csharp", 5),
+            ("kotlin", 5),
             ("javascript", 6),
             ("html", 6),
             ("vue", 6),

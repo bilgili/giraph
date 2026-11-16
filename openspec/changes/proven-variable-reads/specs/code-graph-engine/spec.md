@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Proven variable reads
-For a Python file, a read of a name inside a function, a method, or a class body SHALL give a `READS` edge from the node of the nearest enclosing function, method, or class to a `Variable` node when the resolver proves that the name is exactly that one node of a module scope. A read that is a call argument SHALL count. The resolver SHALL look up the name in the enclosing scopes by the rule of "Function-scope bindings", with the class scope first for a read directly in a class body. A lambda body, or a comprehension except its first iterable, between the read and the class body SHALL skip the class scope. A lambda default SHALL be read in the context around the lambda. A class binding SHALL count only when it starts on a line before the read. A name that an enclosing scope binds with a parameter or an assignment SHALL give no edge. A read that the resolver does not prove SHALL give no edge. Two reads of one variable in one function SHALL give one edge. A module-level assignment of one name SHALL prove the `Variable` node of that name. A parameter default, a decorator, and a class base SHALL be read in the scope that encloses the definition. The edge SHALL come from the node of the definition that holds the read.
+For a Python file, a read of a name inside a function, a method, or a class body SHALL give a `READS` edge from the node of the nearest enclosing function, method, or class to a `Variable` node when the resolver proves that the name is exactly that one node of a module scope. A read that is a call argument SHALL count. The resolver SHALL look up the name in the enclosing scopes by the rule of "Function-scope bindings", with the class scope first for a read directly in a class body. A lambda body, or a comprehension except its first iterable, between the read and the class body SHALL skip the class scope. A lambda default SHALL be read in the context around the lambda. A class binding SHALL count only when the last line of its statement is before the read. A class binding under an `if`, a loop, a `match`, or a `with` SHALL give no edge. A name that an enclosing scope binds with a parameter or an assignment SHALL give no edge. A read that the resolver does not prove SHALL give no edge. Two reads of one variable in one function SHALL give one edge. A module-level assignment of one name SHALL prove the `Variable` node of that name. A parameter default, a decorator, and a class base SHALL be read in the scope that encloses the definition. The edge SHALL come from the node of the definition that holds the read.
 
 #### Scenario: Read in a comparison and as an operand
 - **WHEN** `r.py` defines `LIMIT = 2` at module level, `def a(n): return n < LIMIT + 1`, and `def b(f): return (f + 1) % LIMIT`
@@ -51,3 +51,7 @@ For a Python file, a read of a name inside a function, a method, or a class body
 #### Scenario: Class binding after the read
 - **WHEN** `r.py` defines `LIMIT = 2` at module level and `class E:` with the body `z = LIMIT` and then `LIMIT = 3`
 - **THEN** the delta has a `READS` edge from `E` to the Variable node `LIMIT` of `r.py`
+
+#### Scenario: Conditional class import
+- **WHEN** `c.py` defines `LIMIT = 10`, and `class K:` in `r.py` holds `if X:` with `from c import LIMIT`, and then `z = LIMIT`
+- **THEN** the delta has no `READS` edge from `K`

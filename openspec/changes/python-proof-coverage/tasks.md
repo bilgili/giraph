@@ -66,3 +66,5 @@
 - [x] 8.4 Scan the header of a nested definition or lambda for walrus targets (design D3, re-check m2).
 - [x] 8.5 Keep the kind of each scope node in the scope index (design D3, re-check m3).
 - [x] 8.6 Use one parameter rule for calls and reads (re-check m4).
+- [x] 8.7 Record the line of a binding as the last line of its statement (design D3, re-check N1).
+- [x] 8.8 Mark a class binding under an `if`, a loop, a `match`, or a `with` as conditional (design D3, re-check N2). It proves nothing for a class-first site.

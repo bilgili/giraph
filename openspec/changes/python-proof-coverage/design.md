@@ -113,13 +113,22 @@ Each hook reads the top context and the node only. The only parent checks look a
 
 **Two scopes with one QN.** A property getter and its setter have one QN, but they are two scopes (branch review m1). `PyScopeBinding` holds the span of its scope node. The scope index of the resolver keys the scope nodes by QN and name and keeps the span of each node. The site gives a line inside its scope node: the first line of the definition of its scope. Each outer scope node holds that line too, so the span selects the correct node at each step of the walk. The receiver rule gives no line; it reads every scope node of the QN, and two nodes that bind the name prove nothing. Discarded: no proof when two scope nodes share a QN. It is correct, but it removes every proof through a property. A class and a function can also share a QN (`if c: class X` .. `else: def X()`). The index keeps the kind of each scope node, and a class node counts only for a class-first site (re-check m3).
 
-**Statement order.** In a function scope, a use before the binding is a run-time error in Python. So the rule ignores the order of statements there. A class body is different: Python reads a name of the class body with `LOAD_NAME`. A name that the class body binds only later comes from the module scope. The scopes of the enclosing functions do not count (re-check m1). So a call fact and a read fact carry `site_line`, the line of a class-first site. The class step compares it with the first binding of the name in the class body:
+**Statement order.** In a function scope, a use before the binding is a run-time error in Python. So the rule ignores the order of statements there. A class body is different: Python reads a name of the class body with `LOAD_NAME`. A name that the class body binds only later comes from the module scope. The scopes of the enclosing functions do not count (re-check m1). So a call fact and a read fact carry `site_line`, the line of a class-first site. The line of a binding is the line where it takes effect: the last line of its statement (re-check N1). The scan records these lines:
+
+- a `def` or `class`: the last line of the node, so its header and its decorators run before it;
+- an assignment, an augmented assignment, a type alias, a walrus, an import, and a `del`: the last line of the statement;
+- a `for` target: the last line of the iterable;
+- an `as` name: the last line of the `as` pattern.
+
+The class step compares the site line with the first binding of the name in the class body:
 
 1. The first binding is on an earlier line: the class binding applies, as above.
-2. The first binding is on the same line: the head is bound and nothing is proven.
+2. The first binding is on the same line: the head is bound and nothing is proven. A header site of a one-line `def` gets this result.
 3. The first binding is on a later line: the module scope decides.
 
-`ponytail: no statement order in a function scope, and none for a conditional class binding before the site. Add a check if a false proof appears.`
+A binding under an `if`, `while`, `for`, `match`, or `with` statement of the class body may not run (re-check N2). The class body then falls back to the module, so two targets are possible. Such a conditional binding makes the head bound with no proof for a class-first site, before the line test. A site in a loop also sees a binding that a later line of the loop makes on an earlier iteration. The same rule covers it. A `try` body is not conditional: the trade-off keeps the common `try: from fast import f` .. `except ImportError:` proofs. Function scopes do not change, because an unexecuted binding there raises `UnboundLocalError`.
+
+`ponytail: no statement order in a function scope, and a try binding in a class body counts as run. Add a check if a false proof appears.`
 
 Result: `def run(c): from b import f` .. `f()` proves `b.f`, also when the module scope binds `f` to another module. `f = len` in the same function removes the proof. The change `proven-variable-reads` reads the same fact.
 

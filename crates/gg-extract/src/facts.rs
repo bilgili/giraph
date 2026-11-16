@@ -248,14 +248,17 @@ pub enum PyBindingKind {
 /// first and last line of the scope node, so two scopes of one QN (a
 /// property getter and setter) keep apart. `class` marks a class scope, so
 /// a class and a function of one QN keep apart too. `line` is the line of
-/// the binding. A name of a `global` or `nonlocal` statement of the scope is
-/// no binding of it. Not an upstream record.
+/// the binding: the last line of its statement, where it takes effect.
+/// `conditional`: the binding is under an `if`, a loop, a `match`, or a
+/// `with` of the scope body. A name of a `global` or `nonlocal` statement of
+/// the scope is no binding of it. Not an upstream record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PyScopeBinding {
     pub scope_qn: String,
     pub span: [u32; 2],
     pub class: bool,
     pub line: u32,
+    pub conditional: bool,
     pub name: String,
     pub kind: PyBindingKind,
 }

@@ -467,42 +467,65 @@ fn scope_bindings(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
     }
     // A `global` or `nonlocal` name binds the scope only when the scope
     // also assigns it; then it is one `Other` binding (W8 of the review).
-    let Bindings { names, globals } = b;
+    let Bindings { names, globals, .. } = b;
     let mut assigned: Vec<String> = Vec::new();
-    let names: Vec<(String, PyBindingKind, u32)> = names
+    let names: Vec<Bound> = names
         .into_iter()
-        .filter_map(|(n, k, l)| {
-            if !globals.contains(&n) {
-                return Some((n, k, l));
+        .filter_map(|b| {
+            if !globals.contains(&b.name) {
+                return Some(b);
             }
-            (!assigned.contains(&n)).then(|| {
-                assigned.push(n.clone());
-                (n, PyBindingKind::Other, l)
+            (!assigned.contains(&b.name)).then(|| {
+                assigned.push(b.name.clone());
+                Bound {
+                    kind: PyBindingKind::Other,
+                    ..b
+                }
             })
         })
         .collect();
     let start = walk.py_scope_bindings.len();
     let span = [line_of(node), node.end_position().row as u32 + 1];
     let class = kind == ScopeKind::Class;
-    walk.py_scope_bindings
-        .extend(names.into_iter().map(|(name, kind, line)| PyScopeBinding {
-            scope_qn: qn.clone(),
-            span,
-            class,
-            line,
-            name,
-            kind,
-        }));
+    walk.py_scope_bindings.extend(names.into_iter().map(|b| PyScopeBinding {
+        scope_qn: qn.clone(),
+        span,
+        class,
+        line: b.line,
+        conditional: b.conditional,
+        name: b.name,
+        kind: b.kind,
+    }));
     let end = walk.py_scope_bindings.len();
     walk.py_scope_ranges.insert(node.id(), start..end);
 }
 
+/// One binding of a scan.
+struct Bound {
+    name: String,
+    kind: PyBindingKind,
+    /// The line where the binding takes effect.
+    line: u32,
+    /// Under an `if`, a loop, a `match`, or a `with` of the scanned body.
+    conditional: bool,
+}
+
 #[derive(Default)]
 struct Bindings {
-    /// The name, the kind, and the line of each binding.
-    names: Vec<(String, PyBindingKind, u32)>,
+    names: Vec<Bound>,
     /// Names of `global` and `nonlocal` statements: no binding of the scope.
     globals: Vec<String>,
+    /// The line where the bindings of the current statement take effect:
+    /// the last line of the statement (re-check N1). `None`: the line of
+    /// each name.
+    at: Option<u32>,
+    /// The current statement is under a conditional statement (re-check N2).
+    conditional: bool,
+}
+
+/// The 1-based last line of a node.
+fn end_line(node: Node) -> u32 {
+    node.end_position().row as u32 + 1
 }
 
 impl Bindings {
@@ -520,9 +543,17 @@ impl Bindings {
         }
     }
 
+    fn bind(&mut self, name: String, kind: PyBindingKind, n: Node) {
+        self.names.push(Bound {
+            name,
+            kind,
+            line: self.at.unwrap_or_else(|| line_of(n)),
+            conditional: self.conditional,
+        });
+    }
+
     fn other(&mut self, ctx: &ExtractCtx, n: Node) {
-        self.names
-            .push((node_text(n, ctx.src), PyBindingKind::Other, line_of(n)));
+        self.bind(node_text(n, ctx.src), PyBindingKind::Other, n);
     }
 
     /// The names an assignment-like target binds; an attribute or a
@@ -590,7 +621,7 @@ impl Bindings {
         if ns_import(ctx, &mut ns, node, node.kind() == "import_from_statement") {
             for f in ns {
                 if let Some(n) = f.local_name.clone() {
-                    self.names.push((n, PyBindingKind::Import(f), line_of(node)));
+                    self.bind(n, PyBindingKind::Import(f), node);
                 }
             }
             return;
@@ -605,7 +636,7 @@ impl Bindings {
                 _ => None,
             };
             if let Some(l) = local.filter(|l| !l.is_empty()) {
-                self.names.push((l, PyBindingKind::Other, line_of(node)));
+                self.bind(l, PyBindingKind::Other, node);
             }
         }
     }
@@ -615,35 +646,53 @@ impl Bindings {
     /// nested definition or lambda is a scope of its own, but its header (a
     /// default, an annotation, a decorator, a base) runs in this scope, so
     /// a walrus there binds this scope (re-check m2).
+    ///
+    /// A binding takes effect at the last line of its statement: a `def` or
+    /// `class` after its header, an assignment or a walrus after its value,
+    /// a `for` target after its iterable, an `as` name after its expression
+    /// (re-check N1). A binding under an `if`, `while`, `for`, `match`, or
+    /// `with` is conditional (re-check N2); a `try` is not.
     fn scan(&mut self, ctx: &ExtractCtx, body: Node) {
-        let mut stack = vec![(body, false)];
-        while let Some((n, in_comprehension)) = stack.pop() {
+        // (node, in a comprehension, under a conditional statement)
+        let mut stack = vec![(body, false, false)];
+        while let Some((n, in_comprehension, cond)) = stack.pop() {
             let mut c = n.walk();
             let kids: Vec<Node> = n.named_children(&mut c).collect();
             for k in kids.into_iter().rev() {
+                let cond = cond
+                    || matches!(
+                        k.kind(),
+                        "if_statement" | "while_statement" | "for_statement" | "match_statement" | "with_statement"
+                    );
+                self.conditional = cond;
+                self.at = None;
                 match k.kind() {
-                    "lambda" => stack.extend(k.child_by_field_name("parameters").map(|p| (p, in_comprehension))),
+                    "lambda" => stack.extend(k.child_by_field_name("parameters").map(|p| (p, in_comprehension, cond))),
                     "named_expression" => {
+                        self.at = Some(end_line(k));
                         self.targets(ctx, k.child_by_field_name("name"));
-                        stack.push((k, in_comprehension));
+                        stack.push((k, in_comprehension, cond));
                     }
                     "list_comprehension"
                     | "set_comprehension"
                     | "dictionary_comprehension"
-                    | "generator_expression" => stack.push((k, true)),
-                    _ if in_comprehension => stack.push((k, true)),
+                    | "generator_expression" => stack.push((k, true, cond)),
+                    _ if in_comprehension => stack.push((k, true, cond)),
                     "function_definition" | "class_definition" => {
                         if let Some(name) = k.child_by_field_name("name") {
-                            self.names
-                                .push((node_text(name, ctx.src), PyBindingKind::Def, line_of(name)));
+                            self.at = Some(end_line(k));
+                            self.bind(node_text(name, ctx.src), PyBindingKind::Def, name);
                         }
                         for field in ["parameters", "return_type", "superclasses"] {
-                            stack.extend(k.child_by_field_name(field).map(|h| (h, false)));
+                            stack.extend(k.child_by_field_name(field).map(|h| (h, false, cond)));
                         }
                     }
                     // The decorators, then the definition.
-                    "decorated_definition" => stack.push((k, false)),
-                    "import_statement" | "import_from_statement" => self.import(ctx, k),
+                    "decorated_definition" => stack.push((k, false, cond)),
+                    "import_statement" | "import_from_statement" => {
+                        self.at = Some(end_line(k));
+                        self.import(ctx, k);
+                    }
                     "future_import_statement" => {}
                     "global_statement" | "nonlocal_statement" => {
                         let mut c = k.walk();
@@ -653,17 +702,27 @@ impl Bindings {
                                 .map(|i| node_text(i, ctx.src)),
                         );
                     }
-                    "assignment" | "augmented_assignment" | "for_statement" | "type_alias_statement" => {
+                    "assignment" | "augmented_assignment" | "type_alias_statement" => {
+                        self.at = Some(end_line(k));
                         self.targets(ctx, k.child_by_field_name("left"));
-                        stack.push((k, false));
+                        stack.push((k, false, cond));
+                    }
+                    "for_statement" => {
+                        self.at = k.child_by_field_name("right").map(end_line);
+                        self.targets(ctx, k.child_by_field_name("left"));
+                        stack.push((k, false, cond));
                     }
                     "as_pattern" => {
+                        self.at = Some(end_line(k));
                         self.targets(ctx, k.child_by_field_name("alias"));
-                        stack.push((k, false));
+                        stack.push((k, false, cond));
                     }
-                    "delete_statement" => self.targets(ctx, k.named_child(0)),
+                    "delete_statement" => {
+                        self.at = Some(end_line(k));
+                        self.targets(ctx, k.named_child(0));
+                    }
                     "case_pattern" => self.captures(ctx, k),
-                    _ => stack.push((k, false)),
+                    _ => stack.push((k, false, cond)),
                 }
             }
         }
@@ -1664,7 +1723,7 @@ fn site_boundary(ctx: &ExtractCtx, walk: &mut Walk, node: Node, depth: u32) {
             s.class_body = None;
             s.del_target = false;
             s.first_clause = first;
-            walk.py_targets.extend(b.names.into_iter().map(|(n, _, _)| n));
+            walk.py_targets.extend(b.names.into_iter().map(|b| b.name));
             s.visible = walk.py_targets.len();
             s
         }

@@ -510,6 +510,77 @@ fn a_class_binding_after_the_site_is_the_module_name() {
     assert_eq!(target(&[("r.py", s)], "r.f", "q"), some("r.q"));
 }
 
+/// Re-check N1: a `def`, a `class`, or an assignment binds its name after
+/// its header or its value runs, also over several lines. A site in the
+/// header reads the module; a site after the statement reads the class.
+#[test]
+fn a_binding_starts_after_its_statement() {
+    let s = "def r():\n    pass\nclass H:\n    def r(self,\n          a=r()):\n        pass\n    y = r()\n";
+    let (calls, _) = resolve(&[("r.py", s)]);
+    let rs: Vec<Option<String>> = calls.into_iter().filter(|c| c.0 == "r").map(|c| c.2).collect();
+    assert_eq!(rs, [some("r.r"), some("r.H.r")]);
+    let s = "def mk():\n    return type\nclass O:\n    class mk(\n            metaclass=mk()):\n        pass\n";
+    assert_eq!(target(&[("r.py", s)], "r", "mk"), some("r.mk"));
+    let s = "class B:\n    pass\nclass A:\n    class B(\n            B):\n        pass\n";
+    assert_eq!(
+        bases(&[("r.py", s)]),
+        [("r.A.B".to_owned(), "B".to_owned(), some("r.B"))]
+    );
+    let s = "def q():\n    pass\nclass C:\n    q = (\n        q()\n    )\n";
+    assert_eq!(target(&[("r.py", s)], "r", "q"), some("r.q"));
+    // The binding takes effect on the line of the site: no proof.
+    let s = "def q():\n    pass\nclass C:\n    q = (\n        q())\n";
+    assert_eq!(target(&[("r.py", s)], "r", "q"), None);
+}
+
+/// Re-check N2: a binding under an `if`, a loop, a `match`, or a `with` of
+/// a class body may not run, and the class body falls back to the module,
+/// so it proves nothing for the class body. A `try` binding still counts;
+/// a function scope does not change.
+#[test]
+fn a_conditional_class_binding_proves_nothing() {
+    let m = ("m.py", "def t():\n    pass\n");
+    let calls_of = |s: &str| {
+        let (calls, _) = resolve(&[("r.py", s), m]);
+        calls
+            .into_iter()
+            .filter(|c| c.0 == "t" || c.0 == "q")
+            .map(|c| c.2)
+            .collect::<Vec<_>>()
+    };
+    let head = "X = True\ndef t():\n    pass\n";
+    assert_eq!(
+        calls_of(&format!(
+            "{head}class K:\n    if not X:\n        from m import t\n    b = t()\n"
+        )),
+        [None]
+    );
+    assert_eq!(
+        calls_of(&format!(
+            "{head}class K:\n    with o:\n        from m import t\n    b = t()\n"
+        )),
+        [None]
+    );
+    assert_eq!(
+        calls_of(
+            "def q():\n    pass\nclass C:\n    for i in range(2):\n        if i:\n            q()\n        def q():\n            pass\n"
+        ),
+        [None]
+    );
+    assert_eq!(
+        calls_of(&format!(
+            "{head}class K:\n    try:\n        from m import t\n    except ImportError:\n        pass\n    c = t()\n"
+        )),
+        [some("m.t")]
+    );
+    assert_eq!(
+        calls_of(&format!(
+            "{head}def f():\n    if not X:\n        from m import t\n    return t()\n"
+        )),
+        [some("m.t")]
+    );
+}
+
 /// Re-check m3: a class and a function with one QN are two scopes; the
 /// class scope is no scope of its methods.
 #[test]

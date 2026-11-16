@@ -27,6 +27,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A Python call in a parameter default, a decorator, or a class base resolves in the scope around the definition. Before, a nested function of the same name could take the call.
 - A Python call directly in a class body looks up the class first: `y = f()` in `class C` calls `C.f`. A lambda body or a comprehension in a class body does not see the class, except in the first iterable of the comprehension. A lambda default sees the class, as a method default does.
 - A Python class binding counts only when it starts on a line before the call or the read. Before it, Python reads the module name, so `y = q()` before `def q()` in a class body calls the module `q`.
+- A Python class binding takes effect after its whole statement. So a default in a multi-line method header calls the module function of that name. A class binding under an `if`, a loop, a `match`, or a `with` gives no proven target. The class body can fall back to the module there.
 - A base of a Python class inside a class body resolves in that class body: `class D(Base)` in `class Outer` inherits `Outer.Base`, and `self.m()` in `D` calls `Outer.Base.m`.
 - A walrus in a Python parameter default, a lambda default, a decorator, or a class base binds the enclosing function. So a read of that name gives no `READS` edge to a module variable.
 - A Python property getter and its setter are separate scopes, and so are a class and a function of one name. A nested function of one no longer takes a call in the other.

@@ -409,6 +409,19 @@ fn a_class_binding_after_the_read_is_the_module_name() {
     assert_eq!(proven(&[("r.py", s.as_str())], "r.E"), one("r.py:r.LIMIT"));
 }
 
+/// Re-check N1, N2: a class binding over several lines starts after its
+/// statement; a conditional class import proves nothing.
+#[test]
+fn class_binding_lines_and_conditions() {
+    let s = src("class E:\n    LIMIT = (\n        LIMIT + 1\n    )\n");
+    assert_eq!(proven(&[("r.py", s.as_str())], "r.E"), one("r.py:r.LIMIT"));
+    let c = ("c.py", "LIMIT = 10\n");
+    let s = src("class K:\n    if X:\n        from c import LIMIT\n    z = LIMIT\n");
+    assert!(proven(&[("r.py", s.as_str()), c], "r.K").is_empty());
+    let s = src("class K:\n    from c import LIMIT\n    z = LIMIT\n");
+    assert_eq!(proven(&[("r.py", s.as_str()), c], "r.K"), one("c.py:c.LIMIT"));
+}
+
 /// Re-check m2: a walrus in a default, a lambda default, a decorator, or a
 /// class base binds the enclosing function.
 #[test]

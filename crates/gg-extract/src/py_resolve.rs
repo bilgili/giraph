@@ -89,12 +89,14 @@ struct Py<'v> {
 }
 
 /// One scope node that binds a name: its span, whether it is a class, the
-/// line of its first binding of the name, and the index of its one binding,
-/// or `None` for two or more (P2 of the review).
+/// line of its first binding of the name, whether a binding of the name is
+/// conditional, and the index of its one binding, or `None` for two or more
+/// (P2 of the review).
 struct ScopeNode {
     span: [u32; 2],
     class: bool,
     first: u32,
+    conditional: bool,
     hit: Option<usize>,
 }
 
@@ -111,11 +113,13 @@ fn scope_index(f: &FileFacts) -> ScopeIndex {
             Some(n) => {
                 n.hit = None;
                 n.first = n.first.min(b.line);
+                n.conditional |= b.conditional;
             }
             None => nodes.push(ScopeNode {
                 span: b.span,
                 class: b.class,
                 first: b.line,
+                conditional: b.conditional,
                 hit: Some(i),
             }),
         }
@@ -415,8 +419,10 @@ impl Lang for Py<'_> {
     /// a nested definition or the target of an import; any other binding, or
     /// two, proves nothing. With no line, two scope nodes that bind the name
     /// prove nothing. A class node counts only with `at.class_ok`. For a
-    /// class-first site, a class binding on the line of the site proves
-    /// nothing, and one after it gives `Later` (re-check m1).
+    /// class-first site, a conditional class binding proves nothing, since
+    /// the class body falls back to the module (re-check N2). A class
+    /// binding that takes effect on the line of the site proves nothing, and
+    /// one after it gives `Later` (re-check m1).
     fn scope_binding(&mut self, file: &FileFacts, scope: &str, name: &str, at: At) -> Lookup {
         let idx = self
             .scopes
@@ -432,6 +438,9 @@ impl Lang for Py<'_> {
         let hit = match (hits.next(), hits.next()) {
             (None, _) => return Lookup::Unbound,
             (Some(n), None) => {
+                if n.class && n.conditional && at.before.is_some() {
+                    return Lookup::Bound(None);
+                }
                 match at.before.filter(|_| n.class).map(|s| n.first.cmp(&s)) {
                     Some(std::cmp::Ordering::Greater) => return Lookup::Later,
                     Some(std::cmp::Ordering::Equal) => return Lookup::Bound(None),

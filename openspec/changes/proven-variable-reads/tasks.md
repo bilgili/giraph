@@ -42,3 +42,4 @@
 
 - [x] 7.1 Read a lambda default in the context around the lambda (design D3, re-check B2).
 - [x] 7.2 Give the read fact `site_line`, and count a class binding only when it starts before the read (design D3, re-check m1).
+- [x] 7.3 Read a class binding from the last line of its statement (design D3, re-check N1). Give no proof for a conditional class binding (re-check N2).

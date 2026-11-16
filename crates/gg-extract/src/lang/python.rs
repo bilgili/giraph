@@ -1359,6 +1359,7 @@ fn string_dispatch(ctx: &ExtractCtx, node: Node, call: &Call) -> Option<Call> {
         scope_qn: call.scope_qn.clone(),
         scope_line: call.scope_line,
         class_first: call.class_first,
+        local_def_qn: None,
     })
 }
 

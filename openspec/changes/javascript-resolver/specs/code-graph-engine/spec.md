@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: JavaScript resolution
-The TypeScript resolver SHALL resolve the files of the `javascript` row by the rules it applies to TypeScript files. For a file of the `javascript`, `typescript`, or `tsx` row, a top-level variable whose value is a `require` call with exactly one argument that is a string literal SHALL bind the module for an identifier, and SHALL bind each shorthand property and each renamed property of an object pattern to the export of that name. A `require` variable inside a function or a block SHALL bind no name of the module scope, and a call of a name that it binds SHALL give no proven target. Such a variable SHALL give no `Variable` node. A name that has both a definition of the module scope and an import binding SHALL give no proven target. A call of a parameter of an enclosing function SHALL give no proven target.
+The TypeScript resolver SHALL resolve the files of the `javascript` row by the rules it applies to TypeScript files. For a file of the `javascript`, `typescript`, or `tsx` row, a top-level variable whose value is a `require` call with exactly one argument that is a string literal SHALL bind the module for an identifier, and SHALL bind each shorthand property and each renamed property of an object pattern to the export of that name. A `require` variable inside a function or a block SHALL bind no name of the module scope, and a call of a name that it binds SHALL give no proven target. Such a variable SHALL give no `Variable` node. A name that has both a definition of the module scope and an import binding SHALL give no proven target. A call of a parameter of an enclosing function SHALL give no proven target. A definition with the QN of a module-level name SHALL be a proven target only when a top-level statement declares that name, and a call of a name that an enclosing function body or block declares SHALL give the definition of that declaration or no proven target.
 
 The `javascript` row SHALL record `module.exports = { .. }`, `module.exports = f`, `module.exports.a = x`, and `exports.a = x` at the top level as exports of the module, in source order. A statement `module.exports = ..` SHALL remove each CommonJS export of an earlier statement. `exports.a = x` SHALL NOT be an export in a file that has a statement `module.exports = ..`. A file SHALL be a CommonJS file when it writes to `module.exports` or to a member of `module.exports` or `exports` at any depth, or calls `Object.assign` on one of them. In a CommonJS file, a top-level definition SHALL be an export only when a statement exports it, and an ES `export` declaration SHALL be such a statement. A call of a name that a `require` binds to a module SHALL give a `CALLS` edge to the function that the module assigns to `module.exports`, and to nothing else.
 
@@ -68,3 +68,20 @@ The candidates of a module path SHALL be, in this order: the path itself with a 
 #### Scenario: Call of a parameter
 - **WHEN** `a.js` defines `function f() {}` and `function h(f) { f(); }`
 - **THEN** the call `f()` in `h` gives no `CALLS` edge
+
+#### Scenario: Object-literal method and a global of the same name
+- **WHEN** `a.js` or `a.ts` contains `const handlers = { fetch(u) { return u; } };` and `function go() { return fetch('x'); }`
+- **THEN** the call `fetch('x')` gives no `CALLS` edge
+
+#### Scenario: Nested function outside its scope
+- **WHEN** `n.js` contains `function a() { function helper() {} helper(); }` and `function b() { helper(); }`
+- **THEN** the call `helper()` in `b` gives no `CALLS` edge
+- **AND** the call `helper()` in `a` gives a `CALLS` edge to the node of `helper`
+
+#### Scenario: Object-literal method that calls its own name
+- **WHEN** `n.js` contains `const api = { load(x) { return load(x); } };`
+- **THEN** the graph has no `CALLS` edge from the method `load` to itself
+
+#### Scenario: Block declaration hides a module name
+- **WHEN** `b.js` defines `function f() {}` and `function g() { const f = make(); f(); }`
+- **THEN** the call `f()` in `g` gives no `CALLS` edge

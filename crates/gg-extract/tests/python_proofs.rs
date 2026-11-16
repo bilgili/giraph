@@ -593,6 +593,7 @@ fn callee_with_call_text_gives_no_probe() {
         scope_qn: "a".into(),
         scope_line: 0,
         class_first: false,
+        local_def_qn: None,
     });
     let mut view = View {
         files: BTreeMap::new(),

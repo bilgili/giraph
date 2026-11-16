@@ -239,6 +239,7 @@ pub(crate) fn handle_calls(ctx: &mut ExtractCtx, walk: &Walk, node: Node, ancest
         scope_qn: walk.enclosing_func_qn.clone(),
         scope_line: 0,
         class_first: false,
+        local_def_qn: None,
     };
     if let Some(h) = ctx.spec.hooks.call {
         h(ctx, walk, node, &mut call);

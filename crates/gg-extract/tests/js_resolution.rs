@@ -591,3 +591,253 @@ fn require_takes_one_string_argument() {
         assert_eq!(target(&[("main.js", main), ("m.js", m)], "a"), None, "{main}");
     }
 }
+
+// ---- branch review: a definition binds a module name only by a declaration (D8) ----
+
+/// D8: an object-literal method gets the QN of a top-level name, but no
+/// top-level statement declares it. A global of the same name stays
+/// unproven, in the function and at the top level.
+#[test]
+fn object_method_is_no_module_binding() {
+    let mut cases = Vec::new();
+    if cfg!(feature = "lang-javascript") {
+        cases.push((
+            "a.js",
+            "const handlers = { fetch(u) { return u; } };\nfunction go() { return fetch('x'); }\nfetch('y');\n",
+        ));
+    }
+    if cfg!(feature = "lang-typescript") {
+        cases.push((
+            "a.ts",
+            "const handlers = { fetch(u: string) { return u; } };\nfunction go() { return fetch('x'); }\nfetch('y');\n",
+        ));
+    }
+    if cfg!(feature = "lang-tsx") {
+        cases.push((
+            "a.tsx",
+            "const handlers = { fetch: (u: string) => u };\nfunction go() { return fetch('x'); }\nfetch('y');\n",
+        ));
+    }
+    for (p, src) in cases {
+        assert_eq!(all_targets(&[(p, src)]), [None, None], "{p}");
+    }
+}
+
+/// D8: the implicit export of a file follows the same rule.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn object_method_is_no_implicit_export() {
+    let a = "export const handlers = { fetch(u: string) { return u; } };\n";
+    let main =
+        "import { fetch } from './a';\nimport * as ns from './a';\nfunction go() { fetch('x'); ns.fetch('y'); }\n";
+    assert_eq!(all_targets(&[("main.ts", main), ("a.ts", a)]), [None, None]);
+}
+
+/// D8: a function nested in another function is no binding of the module
+/// scope: `helper` of `a` is not in scope in `b`. D9: the body of `a`
+/// declares it, so the call in `a` keeps its proof.
+#[test]
+fn nested_function_is_no_module_binding() {
+    let src = "function a() { function helper() {} helper(); }\nfunction b() { helper(); }\nconst c = () => { const inner = () => 1; return inner(); };\n";
+    let mut paths = Vec::new();
+    if cfg!(feature = "lang-javascript") {
+        paths.push(("n.js", "n"));
+    }
+    if cfg!(feature = "lang-typescript") {
+        paths.push(("n.ts", "n"));
+    }
+    for (p, m) in paths {
+        assert_eq!(
+            all_targets(&[(p, src)]),
+            [Some(format!("{p}:{m}.helper")), None, Some(format!("{p}:{m}.inner"))],
+            "{p}"
+        );
+    }
+}
+
+/// D9: a block binds the names its statements declare, innermost first. A
+/// declaration with a definition proves it (a sibling, a recursion, an
+/// outer function body, a class, a JSX tag); any other declaration hides
+/// the module name and proves nothing; a block declaration is not seen
+/// outside its block; a parameter of an inner function hides an outer
+/// declaration.
+#[test]
+fn block_declarations_bind_in_their_block() {
+    let src = "function f() {}\nfunction g() {}\nfunction outer() {\n  const f = make();\n  const draw = () => { sib(); f(); g(); };\n  const sib = () => draw();\n  function rec() { rec(); }\n  class K {}\n  new K();\n  if (x) { const g = make(); g(); }\n  g();\n  const h = (draw) => draw();\n  const { p, q: [r] } = o;\n  p(); r();\n}\n";
+    let mut paths = Vec::new();
+    if cfg!(feature = "lang-javascript") {
+        paths.push(("b.js", "b"));
+    }
+    if cfg!(feature = "lang-typescript") {
+        paths.push(("b.ts", "b"));
+    }
+    if cfg!(feature = "lang-tsx") {
+        paths.push(("b.tsx", "b"));
+    }
+    for (p, m) in paths {
+        let t = |n: &str| Some(format!("{p}:{m}.{n}"));
+        let calls: Vec<(String, Option<String>)> = resolve(&[(p, src)]).calls;
+        let got: Vec<Option<String>> = calls.into_iter().filter(|(c, _)| c != "make").map(|(_, t)| t).collect();
+        assert_eq!(
+            got,
+            [
+                t("sib"),
+                None,
+                t("g"),
+                t("draw"),
+                t("rec"),
+                t("K"),
+                None,
+                t("g"),
+                None,
+                None,
+                None
+            ],
+            "{p}"
+        );
+    }
+}
+
+/// D9: a nested JSX component. The row gives a function nested in a class
+/// method no definition, so its call fails closed.
+#[cfg(feature = "lang-tsx")]
+#[test]
+fn block_declarations_in_methods_and_components() {
+    let src = "class C { h() {} k = () => 0; m() { function h() {} h(); const k = () => 1; k(); } }\nfunction App() {\n  const Row = () => <div />;\n  function Cell() { return null; }\n  return <Row><Cell /></Row>;\n}\nfunction Other() { return <Row />; }\n";
+    let calls = resolve(&[("c.tsx", src)]).calls;
+    let got: Vec<(&str, Option<&str>)> = calls.iter().map(|(c, t)| (c.as_str(), t.as_deref())).collect();
+    assert_eq!(
+        got,
+        [
+            ("h", None),
+            ("k", None),
+            ("Row", Some("c.tsx:c.Row")),
+            ("Cell", Some("c.tsx:c.Cell")),
+            ("Row", None)
+        ]
+    );
+}
+
+/// D8: an object-literal method that calls its own name gives no self-edge.
+#[cfg(feature = "lang-javascript")]
+#[test]
+fn object_method_calling_its_name_gives_no_self_edge() {
+    let src = "const api = { load(x) { return load(x); } };\nmodule.exports = api;\n";
+    assert_eq!(all_targets(&[("n.js", src)]), [None]);
+    let src = "export default { load(x) { return load(x); } };\n";
+    assert_eq!(all_targets(&[("e.js", src)]), [None]);
+}
+
+/// D8 positive controls: each top-level declaration form keeps its proof.
+#[test]
+fn top_level_declarations_stay_proven() {
+    let src = "function f() {}\nconst g = () => {};\nclass C {}\nexport function h() {}\nexport const e = () => {};\nexport default function d() {}\nexport class K {}\nconst { x } = obj;\nfunction go() { f(); g(); new C(); h(); e(); d(); new K(); x(); }\n";
+    let mut paths = Vec::new();
+    if cfg!(feature = "lang-javascript") {
+        paths.push(("t.js", "t"));
+    }
+    if cfg!(feature = "lang-typescript") {
+        paths.push(("t.ts", "t"));
+    }
+    if cfg!(feature = "lang-tsx") {
+        paths.push(("t.tsx", "t"));
+    }
+    for (p, m) in paths {
+        let want: Vec<Option<String>> = ["f", "g", "C", "h", "e", "d", "K"]
+            .iter()
+            .map(|n| Some(format!("{p}:{m}.{n}")))
+            .chain([None])
+            .collect();
+        assert_eq!(all_targets(&[(p, src)]), want, "{p}");
+    }
+}
+
+/// D8: the declaration facts of each row that runs the shared import hook,
+/// the hosts of an embedded script included.
+#[test]
+fn declaration_facts_in_each_row() {
+    let js = "function f() {}\nfunction* gen() {}\nclass C {}\nconst g = () => {}, { a, b: [c, ...r] } = o;\nlet l;\nvar v = 1;\nexport function h() {}\nexport default function d() {}\nexport const e = 1;\nconst handlers = { fetch() {} };\nfunction outer() { function inner() {} }\n";
+    let want_js = [
+        "f", "gen", "C", "g", "a", "c", "r", "l", "v", "h", "d", "e", "handlers", "outer",
+    ];
+    let ts = format!(
+        "{js}enum E {{}}\ninterface I {{}}\ntype T = 1;\nnamespace N {{ export function nf() {{}} }}\ndeclare function amb(): void;\nexport abstract class A {{}}\n"
+    );
+    let mut want_ts = want_js.to_vec();
+    want_ts.extend(["E", "I", "T", "N", "amb", "A"]);
+    let mut cases: Vec<(&str, String, &[&str])> = Vec::new();
+    if cfg!(feature = "lang-javascript") {
+        cases.push(("a.js", js.to_owned(), &want_js));
+    }
+    if cfg!(feature = "lang-typescript") {
+        cases.push(("a.ts", ts.clone(), &want_ts));
+    }
+    if cfg!(feature = "lang-tsx") {
+        cases.push(("a.tsx", ts.clone(), &want_ts));
+    }
+    if cfg!(feature = "lang-html") {
+        cases.push((
+            "a.html",
+            format!("<html><body><script>\n{js}</script></body></html>\n"),
+            &want_js,
+        ));
+    }
+    if cfg!(feature = "lang-vue") {
+        cases.push((
+            "a.vue",
+            format!("<template><div/></template>\n<script lang=\"ts\">\n{ts}</script>\n"),
+            &want_ts,
+        ));
+    }
+    if cfg!(feature = "lang-svelte") {
+        cases.push(("a.svelte", format!("<script>\n{js}</script>\n<p>x</p>\n"), &want_js));
+    }
+    if cfg!(feature = "lang-astro") {
+        cases.push(("a.astro", format!("---\n{ts}---\n<p>x</p>\n"), &want_ts));
+    }
+    assert!(!cases.is_empty());
+    for (path, src, want) in cases {
+        let decls: Vec<String> = facts(path, &src)
+            .es_namespace
+            .into_iter()
+            .filter_map(|n| match n {
+                gg_extract::EsNsFact::Decl { name } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(decls, want, "{path}");
+    }
+}
+
+/// D8 positive controls across files: an export declaration, a default
+/// export declaration, an ambient declaration, and a function overload set
+/// through an import.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn exported_declarations_stay_proven() {
+    let m = "export function h() {}\nexport default function d() {}\nexport function o(a: string): void;\nexport function o(a: number): void;\nexport function o(a: any) {}\ndeclare function amb(): void;\nexport { amb };\n";
+    let main = "import d, { h, o, amb } from './m';\nfunction go() { h(); d(); o(1); amb(); }\n";
+    assert_eq!(
+        all_targets(&[("main.ts", main), ("m.ts", m)]),
+        [
+            Some("m.ts:m.h".to_owned()),
+            Some("m.ts:m.d".to_owned()),
+            Some("m.ts:m.o".to_owned()),
+            Some("m.ts:m.amb".to_owned())
+        ]
+    );
+}
+
+/// D8 positive control: a function of a TypeScript namespace keeps its
+/// proof inside the namespace (the enclosing scope, not the module scope).
+/// The row gives `module M` no scope (a known limit), so `k` gets the QN of
+/// a top-level name with no declaration, and the call stays unproven.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn namespace_function_stays_proven() {
+    let src = "namespace N {\n  function f() {}\n  export function g() { f(); function inner() {} inner(); }\n}\nmodule M { export function k() {} function j() { k(); } }\n";
+    assert_eq!(
+        all_targets(&[("n.ts", src)]),
+        [Some("n.ts:n.N.f".to_owned()), Some("n.ts:n.N.inner".to_owned()), None]
+    );
+}

@@ -19,7 +19,7 @@ use crate::facts::{Call, EsNsFact, Import};
 use crate::helpers::{JS_KEYWORDS, node_text, path_last};
 use crate::spec::{LangHooks, LangSpec};
 use crate::type_refs::TypeNames;
-use crate::unified::Walk;
+use crate::unified::{Binding, Walk};
 use crate::usages::{is_direct_argument_value, paren_wrapped_direct_argument};
 
 pub(super) const TS_FUNC: &[&str] = &[
@@ -214,11 +214,13 @@ fn pattern_names(ctx: &ExtractCtx, n: Node, out: &mut Vec<String>) {
 /// parameters of a function, an arrow function, or a method bind their
 /// names in its scope, so a call of such a name is locally bound. A
 /// `require` declarator below the top level binds its names the same way:
-/// it binds nothing at the module scope (W2). Other local declarations are
-/// no binding (a limit).
+/// it binds nothing at the module scope (W2). A block binds the names that
+/// its own statements declare (D9).
 fn js_params(ctx: &ExtractCtx, walk: &mut Walk, node: Node) {
     let mut names = Vec::new();
-    if ctx.spec.function_node_types.contains(&node.kind()) {
+    if node.kind() == "statement_block" {
+        block_decls(ctx, walk, node);
+    } else if ctx.spec.function_node_types.contains(&node.kind()) {
         if let Some(ps) = node.child_by_field_name("parameters") {
             let mut c = ps.walk();
             let kids: Vec<Node> = ps.named_children(&mut c).collect();
@@ -241,6 +243,79 @@ fn js_params(ctx: &ExtractCtx, walk: &mut Walk, node: Node) {
     }
     for n in names {
         walk.bind_param(n);
+    }
+}
+
+/// The names that the statements of a block (a function body included)
+/// declare, bound in the frame of the block (`javascript-resolver` D9). A
+/// function or class declaration and a declarator whose value is an arrow
+/// function carry the QN the walk gives them, when the definitions pass
+/// gave that node a definition with that QN and the block is in no class
+/// body; every other declared name
+/// binds with no definition, so it hides a module name and proves nothing.
+/// ponytail: a `var` of a nested block and a `switch` case declaration bind
+/// nothing (a known limit, as before); the definition check scans the defs
+/// of the file once per declaration.
+fn block_decls(ctx: &ExtractCtx, walk: &mut Walk, block: Node) {
+    let def_qn = |walk: &Walk, name: &str, node: Node| {
+        // The definitions pass does not walk a class body below its
+        // members, so no block there has a definition; a namespace (a
+        // `Module` definition) does not stop it.
+        if let Some(c) = &walk.enclosing_class_qn
+            && !ctx.facts.defs.iter().any(|d| &d.qn == c && d.label == "Module")
+        {
+            return None;
+        }
+        let qn = crate::unified::scope_qn(ctx, walk, name)?;
+        let line = crate::defs::line(node.start_position().row);
+        ctx.facts
+            .defs
+            .iter()
+            .any(|d| d.start_line == line && d.qn == qn && matches!(d.label.as_str(), "Function" | "Class"))
+            .then_some(qn)
+    };
+    let mut c = block.walk();
+    let stmts: Vec<Node> = block.named_children(&mut c).collect();
+    for s in stmts {
+        let named = s.child_by_field_name("name").map(|n| node_text(n, ctx.src));
+        match s.kind() {
+            "function_declaration"
+            | "generator_function_declaration"
+            | "class_declaration"
+            | "abstract_class_declaration" => {
+                if let Some(n) = named {
+                    let qn = def_qn(walk, &n, s);
+                    walk.bind_decl(n, qn);
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut dc = s.walk();
+                let decls: Vec<Node> = s
+                    .named_children(&mut dc)
+                    .filter(|v| v.kind() == "variable_declarator")
+                    .collect();
+                for d in decls {
+                    let Some(pat) = d.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let arrow = d.child_by_field_name("value").filter(|v| v.kind() == "arrow_function");
+                    if let Some(a) = arrow.filter(|_| pat.kind() == "identifier") {
+                        let n = node_text(pat, ctx.src);
+                        let qn = def_qn(walk, &n, a);
+                        walk.bind_decl(n, qn);
+                        continue;
+                    }
+                    let mut names = Vec::new();
+                    pattern_names(ctx, pat, &mut names);
+                    for n in names {
+                        walk.bind_decl(n, None);
+                    }
+                }
+            }
+            // A type name is no value binding.
+            "enum_declaration" => walk.bind_decl(named.unwrap_or_default(), None),
+            _ => {}
+        }
     }
 }
 
@@ -818,6 +893,60 @@ fn parse_imports(ctx: &mut ExtractCtx) {
             stack.extend(kids.into_iter().rev());
         }
     }
+    module_decls(ctx);
+}
+
+/// The [`EsNsFact::Decl`] facts of the top-level statements
+/// (`javascript-resolver` D8), through `export`, `export default`,
+/// `declare`, and the expression statement that holds a `namespace`. Only a
+/// declared name is a binding of the module scope.
+fn module_decls(ctx: &mut ExtractCtx) {
+    let mut names = Vec::new();
+    let mut c = ctx.root.walk();
+    for stmt in ctx.root.named_children(&mut c) {
+        let mut d = stmt;
+        while let Some(inner) = match d.kind() {
+            "export_statement" => d.child_by_field_name("declaration"),
+            "ambient_declaration" | "expression_statement" => {
+                let mut dc = d.walk();
+                d.named_children(&mut dc).find(|k| k.kind() != "comment")
+            }
+            _ => None,
+        } {
+            d = inner;
+        }
+        match d.kind() {
+            "lexical_declaration" | "variable_declaration" => {
+                let mut dc = d.walk();
+                let pats: Vec<Node> = d
+                    .named_children(&mut dc)
+                    .filter(|v| v.kind() == "variable_declarator")
+                    .filter_map(|v| v.child_by_field_name("name"))
+                    .collect();
+                for p in pats {
+                    pattern_names(ctx, p, &mut names);
+                }
+            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "function_signature"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "enum_declaration"
+            | "interface_declaration"
+            | "type_alias_declaration"
+            | "internal_module"
+            | "module" => {
+                let name = d
+                    .child_by_field_name("name")
+                    .filter(|n| matches!(n.kind(), "identifier" | "type_identifier"));
+                names.extend(name.map(|n| node_text(n, ctx.src)));
+            }
+            _ => {}
+        }
+    }
+    let facts = names.into_iter().map(|name| EsNsFact::Decl { name });
+    ctx.facts.es_namespace.extend(facts);
 }
 
 /// The import pass of the `javascript` row: the shared ES pass, then the
@@ -1017,8 +1146,8 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
     while let Some(o) = (head.kind() == "member_expression").then(|| js_object(head)).flatten() {
         head = o;
     }
-    if head.kind() == "identifier" && walk.param_is_bound(&node_text(head, ctx.src)) {
-        call.callee_is_locally_bound = true;
+    if head.kind() == "identifier" {
+        local_head(walk, &node_text(head, ctx.src), call);
     }
     if node.kind() != "call_expression" || f.kind() != "member_expression" {
         return;
@@ -1027,6 +1156,18 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
         Some(obj) if obj.kind() == "this" => call.self_class_qn = this_class(walk, node),
         Some(obj) if obj.kind() != "super" => call.is_method = true,
         _ => {}
+    }
+}
+
+/// The innermost binding of the callee head `head` in the function and
+/// block frames: a parameter makes the call locally bound (P1); a block
+/// declaration gives the QN of its definition, or locally bound when it has
+/// none (D9).
+fn local_head(walk: &Walk, head: &str, call: &mut Call) {
+    match walk.binding(head) {
+        Some(Binding::Decl(Some(qn))) => call.local_def_qn = Some(qn.clone()),
+        Some(_) => call.callee_is_locally_bound = true,
+        None => {}
     }
 }
 
@@ -1121,9 +1262,9 @@ fn jsx_component_ref(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
     };
     let name = node_text(name_node, ctx.src);
     if name.starts_with(|c: char| c.is_ascii_uppercase()) {
-        let head = name.split('.').next().unwrap_or_default();
-        ctx.facts.calls.push(Call {
-            callee_is_locally_bound: walk.param_is_bound(head),
+        let head = name.split('.').next().unwrap_or_default().to_owned();
+        let mut call = Call {
+            callee_is_locally_bound: false,
             callee_name: name,
             enclosing_func_qn: walk.enclosing_func_qn.clone(),
             is_method: false,
@@ -1133,7 +1274,10 @@ fn jsx_component_ref(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
             scope_qn: walk.enclosing_func_qn.clone(),
             scope_line: 0,
             class_first: false,
-        });
+            local_def_qn: None,
+        };
+        local_head(walk, &head, &mut call);
+        ctx.facts.calls.push(call);
     }
 }
 

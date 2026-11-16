@@ -51,6 +51,11 @@ pub struct Call {
     pub scope_qn: String,
     pub scope_line: u32,
     pub class_first: bool,
+    /// The head of the callee is a name that an enclosing function body or
+    /// block declares, and this is the QN of its definition: the resolver
+    /// proves the call from that definition, not from the module scope
+    /// (`javascript-resolver` D9). Not an upstream field.
+    pub local_def_qn: Option<String>,
 }
 
 /// `CBMImport` subset.
@@ -260,6 +265,13 @@ pub enum EsNsFact {
     /// (`module.exports = { name: local }`, `module.exports.name = local`,
     /// `exports.name = local`; `javascript-resolver` D4).
     Export { name: String, local: String },
+    /// A name that a top-level statement declares: a function, class, enum,
+    /// interface, type alias, or namespace, and each name of a `const`,
+    /// `let`, or `var` pattern, also through `export`, `export default`, and
+    /// `declare` (`javascript-resolver` D8). An object-literal method and a
+    /// function nested in a function also get the QN of a top-level name,
+    /// but no such fact.
+    Decl { name: String },
 }
 
 /// The CommonJS mark of a `javascript` file (`javascript-resolver` D4): the

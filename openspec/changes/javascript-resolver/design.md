@@ -22,7 +22,7 @@ The `javascript` row has `resolver: None`.
 - Bare specifiers and `package.json` fields.
 - `jsconfig.json`. A later change can read it as a `tsconfig.json`.
 - Dynamic exports (`module.exports[name] = ..`, `Object.assign(module.exports, ..)`). They give no export fact; they mark the file as CommonJS (D4).
-- A function-scope binding of a `require` inside a function, and of a local `const`, `let`, or `function` declaration inside a function. A nested `require` binds nothing; a local declaration is a known limit.
+- A function-scope binding of a `require` inside a function. A nested `require` binds nothing. A local declaration binds by the rule of D9; a `var` of a nested block and a declaration of a `switch` case are known limits.
 - A reassignment of a `require` binding (`let { c } = require(..); c = other;`), a local function named `require`, a call of an ES namespace object of a CommonJS module, and the pattern `exports = module.exports = f`. These are known limits.
 - A dynamic `import()` call. It stays unresolved in each row.
 
@@ -109,6 +109,40 @@ The row versions of `javascript`, `typescript`, `tsx`, `arkts`, `html`, `vue`, `
 - The rules of D2, D2a, D2b, D4, and D6 each have a test with the snippet of the design review: an object-literal method that calls its imported namesake, a `require` inside a function, a CommonJS export in an `if` branch and through `Object.assign`, a mixed file with `export function`, `one.js` next to `one/index.ts`, `typed.js` next to `typed.d.ts` for a JavaScript importer, and a call of a parameter.
 - After `python-proof-coverage`: `this.bump()` in a method of a JavaScript class gives a `CALLS` edge.
 
+### D8. Only a declared name is a binding of the module scope
+
+The branch review found this defect. The extractor gives a module-level QN to an object-literal method and to a function nested in another function. `Ts::local` proved each definition with the QN of a top-level name. So three wrong proofs occurred:
+
+- `const handlers = { fetch(u) {} }; function go() { fetch('x'); }` proved the global `fetch` as the method `a.fetch`.
+- `function a() { function helper() {} } function b() { helper(); }` proved `helper` in `b`, but that name is not in the scope of `b`.
+- `const api = { load(x) { return load(x); } };` gave a self-edge to `n.load`.
+
+The shared import hook records one fact `EsNsFact::Decl { name }` for each name that a top-level statement declares. These statements are a function, a generator function, a function signature, a class, an abstract class, an enum, an interface, a type alias, and a namespace. Each name of a `const`, `let`, or `var` pattern counts too, destructuring included. The hook reads these statements through `export`, `export default`, `declare`, and the expression statement that holds a `namespace`.
+
+`Ts::local` and the implicit export of `Ts::export` share one helper, `own_def`. It gives the definition of the top-level QN only when a `Decl` fact names the name. A definition with that QN and no `Decl` fact gives "bound, nothing proven". W1 stays: a definition with an import binding also gives "bound, nothing proven". The definition of an overload set has the top-level QN and a `Decl` fact, so it keeps its proof.
+
+The fact comes from the file itself, so the rule adds no probe. Each probe stays a dependency row, and "fold equals full index" holds. The hosts `html`, `vue`, `svelte`, and `astro` run the same hook for an embedded script, so they record the same facts. They have no resolver, so their graph output does not change.
+
+Discarded: a flag on `Def`. `Def` is the upstream record of every row, and the flag would touch each row. Discarded: a nested QN for a nested function. It changes the node key of each nested function in every JavaScript and TypeScript graph.
+
+### D9. A block binds the names that it declares
+
+D8 alone removes the proof of a call of a nested function in its own scope. The corpus check found this loss: 1291 of 5309 `CALLS` edges in one TSX and vanilla-JS repository, 292 of 8448 and 323 of 12419 in two TypeScript repositories. Most of them are React handlers (`const onClick = () => ..` in a component) and the functions of a bundle in an immediately invoked function expression (IIFE). So the walk binds block declarations as a function scope.
+
+The `params` hook of the shared hooks reads each `statement_block`, a function body included. It binds each name that a statement of the block declares, in the frame of that block. The frame ends with the block, so a block declaration is not visible outside its block. The rules are:
+
+- A function declaration, a class declaration, and a declarator whose value is an arrow function carry a QN. The walk computes the QN as for the frame of that node. The QN counts only when the definitions pass gave that node a `Function` or `Class` definition with that QN, on the first line of the node. Otherwise the name binds with no QN.
+- Each other declared name binds with no QN: a destructured name, a `const` whose value is a call, an enum.
+- A type alias and an interface bind nothing, because a type name is no value.
+
+The call hook looks up the innermost open binding of the callee head. A parameter makes the call locally bound, as P1 says. A declaration with a QN sets `Call::local_def_qn`. A declaration without a QN makes the call locally bound. The shared driver proves a call with `local_def_qn` from the one key of that QN, then takes the member steps. It never reads the module scope for that call. A JSX tag uses the same lookup.
+
+So a name that a block declares hides the module name. `const { update } = useSettings(); update();` no longer proves an object-literal `update` of another function. The definitions pass does not walk a class body below its members, so a function nested in a class method has no definition. A block in a class body therefore never carries a QN, and a call of its names fails closed. A namespace body is no class body: its nested functions have definitions and keep their proofs.
+
+The rule adds no probe: the definition is in the facts of the file. A `var` of a nested block and a declaration of a `switch` case bind nothing; these are known limits, as before. A class base still resolves in the module scope. So a class that extends a class of the same IIFE (`!function () { class A {} class B extends A {} }()`) loses its base, and the receiver rule gives no proof through it. The corpus check found 18 such edges, all in one minified bundle.
+
+Discarded: no function-scope rule. It loses the proofs above, and most of them are correct. Discarded: a table of scopes and parents in the facts. The QN of a nested function is flat, so a resolver cannot walk from a call to the scopes around it. The walk has the lexical frames already.
+
 ## No TLA+ model
 
 No TLA+ model: this change adds facts and candidates to a resolver whose probe rule does not change. Each probe stays a dependency row. The model of `python-proof-coverage` has a case for the candidate order; it failed for the first draft of D6, which tried `p` with a `.js` extension before the TypeScript stem, and it holds for the order above.
@@ -118,4 +152,5 @@ No TLA+ model: this change adds facts and candidates to a resolver whose probe r
 - [More candidates give more dependency rows per import] → Nine more absent probes at most for one specifier. The rows are small, and the change `query-answer-economy` gives them as a count.
 - [A CommonJS module that builds its exports at run time gets no fact] → The call stays a `USAGE` edge, as today.
 - [D3 removes `Variable` nodes that a TypeScript graph has today] → They were import bindings. `CHANGELOG.md` lists the change.
+- [D8 and D9 remove proofs that relied on a module-level QN of a nested definition] → The corpus check lost 64 of 5309, 9 of 8448, and 6 of 12419 `CALLS` edges after D9. Each lost edge of a hand-written file had a wrong target or a target that a dynamic `import()` hides. The class bases of an IIFE bundle are a known limit (D9).
 - [`const f = require("./m")` binds the whole export, and the module also assigns properties to `f`] → A member step on a definition finds only nested definitions, so `f.x()` stays unproven.

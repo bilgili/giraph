@@ -91,7 +91,9 @@ pub struct Walk {
     scopes: Vec<Scope>,
     pub enclosing_func_qn: String,
     pub enclosing_class_qn: Option<String>,
-    params: Vec<String>,
+    /// The open bindings of the function and block frames, outermost first.
+    params: Vec<(String, Binding)>,
+    /// The open parameter bindings per name (no block declaration).
     param_counts: BTreeMap<String, u32>,
     /// ObjectScript variable types (`WalkState.os_type_map`); empty for every other row.
     pub type_map: TypeMap,
@@ -116,6 +118,15 @@ pub struct Walk {
 }
 
 pub type PyRead = (String, String, u32, String, u32, bool);
+
+/// An open binding of a frame: a parameter, or a name that a block
+/// declares, with the QN of its definition when the declaration gives one
+/// (`javascript-resolver` D9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    Param,
+    Decl(Option<String>),
+}
 
 /// A QN and the first line of the definition that has it.
 pub type QnLine = (Rc<str>, u32);
@@ -194,8 +205,10 @@ impl Walk {
             self.enclosing_func_qn = f.prev_func;
             self.enclosing_class_qn = f.prev_class;
             while self.params.len() > f.prev_params {
-                let name = self.params.pop().expect("checked length");
-                if let Some(c) = self.param_counts.get_mut(&name) {
+                let (name, b) = self.params.pop().expect("checked length");
+                if b == Binding::Param
+                    && let Some(c) = self.param_counts.get_mut(&name)
+                {
                     *c = c.saturating_sub(1);
                 }
             }
@@ -222,7 +235,22 @@ impl Walk {
             return;
         }
         *self.param_counts.entry(name.clone()).or_default() += 1;
-        self.params.push(name);
+        self.params.push((name, Binding::Param));
+    }
+
+    /// A name that the block of the top frame declares (`javascript-resolver`
+    /// D8), with the QN of its definition when it has one. It is no
+    /// parameter: `param_is_bound` does not see it.
+    pub fn bind_decl(&mut self, name: String, qn: Option<String>) {
+        if !self.scopes.is_empty() && !name.is_empty() {
+            self.params.push((name, Binding::Decl(qn)));
+        }
+    }
+
+    /// The innermost open binding of `name`. ponytail: a linear scan of the
+    /// open bindings; a map of stacks if deep nesting gets slow.
+    pub fn binding(&self, name: &str) -> Option<&Binding> {
+        self.params.iter().rev().find(|(n, _)| n == name).map(|(_, b)| b)
     }
 
     /// Whether a function frame is open (OCaml `outer_func_only`).

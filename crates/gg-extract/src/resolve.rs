@@ -284,10 +284,15 @@ fn value<L: Lang>(cx: &mut L, file: &FileFacts, site: Site, dotted: &str) -> Opt
         Lookup::Unbound => cx.scope(&file.path, head, 0),
         b => b,
     };
-    let mut v = match bound {
-        Lookup::Bound(v) => v?,
-        Lookup::Unbound => return None,
-    };
+    match bound {
+        Lookup::Bound(v) => steps(cx, v?, segs),
+        Lookup::Unbound => None,
+    }
+}
+
+/// The member steps `segs` from the value of a head, then a call of a
+/// module value.
+fn steps<L: Lang>(cx: &mut L, mut v: Val, segs: std::str::Split<'_, char>) -> Option<Resolved> {
     for s in segs {
         v = member(cx, v, s)?;
     }
@@ -407,6 +412,13 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
             // `strip` (`callee-name-chains` D4).
             if c.callee_is_locally_bound || c.receiver_is_expression {
                 return None;
+            }
+            // The head is a declaration of an enclosing block: its own
+            // definition, never the module scope (`javascript-resolver` D9).
+            if let Some(qn) = &c.local_def_qn {
+                let mut segs = c.callee_name.split('.');
+                segs.next();
+                return kind_in(steps(cx, def_val(file, qn)?, segs), &callable);
             }
             if let Some(class) = &c.self_class_qn {
                 let (_, m) = c.callee_name.split_once('.')?;

@@ -32,3 +32,13 @@
 - [x] 5.6 P1: Bind the parameters of a function in the shared JavaScript hooks (`js_params`), so a call of a parameter is locally bound.
 - [x] 5.7 Accept a `require` binding only with exactly one string argument.
 - [x] 5.8 Run the four checks again and re-run the review probes p1 to p8 (`notes.md`).
+
+## 6. Review fixes (branch review)
+
+- [x] 6.1 Write the probes first in `tests/js_resolution.rs`: an object-literal method and a global, a nested function outside its scope, an object-literal method that calls its own name. Add the positive controls of each top-level declaration form, an overload set through an import, and a namespace function.
+- [x] 6.2 Record an `EsNsFact::Decl` fact for each top-level declared name in the shared import hook (design D8). Check the facts of the host rows.
+- [x] 6.3 Prove a definition of the top-level QN in `Ts::local` and in the implicit export only for a declared name (design D8). Keep W1.
+- [x] 6.4 Measure the change on three JavaScript and TypeScript repositories against the build of `995b38b`. Classify each lost class of edges.
+- [x] 6.5 Bind the declarations of a block in the walk, and prove a call from `Call::local_def_qn` (design D9).
+- [x] 6.6 Measure again, and record the result and the known limits in `design.md`, `PORTING.md`, and `CHANGELOG.md`.
+- [x] 6.7 Run the four checks.

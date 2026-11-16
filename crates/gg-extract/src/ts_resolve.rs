@@ -22,8 +22,9 @@
 //! - Bindings: named imports bind `member`, default imports bind
 //!   `default`, namespace imports bind the module. Exports of a module:
 //!   `export { a as b }`, `export default a`, `export { x } from`, `export *
-//!   as n from`, the module's own top-level definitions, then `export *
-//!   from` (never `default`). A `require` binds like an import: an
+//!   as n from`, the module's own top-level definitions of a declared name
+//!   (`javascript-resolver` D8), then `export * from` (never `default`). A
+//!   `require` binds like an import: an
 //!   identifier binds the module, an object pattern binds members. A
 //!   CommonJS module (`FileFacts::commonjs`) exports only its export facts,
 //!   and a call of the module gives its whole export (`module.exports = f`).
@@ -208,6 +209,18 @@ fn has_top_def(f: &FileFacts, name: &str) -> bool {
         .any(|d| d.qn == qn && kind_for_label(&d.label).is_some_and(|k| k != Kind::Module))
 }
 
+/// The own definition `name` of the module scope of `f`: the one key with
+/// its top-level QN, when a top-level statement declares the name
+/// (`javascript-resolver` D8). An object-literal method or a function
+/// nested in a function also gets that QN, but no declaration.
+fn own_def(f: &FileFacts, name: &str) -> Option<Val> {
+    let declared = f
+        .es_namespace
+        .iter()
+        .any(|n| matches!(n, EsNsFact::Decl { name: d } if d == name));
+    declared.then(|| def_val(f, &top_qn(f, name))).flatten()
+}
+
 /// The single wildcard or exact match of `spec` in `paths` (TS rule).
 fn match_paths(paths: &Paths, spec: &str) -> Vec<String> {
     if let Some((_, t)) = paths.iter().find(|(p, _)| p == spec) {
@@ -326,19 +339,18 @@ impl Ts<'_> {
     }
 
     /// A name at the module scope of `file`: a top-level definition, else an
-    /// import binding. A name with both proves nothing (`javascript-resolver`
-    /// W1): an object-literal method or a nested function also gets a QN of
-    /// the module scope, so the definition can be no binding of the scope.
+    /// import binding. A definition with the top-level QN proves nothing when
+    /// the name also has an import binding (`javascript-resolver` W1) or no
+    /// top-level statement declares it (D8): an object-literal method or a
+    /// nested function also gets that QN, and may hide a global or the
+    /// import.
     fn local(&mut self, file: &str, name: &str, depth: u32) -> Lookup {
         let Some(f) = self.view.facts(file).filter(|_| depth <= MAX_DEPTH) else {
             return Lookup::Bound(None);
         };
         let bound = import_binding(&f, name);
         if has_top_def(&f, name) {
-            return match bound {
-                Some(_) => Lookup::Bound(None),
-                None => def_val(&f, &top_qn(&f, name)).map_or(Lookup::Unbound, |v| Lookup::Bound(Some(v))),
-            };
+            return Lookup::Bound(own_def(&f, name).filter(|_| bound.is_none()));
         }
         let Some((module, member)) = bound else {
             return Lookup::Unbound;
@@ -380,10 +392,11 @@ impl Ts<'_> {
         }
         // The implicit export of a top-level definition: not in a CommonJS
         // module, which exports only its facts (`javascript-resolver` D4,
-        // W3), and not for a name with an import binding (W1).
+        // W3), not for a name with an import binding (W1), and only for a
+        // declared name (D8).
         if f.commonjs.is_none()
             && import_binding(&f, name).is_none()
-            && let Some(v) = def_val(&f, &top_qn(&f, name))
+            && let Some(v) = own_def(&f, name)
         {
             return Some(v);
         }

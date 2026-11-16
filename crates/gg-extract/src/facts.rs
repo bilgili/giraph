@@ -63,6 +63,16 @@ pub struct Usage {
     pub enclosing_func_qn: String,
 }
 
+/// A read of a name, or of a dotted chain of names, inside a function, a
+/// method, or a class body (`proven-variable-reads` D3). `scope_qn` is the QN
+/// of the nearest function or class around the read. One fact for one pair
+/// of name and scope. Not an upstream record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub name: String,
+    pub scope_qn: String,
+}
+
 /// A declared implementation: Rust `impl Trait for Type`
 /// (`rust-qualified-calls-and-impls` D3), and the `implements` hook of the
 /// other rows (`declared-implements-edges` D1). The QN of the implementing
@@ -252,6 +262,8 @@ pub struct FileFacts {
     /// D4). `imports` keeps the upstream top-level set. Not an upstream field.
     pub scoped_imports: Vec<Import>,
     pub usages: Vec<Usage>,
+    /// Python read sites, sorted by name and scope (`proven-variable-reads` D3).
+    pub reads: Vec<Read>,
     /// Declared implementations (`rust-qualified-calls-and-impls`,
     /// `declared-implements-edges`).
     pub impls: Vec<Impl>,

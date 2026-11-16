@@ -163,19 +163,21 @@ pub enum EdgeKind {
     Implements,
     Imports,
     Inherits,
+    Reads,
     RenamedFrom,
     TypeRef,
     Usage,
 }
 
 impl EdgeKind {
-    pub const ALL: [EdgeKind; 9] = [
+    pub const ALL: [EdgeKind; 10] = [
         EdgeKind::Calls,
         EdgeKind::Contains,
         EdgeKind::Defines,
         EdgeKind::Implements,
         EdgeKind::Imports,
         EdgeKind::Inherits,
+        EdgeKind::Reads,
         EdgeKind::RenamedFrom,
         EdgeKind::TypeRef,
         EdgeKind::Usage,
@@ -189,6 +191,7 @@ impl EdgeKind {
             EdgeKind::Implements => "IMPLEMENTS",
             EdgeKind::Imports => "IMPORTS",
             EdgeKind::Inherits => "INHERITS",
+            EdgeKind::Reads => "READS",
             EdgeKind::RenamedFrom => "RENAMED_FROM",
             EdgeKind::TypeRef => "TYPE_REF",
             EdgeKind::Usage => "USAGE",

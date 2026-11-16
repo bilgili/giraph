@@ -100,6 +100,9 @@ pub struct Walk {
     /// The range of `py_scope_bindings` that each scope node (by
     /// `Node::id`) added: two defs with one QN keep apart.
     pub py_scope_ranges: BTreeMap<usize, std::ops::Range<usize>>,
+    /// Python read sites as `(name, scope QN)` (`proven-variable-reads` D3):
+    /// the `pre_node` hook adds them, the set keeps one per pair.
+    pub py_reads: std::collections::BTreeSet<(String, String)>,
 }
 
 impl Walk {
@@ -312,6 +315,7 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         type_map: TypeMap::default(),
         py_scope_bindings: Vec::new(),
         py_scope_ranges: BTreeMap::new(),
+        py_reads: Default::default(),
     };
     let mut cursor = ctx.root.walk();
     let mut depth: u32 = 0;
@@ -351,4 +355,9 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         }
     }
     ctx.facts.py_scope_bindings.append(&mut walk.py_scope_bindings);
+    ctx.facts.reads.extend(
+        walk.py_reads
+            .into_iter()
+            .map(|(name, scope_qn)| crate::facts::Read { name, scope_qn }),
+    );
 }

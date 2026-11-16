@@ -58,10 +58,13 @@ The full command-line reference is `docs/cli.md`. The list of changes is `CHANGE
 | `USAGE` | A use of a name that nothing proves. |
 | `INHERITS` | A class inherits from a class. |
 | `IMPLEMENTS` | A class implements an interface. |
+| `READS` | A function, method, or class reads a module-level variable. The resolver proves the variable. Python only. |
 | `TYPE_REF` | A function, method, field, or type names a type in its signature. The target is the type name. Rust, TypeScript, and Python only. |
 | `RENAMED_FROM` | A file or symbol has a new name or path and the same body. |
 
 For Python, TypeScript, and JavaScript, an import or a local definition decides if a call is a `CALLS` edge or a `USAGE` edge. The resolver looks for a name in the enclosing functions first, then in the module. An import inside a Python function proves a call in that function and gives an `IMPORTS` edge. When a function binds a name in another way, such as an assignment or a parameter, a call of that name stays a `USAGE` edge. A call `self.m()` in a Python method is a `CALLS` edge to the method `m` of the class when exactly one definition is the target. The receiver must be the first parameter of the method, and nothing else may bind that name; a static method gives no edge. The same rule applies to `this.m()` in a TypeScript or JavaScript instance method or instance field. The rule also looks in the bases of the class when the resolver proves every base. An interface of an `implements` clause is no base. A class field that is not a method hides the methods of the bases. In JavaScript, a top-level `require` binds like `import`, and the resolver reads the CommonJS exports (`module.exports`, `exports.a`).
+
+In Python, a read of a name or a dotted name (`config.LIMIT`) inside a function, a method, or a class body is a `READS` edge when the resolver proves exactly one module-level variable. The variable must have one assignment of one name at the top level of its module. A read in a class body looks in the class first. A name that the function binds, such as a parameter or a local assignment, gives no edge. A call argument gives a `READS` edge and also its `USAGE` edge.
 
 **Languages.** The default build reads more than 150 languages. `docs/port-status.md` lists them. Eight very large grammars (COBOL, Crystal, Fortran, Lean, ObjectScript routine, ObjectScript UDL, SQL, and Verilog) need the build feature `all-languages`.
 
@@ -304,7 +307,7 @@ The server has these tools:
 | `get_node` | One node, by `id` or by `qn`, with its edge counts. |
 | `callers` | The nodes that call a node. `shape: "names"` gives `{kind, id, name, file}` per caller. |
 | `callees` | The nodes that a node calls. `shape: "names"` gives `{kind, id, name, file}` or `{kind, to_name}` per callee. |
-| `impact` | The nodes that reach a node through reverse edges, with their depth. `kinds: ["TYPE_REF"]` with `include_unproven: true` lists the symbols that take, return, or hold a type. `shape: "files"` gives one `{file, depth, count}` per affected file; `shape: "names"` gives `{id, name, kind, file, depth}` per node. |
+| `impact` | The nodes that reach a node through reverse edges, with their depth. `kinds: ["TYPE_REF"]` with `include_unproven: true` lists the symbols that take, return, or hold a type. `kinds: ["READS"]` with `depth: 1` lists the readers of a Python module-level variable. `shape: "files"` gives one `{file, depth, count}` per affected file; `shape: "names"` gives `{id, name, kind, file, depth}` per node. |
 | `file_graph` | The nodes of a file, their edges, and the edges from other files. `shape: outline` gives the member names by kind with their first lines; `shape: names` gives the members with their ids; `shape: edges` gives the edges with the file at the other end, without the nodes; `edge_kinds` keeps only some edge kinds. |
 | `commit_changes` | What one commit added, changed, and removed, by name and grouped by file. A function that only moved lines is a count, not a change. |
 | `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file, with the subject and the date of each commit. |

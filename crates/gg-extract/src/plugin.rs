@@ -554,7 +554,7 @@ mod tests {
         // Slice 5: the resolvers enter the engine fingerprint (D3).
         let inputs = fingerprint_inputs();
         assert!(
-            inputs.iter().any(|l| l == "plugin python [py] v5 resolver python v4"),
+            inputs.iter().any(|l| l == "plugin python [py] v6 resolver python v5"),
             "{inputs:?}"
         );
         for row in ["tsx", "typescript"] {

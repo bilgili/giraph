@@ -10,8 +10,9 @@
 //! Per file, [`file_partition`] turns facts into the partition of that file:
 //! File CONTAINS Module, Module DEFINES Function / Class / Variable, Class
 //! DEFINES Method, Module IMPORTS a name, Class INHERITS or IMPLEMENTS a name, the
-//! enclosing node USAGE a callee or value name, and a def TYPE_REF each type name of
-//! its signature (`signature-type-edges`). Folder nodes and Folder
+//! enclosing node USAGE a callee or value name, a def TYPE_REF each type name of
+//! its signature (`signature-type-edges`), and a Function, Method, or Class
+//! READS a proven Variable (`proven-variable-reads`). Folder nodes and Folder
 //! CONTAINS edges come from the path set alone.
 //!
 //! # Design note (slice 5: resolution)
@@ -324,6 +325,20 @@ pub fn file_partition(
             encl(&u.enclosing_func_qn),
             Target::Name(u.ref_name.clone()),
         ));
+    }
+    // `proven-variable-reads` D1: a proven read is READS from the first
+    // Function, Method, or Class key of its scope QN; the edge set keeps one
+    // edge for one pair. A read has no name-targeted edge.
+    let mut readers: BTreeMap<&str, &NodeKey> = BTreeMap::new();
+    for k in p.nodes.keys() {
+        if matches!(k.kind, Kind::Function | Kind::Method | Kind::Class) {
+            readers.entry(k.qn.as_str()).or_insert(k);
+        }
+    }
+    for (ri, r) in facts.reads.iter().enumerate() {
+        if let (Some(t), Some(from)) = (proven(res.reads.get(ri)), readers.get(r.scope_qn.as_str())) {
+            edges.push((EdgeKind::Reads, (*from).clone(), Target::Node(key_id(&t.key))));
+        }
     }
     for (kind, from, to) in edges {
         p.edge(kind, &from, to);

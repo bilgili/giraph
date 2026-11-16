@@ -47,8 +47,9 @@ pub static PYTHON: LangSpec = LangSpec {
     hooks: &HOOKS,
     resolver: Some(&crate::py_resolve::PY_RESOLVER),
     // 3: type names of defs (`signature-type-edges`); 4: member call callees and parameter arguments
-    // (`callee-name-chains`); 5: scoped imports, scope bindings, receiver class (`python-proof-coverage`).
-    version: 5,
+    // (`callee-name-chains`); 5: scoped imports, scope bindings, receiver class (`python-proof-coverage`);
+    // 6: read sites (`proven-variable-reads`).
+    version: 6,
 };
 
 crate::plugin::register_row!(P_PYTHON, PYTHON);
@@ -66,6 +67,7 @@ static HOOKS: LangHooks = LangHooks {
     params: Some(bind_params),
     boundary: Some(scope_bindings),
     usage_site: Some(usage_site),
+    pre_node: Some(read_site),
     exported: Some(is_exported_python),
     keywords: PYTHON_KEYWORDS,
     resolvable_builtins: PYTHON_RESOLVABLE_BUILTINS,
@@ -1286,11 +1288,10 @@ fn self_class(ctx: &ExtractCtx, walk: &Walk, call: Node, receiver: Option<Node>)
 }
 
 /// W7 of the review: `head` is a `for` target of a comprehension around the
-/// call (up to the nearest function, lambda, or class), so the call names
-/// the comprehension variable.
-fn comprehension_target(ctx: &ExtractCtx, call: Node, head: &str) -> bool {
-    let mut n = call;
-    while let Some(p) = n.parent() {
+/// site (`up`: its ancestors, nearest first, up to the nearest function,
+/// lambda, or class), so the site names the comprehension variable.
+fn comprehension_target<'t>(ctx: &ExtractCtx, up: impl Iterator<Item = Node<'t>>, head: &str) -> bool {
+    for p in up {
         match p.kind() {
             "function_definition" | "lambda" | "class_definition" => return false,
             "list_comprehension" | "set_comprehension" | "dictionary_comprehension" | "generator_expression" => {
@@ -1309,7 +1310,6 @@ fn comprehension_target(ctx: &ExtractCtx, call: Node, head: &str) -> bool {
             }
             _ => {}
         }
-        n = p;
     }
     false
 }
@@ -1384,7 +1384,8 @@ fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
         {
             head = o;
         }
-        if head.kind() == "identifier" && comprehension_target(ctx, node, &node_text(head, ctx.src)) {
+        let up = std::iter::successors(node.parent(), |n| n.parent());
+        if head.kind() == "identifier" && comprehension_target(ctx, up, &node_text(head, ctx.src)) {
             call.callee_is_locally_bound = true;
         }
     }
@@ -1509,6 +1510,110 @@ fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
         return parent.child_by_field_name("right") == Some(node);
     }
     is_direct_argument_value(node, ancestors) || paren_wrapped_direct_argument(node, ancestors)
+}
+
+// ---- proven-variable-reads ----
+
+/// The `pre_node` hook (`proven-variable-reads` D3): a read of a name or of a
+/// chain of names inside a function or class gives one fact for its pair of
+/// name and scope. A head that a lambda parameter or a comprehension target
+/// binds names no outer variable; the scope bindings hold neither scope.
+fn read_site<'t>(ctx: &ExtractCtx<'t>, walk: &mut Walk, node: Node<'t>, ancestors: &[Node<'t>], _depth: u32) {
+    let Some(name) = read_name(ctx, node, ancestors) else {
+        return;
+    };
+    let head = name.split('.').next().unwrap_or_default();
+    if head.is_empty() || ctx.spec.hooks.keyword_table().contains(&head) || walk.param_is_bound(head) {
+        return;
+    }
+    let Some(scope) = walk.nearest_func_or_class_qn() else {
+        return; // a module-level read
+    };
+    if comprehension_target(ctx, ancestors.iter().rev().copied(), head) || class_binds_default(walk, ancestors, head) {
+        return;
+    }
+    walk.py_reads.insert((name, scope));
+}
+
+/// The text of a read site at `node`: an identifier, or the outermost
+/// `attribute` of a chain of identifiers, in an expression position. No
+/// callee, keyword-argument name, attribute member alone, definition or
+/// parameter name, binding target, `global` name, import name, annotation,
+/// or `match` pattern.
+fn read_name<'t>(ctx: &ExtractCtx, node: Node<'t>, ancestors: &[Node<'t>]) -> Option<String> {
+    let parent = *ancestors.last()?;
+    match node.kind() {
+        "identifier" if parent.kind() != "attribute" => {}
+        "attribute" if parent.kind() != "attribute" => {
+            let mut h = node;
+            while h.kind() == "attribute" {
+                h = h.child_by_field_name("object")?;
+            }
+            if h.kind() != "identifier" {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let is = |field: &str| parent.child_by_field_name(field) == Some(node);
+    let target = match parent.kind() {
+        "call" => is("function"),
+        "keyword_argument" | "default_parameter" | "typed_default_parameter" | "named_expression" => is("name"),
+        "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => is("left"),
+        "function_definition"
+        | "class_definition"
+        | "parameters"
+        | "lambda_parameters"
+        | "typed_parameter"
+        | "list_splat_pattern"
+        | "dictionary_splat_pattern"
+        | "pattern_list"
+        | "tuple_pattern"
+        | "list_pattern"
+        | "as_pattern_target"
+        | "global_statement"
+        | "nonlocal_statement"
+        | "delete_statement" => true,
+        _ => false,
+    };
+    if target {
+        return None;
+    }
+    for a in ancestors.iter().rev() {
+        match a.kind() {
+            "type" | "import_statement" | "import_from_statement" | "future_import_statement" | "case_pattern" => {
+                return None;
+            }
+            "block" | "module" | "function_definition" | "class_definition" | "lambda" => break,
+            _ => {}
+        }
+    }
+    Some(node_text(node, ctx.src))
+}
+
+/// A parameter default of a method runs in the class body: when the class
+/// binds `head`, the read names that binding, which no walk from the method
+/// sees (the proof contract: no edge).
+fn class_binds_default(walk: &Walk, ancestors: &[Node], head: &str) -> bool {
+    let Some(i) = ancestors.iter().rposition(|a| a.kind() == "function_definition") else {
+        return false;
+    };
+    if ancestors.get(i + 1).map(|p| p.kind()) != Some("parameters") {
+        return false;
+    }
+    let mut j = i;
+    if j > 0 && ancestors[j - 1].kind() == "decorated_definition" {
+        j -= 1;
+    }
+    let (Some(block), Some(class)) = (j.checked_sub(1), j.checked_sub(2)) else {
+        return false;
+    };
+    if ancestors[block].kind() != "block" || ancestors[class].kind() != "class_definition" {
+        return false;
+    }
+    walk.py_scope_ranges
+        .get(&ancestors[class].id())
+        .is_some_and(|r| walk.py_scope_bindings[r.clone()].iter().any(|b| b.name == head))
 }
 
 // ---- signature-type-edges ----

@@ -80,7 +80,8 @@ impl<T> Page<T> {
     }
 }
 
-/// `CALLS` is proven, `USAGE` is unproven; other kinds have no strength.
+/// `CALLS` and `READS` are proven, `USAGE` is unproven; other kinds have no
+/// strength (`proven-variable-reads` D1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strength {
     Proven,
@@ -90,7 +91,7 @@ pub enum Strength {
 impl Strength {
     pub fn of(kind: EdgeKind) -> Option<Strength> {
         match kind {
-            EdgeKind::Calls => Some(Strength::Proven),
+            EdgeKind::Calls | EdgeKind::Reads => Some(Strength::Proven),
             EdgeKind::Usage => Some(Strength::Unproven),
             _ => None,
         }

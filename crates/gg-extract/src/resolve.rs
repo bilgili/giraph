@@ -62,14 +62,15 @@ pub struct Resolved {
 /// What a resolver proves for one file. Each vector is parallel to its
 /// input: `calls[i]` to `FileFacts::calls[i]`, `imports[i]` to
 /// `FileFacts::imports[i]` (the Module node of the imported file),
-/// `scoped_imports[i]` to `FileFacts::scoped_imports[i]`, and
-/// `bases[d][b]` to `FileFacts::defs[d].bases[b]`. A missing entry means
-/// "not proven".
+/// `scoped_imports[i]` to `FileFacts::scoped_imports[i]`, `reads[i]` to
+/// `FileFacts::reads[i]` (a `Variable` node), and `bases[d][b]` to
+/// `FileFacts::defs[d].bases[b]`. A missing entry means "not proven".
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resolution {
     pub calls: Vec<Option<Resolved>>,
     pub imports: Vec<Option<Resolved>>,
     pub scoped_imports: Vec<Option<Resolved>>,
+    pub reads: Vec<Option<Resolved>>,
     pub bases: Vec<Vec<Option<Resolved>>>,
 }
 
@@ -220,18 +221,23 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
 
 /// `head` in the enclosing function scopes of a site, innermost first
 /// (`python-proof-coverage` D3). A class scope is no scope of the code
-/// nested in it. `Unbound`: the module scope decides.
-fn enclosing<L: Lang>(cx: &mut L, facts: &FileFacts, encl: &str, head: &str) -> Lookup {
+/// nested in it; with `class_body`, a site directly in the class `encl`
+/// sees that class scope first (`proven-variable-reads` D4). `Unbound`: the
+/// module scope decides.
+fn enclosing<L: Lang>(cx: &mut L, facts: &FileFacts, encl: &str, head: &str, class_body: bool) -> Lookup {
     let top = top_scope(facts);
     let mut scope = encl;
+    let mut first = class_body;
     while scope.len() > top.len() && scope.starts_with(top) {
         let is_scope = facts.defs.iter().any(|d| {
             d.qn == scope
-                && matches!(
-                    kind_for_label(&d.label),
-                    Some(Kind::Function | Kind::Method | Kind::Module)
-                )
+                && match kind_for_label(&d.label) {
+                    Some(Kind::Function | Kind::Method | Kind::Module) => true,
+                    Some(Kind::Class) => first,
+                    _ => false,
+                }
         });
+        first = false;
         if is_scope && let Lookup::Bound(v) = cx.scope_binding(facts, scope, head) {
             return Lookup::Bound(v);
         }
@@ -255,13 +261,18 @@ fn member<L: Lang>(cx: &mut L, v: Val, seg: &str) -> Option<Val> {
 
 /// The definition a dotted name proves at a site enclosed by `encl`.
 fn value<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str) -> Option<Resolved> {
+    value_at(cx, file, encl, dotted, false)
+}
+
+/// `value`, where `class_body` marks a site directly in the class `encl`.
+fn value_at<L: Lang>(cx: &mut L, file: &FileFacts, encl: &str, dotted: &str, class_body: bool) -> Option<Resolved> {
     // D5 rule 1: call text is no name; no lookup, no probe.
     if dotted.contains(|c: char| c.is_whitespace() || "()[]{}<>,=\"'`".contains(c)) {
         return None;
     }
     let mut segs = dotted.split('.');
     let head = segs.next().filter(|h| !h.is_empty())?;
-    let bound = match enclosing(cx, file, encl, head) {
+    let bound = match enclosing(cx, file, encl, head, class_body) {
         Lookup::Unbound => cx.scope(&file.path, head, 0),
         b => b,
     };
@@ -363,7 +374,9 @@ fn receiver<L: Lang>(cx: &mut L, file: &FileFacts, class_qn: &str, m: &str) -> O
 
 /// Shared driver: a call proves a Function, Method, or Class (a constructor
 /// call); an import proves the Module of the imported file; a base proves a
-/// Class (Interface, Enum, and Type labels fold to Class, D2).
+/// Class (Interface, Enum, and Type labels fold to Class, D2); a read proves
+/// a Variable, from its scope with the class scope first for a read in a
+/// class body (`proven-variable-reads` D4).
 pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
     let callable = [Kind::Function, Kind::Method, Kind::Class];
     let calls = file
@@ -388,6 +401,11 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
     };
     let imports = file.imports.iter().map(&mut import).collect();
     let scoped_imports = file.scoped_imports.iter().map(&mut import).collect();
+    let reads = file
+        .reads
+        .iter()
+        .map(|r| kind_in(value_at(cx, file, &r.scope_qn, &r.name, true), &[Kind::Variable]))
+        .collect();
     let bases = file
         .defs
         .iter()
@@ -403,6 +421,7 @@ pub(crate) fn run<L: Lang>(cx: &mut L, file: &FileFacts) -> Resolution {
         calls,
         imports,
         scoped_imports,
+        reads,
         bases,
     }
 }

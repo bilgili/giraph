@@ -26,6 +26,8 @@
 //!   a submodule only when an import statement of the file under resolution,
 //!   or of the package's `__init__.py`, names it (D5 rule 3). `from . import
 //!   sub` in `pkg/__init__.py` takes the submodule step (D5 rule 4).
+//! - `proven-variable-reads` D2: a module-level assignment of one name binds
+//!   its Variable node; a Variable with no binding fact proves nothing.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,7 +35,7 @@ use std::sync::Arc;
 use crate::resolve::{
     Lang, Lookup, MAX_DEPTH, Mod, ModuleView, Resolution, Resolver, Val, def_val, dir_of, join, run, top_qn,
 };
-use crate::{FileFacts, Import, PyBindingKind, PyNsFact, PyNsKind, PyNsReason};
+use crate::{FileFacts, Import, Kind, PyBindingKind, PyNsFact, PyNsKind, PyNsReason};
 
 pub(crate) struct PyResolver;
 
@@ -45,9 +47,10 @@ impl Resolver for PyResolver {
     }
     // 2: the top-level scope is `def_scope` (def-scope-one-owner D3); 3: no proof for a
     // dropped receiver (`callee-name-chains` D4); 4: class and decorated bindings, scope
-    // bindings, receiver rule, import-named submodules (`python-proof-coverage`).
+    // bindings, receiver rule, import-named submodules (`python-proof-coverage`); 5: a
+    // module-level assignment proves its Variable, the read rule (`proven-variable-reads`).
     fn version(&self) -> u32 {
-        4
+        5
     }
     fn manifests(&self) -> &'static [&'static str] {
         &["pyproject.toml"]
@@ -330,12 +333,24 @@ impl Py<'_> {
                 PyNsKind::Shadow if matches!(n.reason, PyNsReason::UnprovenClass | PyNsReason::Decorated) => {
                     def_val(&f, &qn)
                 }
+                // `proven-variable-reads` D2: `ns_assignment` records this
+                // reason for an assignment of one identifier; it binds the
+                // Variable node of that name. A call keeps only callable kinds.
+                PyNsKind::Shadow if n.reason == PyNsReason::Value => {
+                    def_val(&f, &qn).filter(|v| matches!(v, Val::Def(r) if r.key.kind == Kind::Variable))
+                }
                 PyNsKind::ImportModule | PyNsKind::ImportName => self.import_val(file, n, depth),
                 _ => None,
             };
             return Lookup::Bound(v);
         }
         if let Some(v) = def_val(&f, &qn) {
+            // A Variable with no binding fact (a class attribute keeps the
+            // module QN, an annotation alone, a tuple target) is bound, but
+            // no module-level assignment of one name proves it (D2).
+            if matches!(&v, Val::Def(r) if r.key.kind == Kind::Variable) {
+                return Lookup::Bound(None);
+            }
             return Lookup::Bound(Some(v));
         }
         for n in f

@@ -29,7 +29,7 @@ The rename lineage compares the removed and the added nodes of a delta. Its only
 
 ### D1. Go: one helper gives the QN of a method
 
-`b4_common.rs` gets `go_method_qn(ctx, node)`. For a `method_declaration` with a receiver type name it gives `<QN of the receiver type>.<name>`. The receiver type name comes from `go_receiver_type_name`, which already strips the pointer star and the type parameters. With no receiver type name (for example a parenthesised type that the helper does not read), it gives `<scope>.<name>`, as today.
+`b4_common.rs` gets `go_method_qn(ctx, node)`. For a `method_declaration` with a receiver type name it gives `<QN of the receiver type>.<name>`. The receiver type name comes from `go_receiver_type_name`, which already strips the pointer star and the type parameters. `go_receiver_type_name` also reads a parenthesised receiver type (`(w (*T))`). With no receiver type name, it gives `<scope>.<name>`, as today. The function that builds a definition returns the QN after the `func_def` hook ran, so a caller never sees the flat name.
 
 Two callers use the helper, so the definition and the walk cannot drift:
 
@@ -49,7 +49,7 @@ An overload set is a run of sibling statements in one scope (a module, a namespa
 - With a `function_declaration` that has a body, the definition is that declaration.
 - With no body in the set (an ambient declaration, a `.d.ts` file), the definition is the first signature.
 
-The start line of the definition is the first line of the set, and its span is the union of the spans of the set. Its type references are the union of the type references of the members. The implementation signature is often `(a: any)` and names no type, so only the union keeps the `TYPE_REF` edges of the overloads.
+The start line of the definition is the first line of the set, and its span is the union of the spans of the set. Its body hash covers the bytes of the whole set, from the first member to the last. So an edit of any member changes the node: `commit_changes` and `history` see it, the embedding key changes with the text, and the rename lineage compares the whole set. Its type references are the union of the type references of the members. The implementation signature is often `(a: any)` and names no type, so only the union keeps the `TYPE_REF` edges of the overloads.
 
 The rule lives in the shared TypeScript hooks: the `def` hook skips each member that is not the one kept, and the `func_def` hook sets the first line and adds the type references. The `tsx` and `arkts` rows use the same hooks.
 

@@ -63,6 +63,35 @@ fn overloaded_function_is_one_def() {
     assert_eq!(encl, [("wrap", "util.over")]);
 }
 
+/// The body hash of the one def of `name`.
+fn hash(f: &FileFacts, name: &str) -> [u8; 16] {
+    let d = named(f, name);
+    assert_eq!(d.len(), 1, "{name}: {:?}", f.defs);
+    d[0].body_hash
+}
+
+#[test]
+fn edit_of_a_signature_changes_the_def() {
+    // The body hash covers the whole set: an edit of a member that is not
+    // the kept one changes the def, with the same signature and span.
+    let before = facts("util.ts", UTIL);
+    let edited = UTIL.replace(
+        "function load(p: string): Result;",
+        "function load(p: number, q: Extra): Result;",
+    );
+    let after = facts("util.ts", &edited);
+    assert_eq!(one(&before, "load"), one(&after, "load"));
+    assert_ne!(hash(&before, "load"), hash(&after, "load"));
+    // `over` is untouched and keeps its hash.
+    assert_eq!(hash(&before, "over"), hash(&after, "over"));
+    // An ambient set: the kept member is the first signature.
+    let amb = "declare function amb(a: number): void;\ndeclare function amb(a: string): void;\n";
+    let amb2 = amb.replace("(a: string)", "(a: boolean)");
+    let (b, a) = (facts("t.d.ts", amb), facts("t.d.ts", &amb2));
+    assert_eq!(one(&b, "amb"), one(&a, "amb"));
+    assert_ne!(hash(&b, "amb"), hash(&a, "amb"));
+}
+
 #[test]
 fn type_refs_are_the_union_of_the_members() {
     let f = facts("util.ts", UTIL);

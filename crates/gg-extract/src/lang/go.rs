@@ -207,3 +207,34 @@ fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// `node-key-collisions` D1: `extract_func_def` returns the QN after the
+    /// `func_def` hook rewrote it, not the flat `<scope>.<name>`.
+    #[test]
+    fn extract_func_def_returns_the_hooked_qn() {
+        let src = b"package util\n\nfunc (w *Widget) Bump() int { return 1 }\n";
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&(super::SPEC.grammar.unwrap())()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        let qn = crate::QnCtx { project: "" };
+        let root = tree.root_node();
+        let mut ctx = crate::ExtractCtx::new(
+            src,
+            "util/util.go",
+            &qn,
+            &super::SPEC,
+            root,
+            crate::FileFacts::default(),
+        );
+        let m = root
+            .named_child(1)
+            .filter(|m| m.kind() == "method_declaration")
+            .unwrap();
+        assert_eq!(
+            crate::defs::extract_func_def(&mut ctx, m).as_deref(),
+            Some("util.Widget.Bump")
+        );
+    }
+}

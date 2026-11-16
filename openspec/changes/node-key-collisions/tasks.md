@@ -22,3 +22,11 @@
 - [x] 4.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
 - [x] 4.2 Run `sany` and `tlc` on `design.tla` with `design.cfg`.
 - [x] 4.3 Run `openspec validate node-key-collisions --strict`.
+
+## 5. Review fixes
+
+- [x] 5.1 Set the body hash of an overload set from the bytes of the whole set, in `overload_func_def` (design D2). Test the edit of a signature that is not the kept one, in the facts and in `history::diff`.
+- [x] 5.2 Read a parenthesised receiver type in `go_receiver_type_name` (design D1). Add the scenario "Parenthesised receiver".
+- [x] 5.3 Return the QN after the `func_def` hook from `defs::extract_func_def` (design D1).
+- [x] 5.4 Record the fixture regeneration steps in the doc comment of `OLD_BASE` and in `notes.md`.
+- [x] 5.5 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and `openspec validate node-key-collisions --strict` again.

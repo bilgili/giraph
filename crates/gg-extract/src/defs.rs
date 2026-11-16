@@ -33,8 +33,13 @@ impl<'t> DefWalk<'t> {
 }
 
 pub(crate) fn body_hash(node: Node, src: &[u8]) -> [u8; 16] {
+    range_hash(src, node.start_byte()..node.end_byte())
+}
+
+/// The body hash of the bytes `range` of `src` (the form of `body_hash`).
+pub(crate) fn range_hash(src: &[u8], range: std::ops::Range<usize>) -> [u8; 16] {
     let mut out = [0u8; 16];
-    out.copy_from_slice(&blake3::hash(&src[node.start_byte()..node.end_byte()]).as_bytes()[..16]);
+    out.copy_from_slice(&blake3::hash(&src[range]).as_bytes()[..16]);
     out
 }
 
@@ -218,7 +223,7 @@ pub(crate) fn extract_func_def(ctx: &mut ExtractCtx, node: Node) -> Option<Strin
         Some(enc) => format!("{enc}.{name}"),
         None => ctx.fqn(Some(&name)),
     };
-    let mut def = new_def(ctx, node, "Function", &name, qn.clone());
+    let mut def = new_def(ctx, node, "Function", &name, qn);
     if let Some(p) = find_function_params(ctx.spec, node) {
         def.signature = node_text(p, ctx.src);
     }
@@ -227,6 +232,8 @@ pub(crate) fn extract_func_def(ctx: &mut ExtractCtx, node: Node) -> Option<Strin
     if let Some(h) = ctx.spec.hooks.func_def {
         h(ctx, node, &mut def);
     }
+    // The QN after the hook (Go puts the receiver type in it, `node-key-collisions` D1).
+    let qn = def.qn.clone();
     ctx.facts.defs.push(def);
     Some(qn)
 }

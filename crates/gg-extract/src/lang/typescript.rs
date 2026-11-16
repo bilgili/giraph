@@ -507,13 +507,17 @@ fn overload_def<'t>(ctx: &mut ExtractCtx<'t>, _s: &mut crate::defs::DefWalk<'t>,
 }
 
 /// The `func_def` hook (D2): the kept definition of a set spans the whole
-/// set and has the type names of every member, in source order.
+/// set, its body hash covers the bytes of the whole set (so an edit of any
+/// member changes the node), and it has the type names of every member, in
+/// source order.
 fn overload_func_def<'t>(ctx: &ExtractCtx<'t>, node: Node<'t>, def: &mut crate::facts::Def) {
     let Some(set) = overload_set(ctx, node) else {
         return;
     };
+    let last = set.iter().max_by_key(|m| m.end_byte()).copied().unwrap_or(node);
     def.start_line = crate::defs::line(set[0].start_position().row);
-    def.end_line = crate::defs::line(set.iter().map(|m| m.end_position().row).max().unwrap_or_default());
+    def.end_line = crate::defs::line(last.end_position().row);
+    def.body_hash = crate::defs::range_hash(ctx.src, set[0].start_byte()..last.end_byte());
     let Some(h) = ctx.spec.hooks.type_refs else {
         return;
     };

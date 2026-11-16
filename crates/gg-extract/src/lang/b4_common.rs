@@ -11,6 +11,8 @@ use crate::helpers::node_text;
 
 /// `go_receiver_type_name` (extract_defs.c:5775): the `type_identifier` of the
 /// first `parameter_declaration` of a receiver, through pointer and generic types.
+/// The port also reads through parentheses (`(w (*T))`, `node-key-collisions`
+/// D1; upstream stops there), so the bound is 8 steps, not 4.
 fn go_receiver_type_name(recv: Node, src: &[u8]) -> Option<String> {
     let mut c = recv.walk();
     let decls: Vec<Node> = recv.children(&mut c).collect();
@@ -21,10 +23,10 @@ fn go_receiver_type_name(recv: Node, src: &[u8]) -> Option<String> {
         let Some(mut tn) = child.child_by_field_name("type") else {
             continue;
         };
-        for _ in 0..4 {
+        for _ in 0..8 {
             match tn.kind() {
                 "type_identifier" => return Some(node_text(tn, src)),
-                "pointer_type" | "generic_type" => {
+                "pointer_type" | "generic_type" | "parenthesized_type" => {
                     let Some(inner) = tn.child_by_field_name("type").or_else(|| tn.named_child(0)) else {
                         break;
                     };

@@ -75,9 +75,8 @@ fn one_method_name_on_two_types_is_two_defs() {
             ("Method", "util.Widget.Grow", Some("util.Widget"), 16, 16),
             // A value receiver.
             ("Method", "util.Box.Peek", Some("util.Box"), 18, 18),
-            // A parenthesised receiver type: no receiver type name, so the
-            // QN stays `<scope>.<name>` (D1).
-            ("Method", "util.Paren", None, 22, 22),
+            // A parenthesised receiver type (D1).
+            ("Method", "util.Widget.Paren", Some("util.Widget"), 22, 22),
         ]
     );
     // A function without a receiver keeps `<scope>.<name>`.
@@ -86,6 +85,27 @@ fn one_method_name_on_two_types_is_two_defs() {
         "{:?}",
         defs(&f)
     );
+}
+
+#[test]
+fn parenthesised_receiver_names_the_type() {
+    // Spec scenario "Parenthesised receiver": `(*T)`, `(T)`, and `((*T))`.
+    let f = facts(
+        "util/util.go",
+        "package util\n\nfunc (w (*Widget)) Same() {}\n\nfunc (b (*Box)) Same() {}\n\n\
+func (b (Box)) ParenV() {}\n\nfunc (s ((*Stack[T]))) Deep() { s.Same() }\n",
+    );
+    let methods: Vec<_> = defs(&f).into_iter().filter(|d| d.0 == "Method").collect();
+    assert_eq!(
+        methods,
+        [
+            ("Method", "util.Widget.Same", Some("util.Widget"), 3, 3),
+            ("Method", "util.Box.Same", Some("util.Box"), 5, 5),
+            ("Method", "util.Box.ParenV", Some("util.Box"), 7, 7),
+            ("Method", "util.Stack.Deep", Some("util.Stack"), 9, 9),
+        ]
+    );
+    assert_eq!(calls(&f), [("s.Same", "util.Stack.Deep")]);
 }
 
 #[test]

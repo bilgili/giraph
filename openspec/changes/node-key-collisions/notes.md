@@ -14,4 +14,12 @@ The delta of the new engine against that base gives `RENAMED_FROM` edges to exac
 
 ## History by name
 
-The test calls `giraph::history::diff`, the comparison that `history` uses for each commit. For `util/util.go`, the removed nodes named `Bump` are `util.Bump`, and the added nodes are `util.Box.Bump` and `util.Widget.Bump`. The flag `engine_changed` is true. `history::items_of` only filters this result by name, so the test does not run a full `history` call on a graph repository.
+The test calls `giraph::history::diff`, the comparison that `history` uses for each commit. For `util/util.go`, the removed nodes named `Bump` are `util.Bump`, and the added nodes are `util.Box.Bump` and `util.Widget.Bump`. The flag `engine_changed` is true. `history::items_of` filters this result by name. It also pairs a removed node and an added node with one `(kind, short_qn)` in two files as a move. The short QNs `Bump` and `Widget.Bump` differ, so no move occurs here. So the test does not run a full `history` call on a graph repository.
+
+## Fixture regeneration
+
+The fixture is delta format v1 (JSONL). To make it again, build giraph at commit `2c7ceab`. Commit the three test files in a scratch git repository. Run `giraph index <repo> -o node_keys_old_base.delta`. Set the header `source_sha` to forty zeros. The fixture stays valid while the codec decodes format v1. The doc comment of `OLD_BASE` in `crates/giraph/tests/node_keys_index.rs` gives the same steps.
+
+## Body hash of an overload set (review item 1)
+
+The body hash of the node of a set covers the bytes from the start of the first member to the end of the last member (`defs::range_hash`, the form of `defs::body_hash`). Before this fix, the hash covered only the kept member. An edit of another signature then changed only a `TYPE_REF` edge. `commit_changes` and `history` missed the edit, the embedding key stayed the same while the embedding text changed, and the second lineage case compared one member only. The tests `edit_of_a_signature_changes_the_def` (`crates/gg-extract/tests/ts_overload_sets.rs`) and `edit_of_an_overload_signature_is_a_change` (`crates/giraph/tests/node_keys_index.rs`) pin the fix.

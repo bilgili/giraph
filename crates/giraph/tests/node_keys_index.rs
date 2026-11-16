@@ -141,6 +141,56 @@ fn go_method_call_is_an_edge_of_the_method_node() {
     assert!(!has(&g, EdgeKind::Usage, "util/util.go:util", "name:w.Bump"));
 }
 
+#[test]
+fn edit_of_an_overload_signature_is_a_change() {
+    // Spec scenario "Edit of an overload signature": only the second
+    // signature of `over` changes; `commit_changes` compares the two folds
+    // with `history::diff` and lists `over` in `changed`.
+    let fold_of = |src: &str| Folded {
+        graph: build(&tree(&[("util.ts", src)])).unwrap(),
+        ..Folded::default()
+    };
+    let edited = UTIL_TS.replace("over(a: string): string;", "over(a: string, b: Extra): string;");
+    let (pre, post) = (fold_of(UTIL_TS), fold_of(&edited));
+    let (files, _) = giraph::history::diff(Some(&pre), &post, None);
+    let util = files.iter().find(|f| f.file == "util.ts").expect("util.ts changed");
+    let changed: Vec<&str> = util.changed.iter().map(|n| n.qn.as_str()).collect();
+    assert_eq!(changed, ["util.over"], "{util:?}");
+    assert!(util.added.iter().chain(&util.removed).all(|n| n.name != "over"));
+}
+
+#[test]
+fn go_parenthesised_receiver_is_defined_by_its_type() {
+    let g = build(&tree(&[(
+        "util/util.go",
+        "package util\n\ntype Widget struct{}\n\ntype Box struct{}\n\n\
+func (w (*Widget)) Same() {}\n\nfunc (b (*Box)) Same() {}\n\nfunc (b (Box)) ParenV() {}\n",
+    )]))
+    .unwrap();
+    let mut methods = nodes(&g, "util/util.go", "Method");
+    methods.sort();
+    assert_eq!(
+        methods,
+        [
+            ("util.Box.ParenV", [11, 11]),
+            ("util.Box.Same", [9, 9]),
+            ("util.Widget.Same", [7, 7]),
+        ]
+    );
+    for (t, m) in [("Box", "ParenV"), ("Box", "Same"), ("Widget", "Same")] {
+        assert!(
+            has(
+                &g,
+                EdgeKind::Defines,
+                &format!("util/util.go:util.{t}"),
+                &format!("util/util.go:util.{t}.{m}")
+            ),
+            "{t}.{m}: {:?}",
+            edges(&g)
+        );
+    }
+}
+
 // ---- D4: the rename lineage of the first delta after the upgrade ----
 
 const SAME_A: &str = "package a\n\ntype T struct{}\n\nfunc (t T) Same() int { return 1 }\n";
@@ -148,8 +198,14 @@ const SAME_B: &str = "package b\n\ntype T struct{}\n\nfunc (t T) Same() int { re
 
 /// The root delta of `util/util.go` = `UTIL_GO`, `a/a.go` = `SAME_A`, and
 /// `b/b.go` = `SAME_B`, written by the engine before this change (giraph
-/// 1.0.1 at 2c7ceab, `go` row version 2) with `root_delta`. The current
-/// engine cannot write it again; `old_base` pins what it holds.
+/// 1.0.1 at 2c7ceab, `go` row version 2). The current engine cannot write it
+/// again; `old_base` pins what it holds.
+///
+/// To regenerate it: build giraph at commit `2c7ceab`, commit the three
+/// files above (and nothing else) in a scratch git repository, run
+/// `giraph index <repo> -o node_keys_old_base.delta`, and set the header
+/// `source_sha` to forty zeros (`sha(0)`). The file is delta format v1
+/// (JSONL); it stays valid while the codec decodes format v1.
 const OLD_BASE: &[u8] = include_bytes!("fixtures/node_keys_old_base.delta");
 
 fn sha(i: usize) -> String {

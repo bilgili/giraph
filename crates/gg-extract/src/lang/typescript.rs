@@ -78,8 +78,9 @@ pub static TYPESCRIPT: LangSpec = LangSpec {
     resolver: Some(&crate::ts_resolve::TS_RESOLVER),
     // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`);
     // 5: member call callees (`callee-name-chains`); 6: the class of `this` (`python-proof-coverage`);
-    // 7: `require` bindings, no `Variable` node for them (`javascript-resolver`).
-    version: 7,
+    // 7: `require` bindings, no `Variable` node for them (`javascript-resolver`);
+    // 8: one definition for a function overload set (`node-key-collisions`).
+    version: 8,
 };
 
 #[cfg(feature = "lang-typescript")]
@@ -105,6 +106,8 @@ const TS_BASE: LangHooks = LangHooks {
     implements: Some(ts_implements),
     namespace_kinds: &["internal_module"], // cbm_is_namespace_scope_kind, helpers.c:600
     namespace_def: Some(namespace_def),
+    def: Some(overload_def),
+    func_def: Some(overload_func_def),
     ..JS_BASE
 };
 
@@ -407,6 +410,127 @@ fn namespace_def<'t>(ctx: &mut ExtractCtx<'t>, node: Node<'t>, saved: &Option<St
     let mut def = new_def(ctx, node, "Module", &name, qn);
     def.exported = true;
     ctx.facts.defs.push(def);
+}
+
+// ---- node-key-collisions D2: function overload sets ----
+
+/// The statement that holds a function node in its scope: the node, or its
+/// `export_statement` and `ambient_declaration` wrappers
+/// (`export declare function f(): void;` has both).
+fn overload_stmt(n: Node) -> Node {
+    let mut s = n;
+    while let Some(p) = s
+        .parent()
+        .filter(|p| matches!(p.kind(), "export_statement" | "ambient_declaration"))
+    {
+        s = p;
+    }
+    s
+}
+
+/// The `function_signature` or `function_declaration` that a statement
+/// declares, through its wrappers, if its name is `name`.
+fn overload_member<'t>(ctx: &ExtractCtx, stmt: Node<'t>, name: &str) -> Option<Node<'t>> {
+    let mut d = stmt;
+    loop {
+        d = match d.kind() {
+            "function_signature" | "function_declaration" => break,
+            "export_statement" => d.child_by_field_name("declaration")?,
+            "ambient_declaration" => {
+                let mut c = d.walk();
+                d.named_children(&mut c).find(|k| k.kind() != "comment")?
+            }
+            _ => return None,
+        };
+    }
+    (node_text(d.child_by_field_name("name")?, ctx.src) == name).then_some(d)
+}
+
+/// The overload set of a function node, in source order, or `None` when the
+/// node is alone (D2). A set is a run of sibling statements of one scope
+/// that declare one name: signatures, then at most one implementation, which
+/// ends the run. A comment does not split a run; any other statement does.
+fn overload_set<'t>(ctx: &ExtractCtx, n: Node<'t>) -> Option<Vec<Node<'t>>> {
+    if !matches!(n.kind(), "function_signature" | "function_declaration") {
+        return None;
+    }
+    let name = node_text(n.child_by_field_name("name")?, ctx.src);
+    let sibling = |s: Node<'t>, back: bool| match back {
+        true => s.prev_named_sibling(),
+        false => s.next_named_sibling(),
+    };
+    let next = |s: Node<'t>, back: bool| {
+        let mut k = sibling(s, back);
+        while let Some(c) = k.filter(|c| c.kind() == "comment") {
+            k = sibling(c, back);
+        }
+        k
+    };
+    let stmt = overload_stmt(n);
+    let mut set = Vec::new();
+    let mut s = stmt;
+    while let Some(p) = next(s, true)
+        && let Some(m) = overload_member(ctx, p, &name).filter(|m| m.kind() == "function_signature")
+    {
+        set.push(m);
+        s = p;
+    }
+    set.reverse();
+    set.push(n);
+    let mut s = stmt;
+    while set.last().is_some_and(|l| l.kind() == "function_signature")
+        && let Some(p) = next(s, false)
+        && let Some(m) = overload_member(ctx, p, &name)
+    {
+        set.push(m);
+        s = p;
+    }
+    (set.len() > 1).then_some(set)
+}
+
+/// The member of a set that gives the definition: the implementation, else
+/// the first signature (D2).
+fn overload_kept<'t>(set: &[Node<'t>]) -> Node<'t> {
+    match set.last() {
+        Some(l) if l.kind() == "function_declaration" => *l,
+        _ => set[0],
+    }
+}
+
+/// The `def` hook (D2): a member of an overload set that is not the kept
+/// one gives no definition. It is a signature, so it has no body to descend.
+fn overload_def<'t>(ctx: &mut ExtractCtx<'t>, _s: &mut crate::defs::DefWalk<'t>, node: Node<'t>) -> crate::spec::Flow {
+    match overload_set(ctx, node) {
+        Some(set) if overload_kept(&set) != node => crate::spec::Flow::Handled,
+        _ => crate::spec::Flow::Generic,
+    }
+}
+
+/// The `func_def` hook (D2): the kept definition of a set spans the whole
+/// set and has the type names of every member, in source order.
+fn overload_func_def<'t>(ctx: &ExtractCtx<'t>, node: Node<'t>, def: &mut crate::facts::Def) {
+    let Some(set) = overload_set(ctx, node) else {
+        return;
+    };
+    def.start_line = crate::defs::line(set[0].start_position().row);
+    def.end_line = crate::defs::line(set.iter().map(|m| m.end_position().row).max().unwrap_or_default());
+    let Some(h) = ctx.spec.hooks.type_refs else {
+        return;
+    };
+    let mut refs: Vec<String> = Vec::new();
+    for m in &set {
+        let names = if *m == node {
+            std::mem::take(&mut def.type_refs)
+        } else {
+            h(ctx, *m)
+        };
+        for t in names {
+            if !refs.contains(&t) {
+                refs.push(t);
+            }
+        }
+    }
+    def.type_refs = refs;
 }
 
 // ---- extract_imports.c ----

@@ -13,7 +13,7 @@
 
 use tree_sitter::Node;
 
-use super::b4_common::{receiver_method, type_spec_label};
+use super::b4_common::{method_scope_qn, receiver_method, type_spec_label};
 use crate::ExtractCtx;
 use crate::defs::push_var_def;
 use crate::helpers::{node_text, path_last};
@@ -74,6 +74,7 @@ pub(super) static HOOKS: LangHooks = LangHooks {
     exported: Some(exported),
     keywords: GO_KEYWORDS,
     func_def: Some(receiver_method),
+    func_qn: Some(method_scope_qn),
     class_label: Some(type_spec_label),
     vars: Some(vars),
     import: Some(imports),
@@ -85,7 +86,9 @@ pub(super) static HOOKS: LangHooks = LangHooks {
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| tree_sitter_go::LANGUAGE.into()),
     hooks: &HOOKS,
-    version: 2, // the output changed from the generic table path (D3)
+    // 2: the output changed from the generic table path (D3); 3: the QN of a method holds its
+    // receiver type (`node-key-collisions` D1).
+    version: 3,
     ..crate::rows::GO
 };
 

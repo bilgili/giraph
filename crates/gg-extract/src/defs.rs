@@ -38,7 +38,7 @@ pub(crate) fn body_hash(node: Node, src: &[u8]) -> [u8; 16] {
     out
 }
 
-fn line(row: usize) -> u32 {
+pub(crate) fn line(row: usize) -> u32 {
     // TS_LINE_OFFSET (extract_defs.c:208): rows are 0-based, lines 1-based.
     u32::try_from(row + 1).expect("line number exceeds u32")
 }

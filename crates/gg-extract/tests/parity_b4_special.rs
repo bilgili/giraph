@@ -71,7 +71,9 @@ fn go_receiver_makes_a_method_with_the_type_as_parent() {
         "package p\ntype Stack[T any] struct{}\nfunc (s *Stack[T]) Push(v T) {}\nfunc (Stack[T]) Len() int { return 0 }\nfunc (v Value) Get() {}\n",
     );
     let push = def(&f, "Method", "Push");
-    assert_eq!(push.qn, "t.p.Push");
+    // Upstream: `t.p.Push`. Deliberate deviation (`node-key-collisions` D1,
+    // PORTING.md "Batch B4"): the QN holds the receiver type.
+    assert_eq!(push.qn, "t.p.Stack.Push");
     assert_eq!(push.parent.as_deref(), Some("t.p.Stack"));
     assert_eq!(def(&f, "Method", "Len").parent.as_deref(), Some("t.p.Stack"));
     assert_eq!(def(&f, "Method", "Get").parent.as_deref(), Some("t.p.Value"));

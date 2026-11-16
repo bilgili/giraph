@@ -456,7 +456,7 @@ mod tests {
             assert!(
                 inputs
                     .iter()
-                    .any(|l| l.starts_with(&format!("plugin {row} ")) && l.ends_with("v7 resolver typescript v5")),
+                    .any(|l| l.starts_with(&format!("plugin {row} ")) && l.ends_with("v8 resolver typescript v5")),
                 "{row}: {inputs:?}"
             );
         }
@@ -476,15 +476,21 @@ mod tests {
         // `javascript-resolver` D3: a `require` binding gives no `Variable`
         // node in the shared hooks, so ArkTS and the hosts of an embedded
         // script change their output (tests/js_resolution.rs).
+        // `node-key-collisions` D3: the Go method QN changes `go` and `templ`;
+        // the overload fold sits in the TypeScript-only hooks, so ArkTS and
+        // the hosts of an embedded TypeScript script change and JavaScript
+        // does not (tests/ts_overload_sets.rs).
         for (row, v) in [
             ("rust", 4),
             ("rustai", 3),
             ("javascript", 6),
-            ("html", 5),
-            ("vue", 5),
-            ("svelte", 5),
-            ("astro", 5),
-            ("arkts", 5),
+            ("html", 6),
+            ("vue", 6),
+            ("svelte", 6),
+            ("astro", 6),
+            ("arkts", 6),
+            ("go", 3),
+            ("templ", 3),
         ] {
             assert!(
                 inputs

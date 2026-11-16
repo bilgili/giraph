@@ -28,8 +28,9 @@ pub static TSX: LangSpec = LangSpec {
     resolver: Some(&crate::ts_resolve::TS_RESOLVER),
     // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`);
     // 5: member call callees (`callee-name-chains`); 6: the class of `this` (`python-proof-coverage`);
-    // 7: `require` bindings, no `Variable` node for them (`javascript-resolver`).
-    version: 7,
+    // 7: `require` bindings, no `Variable` node for them (`javascript-resolver`);
+    // 8: one definition for a function overload set (`node-key-collisions`).
+    version: 8,
 };
 
 crate::plugin::register_row!(P_TSX, TSX);

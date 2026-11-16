@@ -57,7 +57,9 @@ Discarded: make `def_val` accept several keys of one QN and pick the implementat
 
 ### D3. Versions
 
-The row versions of `go`, `templ`, `typescript`, `tsx`, and `arkts` each go to one above their value at the time of the merge.
+The row versions of `go`, `templ`, `typescript`, `tsx`, and `arkts` each go to one above their value at the time of the merge. The rows `html`, `vue`, `svelte`, and `astro` extract a `<script lang="ts">` block with the `typescript` row, so the fold changes their output too, and their versions go up by one.
+
+A generator implementation (`function f(): G;` followed by `function* f() {}`) does not join a set, because a generator declaration is not a member kind. That is a known limit.
 
 ### D4. Rename lineage at the upgrade
 

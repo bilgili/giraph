@@ -16,8 +16,9 @@ pub static SPEC: LangSpec = LangSpec {
     hooks: &HOOKS,
     // 3: the embedded TypeScript row emits type names (`signature-type-edges`); 4: the embedded
     // JavaScript and TypeScript rows give member call callees (`callee-name-chains`); 5: a `require`
-    // binding of an embedded script gives no `Variable` node (`javascript-resolver` D3).
-    version: 5,
+    // binding of an embedded script gives no `Variable` node (`javascript-resolver` D3); 6: a function
+    // overload set of an embedded TypeScript script is one definition (`node-key-collisions` D2).
+    version: 6,
     ..crate::rows::VUE
 };
 

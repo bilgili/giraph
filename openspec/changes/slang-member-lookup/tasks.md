@@ -28,11 +28,11 @@
 
 ## 5. Pre-merge review fixes
 
-- [ ] 5.1 Record field declarator names in `slang_members` (design D8).
-- [ ] 5.2 Give no proof for a dotted callee whose head resolves to a type (design D8).
-- [ ] 5.3 Add `slang_generics` and the generic-parameter check on every prefix (design D8).
-- [ ] 5.4 Add `slang_qualified_bases` and treat a qualified base as an unknown member source (design D8).
-- [ ] 5.5 Add one test per new scenario (callable field, dotted callee with a type head, generic parameter, qualified base). Each test fails on the code before the fix.
-- [ ] 5.6 Add tests that kill the review mutants M2, M3, M4, M9, M10 and M12. Run `scratchpad/mutate.sh` and record that each mutant fails.
-- [ ] 5.7 Move the base file of the delta test of task 3.3 to another directory than the calling file.
-- [ ] 5.8 Run tasks 4.1 and 4.3 again. Run task 4.2 again, and measure `INHERITS` and `IMPLEMENTS` edges against `after4.jsonl`.
+- [x] 5.1 Record field declarator names in `slang_members` (design D8).
+- [x] 5.2 Give no proof for a dotted callee whose head resolves to a type (design D8).
+- [x] 5.3 Add `slang_generics` and the generic-parameter check on every prefix (design D8).
+- [x] 5.4 Add `slang_qualified_bases` and treat a qualified base as an unknown member source (design D8).
+- [x] 5.5 Add one test per new scenario (callable field, dotted callee with a type head, generic parameter, qualified base). Each test fails on the code before the fix.
+- [x] 5.6 Add tests that kill the review mutants M2, M3, M4, M9, M10 and M12. Run `scratchpad/mutate.sh` and record that each mutant fails.
+- [x] 5.7 Move the base file of the delta test of task 3.3 to another directory than the calling file.
+- [x] 5.8 Run tasks 4.1 and 4.3 again. Run task 4.2 again, and measure `INHERITS` and `IMPLEMENTS` edges against `after4.jsonl`.

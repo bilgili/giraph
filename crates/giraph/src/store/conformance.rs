@@ -98,18 +98,19 @@ pub async fn same_reads_probing<R: GraphRead>(r: &mut R, oracle: &Graph, extra: 
     names.push("zz".into());
     let any: Vec<LastName> = names.iter().map(|n| (n.clone(), None)).collect();
     // query-answer-economy D7: language sets per name, one name twice with
-    // two sets, and an empty set.
+    // two sets, an empty set, and `""` (a path with no row).
     let sets = [
         vec!["python".to_owned()],
         vec!["typescript".into(), "zz".into()],
         vec![],
+        vec!["".into(), "json".into()],
     ];
     let mixed: Vec<LastName> = names
         .iter()
         .enumerate()
         .flat_map(|(i, n)| {
-            let one = (n.clone(), (i % 4 < 3).then(|| sets[i % 4].clone()));
-            let two = (n.clone(), Some(sets[(i + 1) % 3].clone()));
+            let one = (n.clone(), (i % 5 < 4).then(|| sets[i % 5].clone()));
+            let two = (n.clone(), Some(sets[(i + 1) % 4].clone()));
             [one, two]
         })
         .collect();
@@ -194,6 +195,7 @@ pub async fn same_reads_probing<R: GraphRead>(r: &mut R, oracle: &Graph, extra: 
                         (vec![], None, vec![]),
                         (vec![Kind::Function, Kind::Class], Some("a".to_owned()), vec![]),
                         (vec![], None, vec!["python".to_owned()]),
+                        (vec![], None, vec!["".into(), "json".into()]),
                         (
                             vec![Kind::Module],
                             Some("pkg".to_owned()),
@@ -480,6 +482,37 @@ pub async fn filters_and_rank<S: IndexStore>(store: &S) {
         reset(store, &s, "g1", &folded(&from, 1)).await.unwrap();
         let mut r = store.read(&s).await.unwrap();
         check_filters(&mut Overlay::new(&mut r, diff(&from, &g)).await.unwrap()).await;
+    }
+}
+
+/// A source node that is not in the slot has no language: a language set
+/// never keeps its edge, `None` does. The fold invariant forbids such an
+/// edge, but `reset` writes rows without checks, so every backend and the
+/// oracle must agree on it.
+pub async fn missing_source_has_no_language<S: IndexStore>(store: &S) {
+    let mut g = Graph::default();
+    g.edges.insert(Edge {
+        kind: EdgeKind::Usage,
+        from: ABSENT,
+        to: Target::Name("bump".into()),
+    });
+    let s = slot("dangling");
+    reset(store, &s, "g1", &folded(&g, 1)).await.unwrap();
+    let mut r = store.read(&s).await.unwrap();
+    let mut o = &g;
+    for langs in [None, Some(vec![String::new()]), Some(vec!["python".to_owned()])] {
+        let names = [("bump".to_owned(), langs.clone())];
+        let want = usize::from(langs.is_none());
+        assert_eq!(
+            o.edges_to_last(&names, &[], None).await.unwrap().len(),
+            want,
+            "oracle {langs:?}"
+        );
+        assert_eq!(
+            r.edges_to_last(&names, &[], None).await.unwrap().len(),
+            want,
+            "store {langs:?}"
+        );
     }
 }
 

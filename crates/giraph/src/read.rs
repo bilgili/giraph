@@ -86,6 +86,12 @@ pub struct NodeQuery {
 
 impl NodeQuery {
     pub fn matches(&self, n: &Node) -> bool {
+        self.matches_with(n, || n.lang())
+    }
+
+    /// [`matches`](Self::matches) with the language of `n` from `lang`,
+    /// which it calls only when a language filter decides.
+    pub fn matches_with(&self, n: &Node, lang: impl FnOnce() -> &'static str) -> bool {
         let one = |v: &str| match self.mode {
             Match::Exact => v == self.text,
             Match::Prefix => v.starts_with(&self.text),
@@ -98,9 +104,10 @@ impl NodeQuery {
         };
         hit && (self.kinds.is_empty() || self.kinds.contains(&n.kind))
             && self.file_prefix.as_ref().is_none_or(|p| n.file.starts_with(p.as_str()))
-            && (self.exclude_langs.is_empty()
-                || matches!(n.kind, Kind::File | Kind::Folder)
-                || !self.exclude_langs.iter().any(|l| l == n.lang()))
+            && (self.exclude_langs.is_empty() || matches!(n.kind, Kind::File | Kind::Folder) || {
+                let lang = lang();
+                !self.exclude_langs.iter().any(|l| l == lang)
+            })
     }
 
     /// Sort key of the `find_nodes` order (D6): rank of the name, QN bytes, id.
@@ -125,8 +132,9 @@ pub const COUNT_STOP: usize = 10_000;
 pub type LastName = (String, Option<Vec<String>>);
 
 /// Whether `edges_to_last(names)` keeps an edge to `to` whose source node
-/// has the language `lang` (asked only when a set needs it).
-pub fn last_name_hit(names: &[LastName], to: &Target, lang: impl Fn() -> &'static str) -> bool {
+/// has the language `lang` (asked only when a set needs it). A source node
+/// that is not there (`None`) passes no set, as the sqlite `EXISTS` does.
+pub fn last_name_hit(names: &[LastName], to: &Target, lang: impl Fn() -> Option<&'static str>) -> bool {
     let Target::Name(n) = to else { return false };
     let last = last_segment(n);
     let src = std::cell::OnceCell::new();
@@ -134,7 +142,7 @@ pub fn last_name_hit(names: &[LastName], to: &Target, lang: impl Fn() -> &'stati
         m == last
             && langs
                 .as_ref()
-                .is_none_or(|ls| ls.iter().any(|l| l == *src.get_or_init(&lang)))
+                .is_none_or(|ls| src.get_or_init(&lang).is_some_and(|s| ls.iter().any(|l| l == s)))
     })
 }
 
@@ -222,6 +230,15 @@ fn kind_ok(kinds: &[EdgeKind], k: EdgeKind) -> bool {
     kinds.is_empty() || kinds.contains(&k)
 }
 
+/// The nodes of `g` that match `q`, with one `Node::lang` per file per call:
+/// the registry lookup costs more than the rest of the match.
+fn matching<'g>(g: &'g Graph, q: &'g NodeQuery) -> impl Iterator<Item = &'g Node> {
+    let mut langs: std::collections::HashMap<&'g str, &'static str> = std::collections::HashMap::new();
+    g.nodes
+        .values()
+        .filter(move |n| q.matches_with(n, || *langs.entry(n.file.as_str()).or_insert_with(|| n.lang())))
+}
+
 fn cut<T>(it: impl Iterator<Item = T>, limit: Option<usize>) -> Vec<T> {
     it.take(limit.unwrap_or(usize::MAX)).collect()
 }
@@ -237,13 +254,13 @@ impl GraphRead for &Graph {
     }
 
     async fn find_nodes(&mut self, q: &NodeQuery) -> Result<Vec<Node>> {
-        let mut hits: Vec<&Node> = self.nodes.values().filter(|n| q.matches(n)).collect();
+        let mut hits: Vec<&Node> = matching(self, q).collect();
         hits.sort_by(|a, b| q.order_key(a).cmp(&q.order_key(b)));
         Ok(hits.into_iter().take(q.limit).cloned().collect())
     }
 
     async fn count_nodes(&mut self, q: &NodeQuery) -> Result<u64> {
-        Ok(self.nodes.values().filter(|n| q.matches(n)).take(q.limit).count() as u64)
+        Ok(matching(self, q).take(q.limit).count() as u64)
     }
 
     async fn nodes_in_files(&mut self, files: &[String]) -> Result<Vec<Node>> {
@@ -280,7 +297,7 @@ impl GraphRead for &Graph {
         limit: Option<usize>,
     ) -> Result<Vec<Edge>> {
         let it = self.edges.iter().filter(|e| {
-            kind_ok(kinds, e.kind) && last_name_hit(names, &e.to, || self.nodes.get(&e.from).map_or("", Node::lang))
+            kind_ok(kinds, e.kind) && last_name_hit(names, &e.to, || self.nodes.get(&e.from).map(Node::lang))
         });
         Ok(cut(it.cloned(), limit))
     }

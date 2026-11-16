@@ -26,11 +26,58 @@ proptest! {
 #[test]
 fn filters_and_rank_conform() {
     block_on(conformance::filters_and_rank(&MemStore::default()));
+    block_on(conformance::missing_source_has_no_language(&MemStore::default()));
     let tmp = tempfile::tempdir().unwrap();
     let store = sqlite_in(tmp.path());
     block_on(async {
         conformance::filters_and_rank(&store).await;
+        conformance::missing_source_has_no_language(&store).await;
         store.close().await;
+    });
+}
+
+/// query-answer-economy D7: the `lang` column follows the row table of the
+/// binary that wrote it. A slot that a binary with another row table wrote
+/// has no revision, so the server builds it again; then it answers as the
+/// fold. The same row table keeps the slot.
+#[test]
+fn sqlite_rebuilds_a_slot_of_another_row_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("index");
+    let opts = ConnectOptions::default();
+    let g = fixed(6);
+    block_on(async {
+        let a = SqliteStore::open_with_lang_table(&dir, &opts, [1; 16]).unwrap();
+        reset(&a, &slot("main"), "g1", &folded(&g, 1)).await.unwrap();
+        a.close().await;
+        let a = SqliteStore::open_with_lang_table(&dir, &opts, [1; 16]).unwrap();
+        let r = a.read(&slot("main")).await.unwrap();
+        assert_eq!(
+            r.rev().map(|r| r.graph_rev.as_str()),
+            Some("g1"),
+            "same row table: kept"
+        );
+        drop(r);
+        a.close().await;
+        // The languages of another row table.
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}/main.sqlite", dir.display()))
+            .await
+            .unwrap();
+        sqlx::raw_sql("UPDATE gg_s2_node SET lang = 'zz'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let b = SqliteStore::open_with_lang_table(&dir, &opts, [2; 16]).unwrap();
+        let r = b.read(&slot("main")).await.unwrap();
+        assert_eq!(r.rev(), None, "another row table: no revision");
+        drop(r);
+        reset(&b, &slot("main"), "g1", &folded(&g, 1)).await.unwrap();
+        let mut r = b.read(&slot("main")).await.unwrap();
+        assert_eq!(r.rev().map(|r| r.graph_rev.as_str()), Some("g1"));
+        conformance::same_reads(&mut r, &g).await;
+        drop(r);
+        b.close().await;
     });
 }
 
@@ -151,6 +198,9 @@ fn sqlite_rebuilds_a_file_of_another_schema_version() {
         "CREATE TABLE gg_s1_slot (one INTEGER PRIMARY KEY, graph_rev TEXT, fingerprint BLOB, last_used INTEGER);
          INSERT INTO gg_s1_slot VALUES (1, 'g0', x'00000000000000000000000000000000', 0);
          CREATE TABLE gg_s1_node (id BLOB PRIMARY KEY, qn TEXT);",
+        // The `gg_s2_` slot row before the digest of the row table (D7).
+        "CREATE TABLE gg_s2_slot (one INTEGER PRIMARY KEY, graph_rev TEXT, fingerprint BLOB, last_used INTEGER);
+         INSERT INTO gg_s2_slot VALUES (1, 'g0', x'00000000000000000000000000000000', 0);",
     ] {
         rebuilds_from(old);
     }
@@ -176,6 +226,10 @@ fn rebuilds_from(old: &str) {
         assert_eq!(r.counts().await.unwrap().nodes, 0);
         drop(r);
         reset(&store, &slot("main"), "g1", &folded(&fixed(3), 1)).await.unwrap();
+        let mut r = store.read(&slot("main")).await.unwrap();
+        assert_eq!(r.rev().map(|r| r.graph_rev.as_str()), Some("g1"));
+        conformance::same_reads(&mut r, &fixed(3)).await;
+        drop(r);
         store.close().await;
     });
 }

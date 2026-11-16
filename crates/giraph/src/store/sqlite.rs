@@ -25,7 +25,7 @@ use sqlx::{QueryBuilder, Row, Transaction};
 
 use super::url::ConnectOptions;
 use super::{CORRUPT, IndexStore, ReadTxn, SCHEMA, SlotKey, SlotRev, WriteTxn};
-use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Records, Target};
+use crate::graph::model::{Dep, Edge, EdgeKind, Hash16, Node, NodeId, Records, Target};
 use crate::platform::{self, FileId};
 use crate::read::{Counts, Dir, Error, Field, GraphRead, LastName, Match, NodeQuery, Result, last_segment};
 
@@ -34,7 +34,7 @@ use crate::read::{Counts, Dir, Error, Field, GraphRead, LastName, Match, NodeQue
 const DDL: &str = "
 CREATE TABLE IF NOT EXISTS gg_s2_slot (
     one INTEGER PRIMARY KEY CHECK (one = 1),
-    graph_rev TEXT, fingerprint BLOB, last_used INTEGER NOT NULL);
+    graph_rev TEXT, fingerprint BLOB, last_used INTEGER NOT NULL, lang_table BLOB);
 CREATE TABLE IF NOT EXISTS gg_s2_node (
     id BLOB PRIMARY KEY, kind TEXT NOT NULL, file TEXT NOT NULL, part TEXT NOT NULL,
     qn TEXT NOT NULL, sig TEXT NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL,
@@ -148,6 +148,26 @@ fn push_limit(q: &mut QueryBuilder<Sqlite>, limit: Option<usize>) {
     }
 }
 
+/// The digest of the row table that [`Node::lang`] reads (query-answer-economy
+/// D7): the name and the extensions of each linked plugin, sorted by name.
+/// These are the registry inputs of `Registry::for_path`; its other rules are
+/// code. The plugin versions, the resolvers, and the grammar versions of the
+/// engine fingerprint do not change a language, so they stay out.
+pub fn lang_table() -> Hash16 {
+    let mut h = blake3::Hasher::new();
+    for p in gg_extract::registry().plugins() {
+        let mut exts = p.extensions().to_vec();
+        exts.sort_unstable();
+        for s in std::iter::once(p.name()).chain(exts).chain(["\n"]) {
+            h.update(&(s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        }
+    }
+    let mut out = [0; 16];
+    out.copy_from_slice(&h.finalize().as_bytes()[..16]);
+    out
+}
+
 /// The `WHERE` of `NodeQuery::matches`, shared by `find_nodes` and
 /// `count_nodes`.
 fn push_node_where(q: &mut QueryBuilder<Sqlite>, nq: &NodeQuery) {
@@ -218,19 +238,29 @@ fn merge<T: Ord>(mut v: Vec<T>, limit: Option<usize>) -> Vec<T> {
 pub struct SqliteTxn {
     tx: Transaction<'static, Sqlite>,
     rev: Option<SlotRev>,
+    /// The [`lang_table`] of this binary, which `set_rev` records.
+    lang_table: Hash16,
 }
 
 impl SqliteTxn {
-    async fn begin(tx: Transaction<'static, Sqlite>) -> Result<SqliteTxn> {
-        let mut t = SqliteTxn { tx, rev: None };
+    /// A slot that a binary with another row table wrote has no revision
+    /// (query-answer-economy D7): its `lang` column holds the languages of
+    /// that table, so the server builds the slot again.
+    async fn begin(tx: Transaction<'static, Sqlite>, lang_table: Hash16) -> Result<SqliteTxn> {
+        let mut t = SqliteTxn {
+            tx,
+            rev: None,
+            lang_table,
+        };
         // The first read starts the WAL snapshot (N7).
-        let row = sqlx::query("SELECT graph_rev, fingerprint FROM gg_s2_slot WHERE one = 1")
+        let row = sqlx::query("SELECT graph_rev, fingerprint, lang_table FROM gg_s2_slot WHERE one = 1")
             .fetch_optional(&mut *t.tx)
             .await
             .map_err(db)?;
         if let Some(r) = row {
             let rev: Option<String> = r.try_get("graph_rev").map_err(db)?;
-            if let Some(graph_rev) = rev {
+            let table: Option<Vec<u8>> = r.try_get("lang_table").map_err(db)?;
+            if let Some(graph_rev) = rev.filter(|_| table.as_deref() == Some(&lang_table[..])) {
                 let fp: Vec<u8> = r.try_get("fingerprint").map_err(db)?;
                 t.rev = Some(SlotRev {
                     graph_rev,
@@ -633,13 +663,15 @@ impl WriteTxn for SqliteTxn {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         sqlx::query(
-            "INSERT INTO gg_s2_slot (one, graph_rev, fingerprint, last_used) VALUES (1, ?, ?, ?)
+            "INSERT INTO gg_s2_slot (one, graph_rev, fingerprint, last_used, lang_table) VALUES (1, ?, ?, ?, ?)
              ON CONFLICT (one) DO UPDATE SET graph_rev = excluded.graph_rev,
-                 fingerprint = excluded.fingerprint, last_used = excluded.last_used",
+                 fingerprint = excluded.fingerprint, last_used = excluded.last_used,
+                 lang_table = excluded.lang_table",
         )
         .bind(rev.as_ref().map(|r| r.graph_rev.clone()))
         .bind(rev.as_ref().map(|r| r.fingerprint.to_vec()))
         .bind(now)
+        .bind(self.lang_table.to_vec())
         .execute(&mut *self.tx)
         .await
         .map_err(db)?;
@@ -705,6 +737,8 @@ fn busy() -> (Arc<tokio::sync::Mutex<()>>, tokio::sync::OwnedMutexGuard<()>) {
 struct Shared {
     dir: PathBuf,
     opts: ConnectOptions,
+    /// [`lang_table`] of this binary (or a test seam).
+    lang_table: Hash16,
     pools: tokio::sync::Mutex<BTreeMap<String, Entry>>,
     /// Slots found corrupt after open, with the bad file: the next open
     /// replaces that file only if it is still in place.
@@ -996,9 +1030,12 @@ impl Shared {
         // remove the files next (a rebuild).
         let checked = async {
             sqlx::raw_sql(DDL).execute(&writer).await?;
+            // Tables of another version, plus a `gg_s2_slot` from before the
+            // `lang_table` column (query-answer-economy D7).
             sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table'
-                 AND name LIKE 'gg!_s%' ESCAPE '!' AND name NOT LIKE 'gg!_s2!_%' ESCAPE '!'",
+                "SELECT (SELECT count(*) FROM sqlite_master WHERE type = 'table'
+                     AND name LIKE 'gg!_s%' ESCAPE '!' AND name NOT LIKE 'gg!_s2!_%' ESCAPE '!')
+                 + (SELECT count(*) = 0 FROM pragma_table_info('gg_s2_slot') WHERE name = 'lang_table')",
             )
             .fetch_one(&writer)
             .await
@@ -1029,10 +1066,22 @@ impl Shared {
 impl SqliteStore {
     /// A store in `dir`, which must be (or become) a private directory.
     pub fn open(dir: &Path, opts: &ConnectOptions) -> Result<SqliteStore> {
+        Self::open_as(dir, opts, lang_table())
+    }
+
+    /// [`open`](Self::open) as a binary whose row table has the digest
+    /// `lang_table` (query-answer-economy D7).
+    #[cfg(feature = "test-seams")]
+    pub fn open_with_lang_table(dir: &Path, opts: &ConnectOptions, lang_table: Hash16) -> Result<SqliteStore> {
+        Self::open_as(dir, opts, lang_table)
+    }
+
+    fn open_as(dir: &Path, opts: &ConnectOptions, lang_table: Hash16) -> Result<SqliteStore> {
         let dir = crate::state::private_dir(dir).map_err(|e| Error::Backend(e.to_string()))?;
         Ok(SqliteStore(Arc::new(Shared {
             dir,
             opts: opts.clone(),
+            lang_table,
             pools: tokio::sync::Mutex::default(),
             corrupt: tokio::sync::Mutex::default(),
             closed: std::sync::atomic::AtomicBool::new(false),
@@ -1090,12 +1139,16 @@ impl IndexStore for SqliteStore {
 
     async fn read(&self, slot: &SlotKey) -> Result<SqliteTxn> {
         let p = self.pools(slot).await?;
-        SqliteTxn::begin(p.reader.begin().await.map_err(db)?).await
+        SqliteTxn::begin(p.reader.begin().await.map_err(db)?, self.0.lang_table).await
     }
 
     async fn write(&self, slot: &SlotKey) -> Result<SqliteTxn> {
         let p = self.pools(slot).await?;
-        SqliteTxn::begin(p.writer.begin_with("BEGIN IMMEDIATE").await.map_err(db)?).await
+        SqliteTxn::begin(
+            p.writer.begin_with("BEGIN IMMEDIATE").await.map_err(db)?,
+            self.0.lang_table,
+        )
+        .await
     }
 
     async fn slots(&self) -> Result<Vec<(SlotKey, SystemTime)>> {

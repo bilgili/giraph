@@ -98,7 +98,9 @@ impl<R: GraphRead> GraphRead for Overlay<'_, R> {
         let base = self.base.count_nodes(&wide).await?;
         let gone = self.base.nodes(&removed).await?.iter().filter(|n| q.matches(n)).count() as u64;
         let added = self.w.add_nodes.values().filter(|n| q.matches(n)).count() as u64;
-        Ok((base - gone + added).min(q.limit as u64))
+        // `saturating_sub`: a base whose rows disagree with `q.matches` (a
+        // store bug) must not wrap the count.
+        Ok((base.saturating_sub(gone) + added).min(q.limit as u64))
     }
 
     async fn nodes_in_files(&mut self, files: &[String]) -> Result<Vec<Node>> {
@@ -149,26 +151,29 @@ impl<R: GraphRead> GraphRead for Overlay<'_, R> {
             .edges_to_last(names, kinds, more(limit, self.w.remove_edges.len()))
             .await?;
         let mut v: Vec<Edge> = self.base_edges(base).collect();
+        // The sources of the working edges that a language set asks about.
         let named = |e: &Edge| {
             kind_ok(kinds, e.kind)
-                && matches!(&e.to, Target::Name(n) if names.iter().any(|(m, _)| m == last_segment(n)))
+                && matches!(&e.to, Target::Name(n) if names.iter().any(|(m, l)| l.is_some() && m == last_segment(n)))
         };
-        let ask: Vec<NodeId> = self
-            .added_edges(named)
-            .map(|e| e.from)
-            .filter(|id| !self.w.add_nodes.contains_key(id))
-            .collect();
-        let langs: BTreeMap<NodeId, &'static str> = self
-            .base
-            .nodes(&ask)
-            .await?
+        let sources: BTreeSet<NodeId> = self.added_edges(named).map(|e| e.from).collect();
+        let ask: Vec<NodeId> = sources
             .iter()
-            .chain(self.w.add_nodes.values())
-            .map(|n| (n.id, n.lang()))
+            .filter(|id| !self.w.add_nodes.contains_key(id))
+            .copied()
             .collect();
-        v.extend(self.added_edges(|e| {
-            kind_ok(kinds, e.kind) && last_name_hit(names, &e.to, || langs.get(&e.from).copied().unwrap_or(""))
-        }));
+        let mut langs: BTreeMap<NodeId, &'static str> = BTreeMap::new();
+        if !ask.is_empty() {
+            langs.extend(self.base.nodes(&ask).await?.iter().map(|n| (n.id, n.lang())));
+        }
+        for id in &sources {
+            if let Some(n) = self.w.add_nodes.get(id) {
+                langs.insert(*id, n.lang());
+            }
+        }
+        v.extend(
+            self.added_edges(|e| kind_ok(kinds, e.kind) && last_name_hit(names, &e.to, || langs.get(&e.from).copied())),
+        );
         Ok(cut(v, limit))
     }
 

@@ -38,7 +38,8 @@ pub fn is_corrupt(e: &crate::read::Error) -> bool {
 }
 
 /// Version of the row layout. Part of every table name of a SQL backend (D6).
-pub const SCHEMA: u32 = 1;
+/// 2: a node row carries its language (query-answer-economy D7).
+pub const SCHEMA: u32 = 2;
 
 /// One slot per graph worktree and namespace (D7).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -184,6 +185,7 @@ mod tests {
                 mode: crate::read::Match::Prefix,
                 kinds: vec![],
                 file_prefix: None,
+                exclude_langs: vec![],
                 limit: 1,
             })
             .await

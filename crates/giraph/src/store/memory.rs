@@ -12,7 +12,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::{IndexStore, ReadTxn, SlotKey, SlotRev, WriteTxn};
 use crate::graph::model::{Dep, Edge, EdgeKind, Graph, Node, NodeId, Records, Target};
-use crate::read::{Counts, Dir, Error, GraphRead, NodeQuery, Result};
+use crate::read::{Counts, Dir, Error, GraphRead, LastName, NodeQuery, Result};
 
 #[derive(Clone, Debug)]
 pub struct MemSlot {
@@ -80,6 +80,11 @@ macro_rules! graph_read_via {
                 let mut g = &$graph;
                 g.find_nodes(q).await
             }
+            async fn count_nodes(&mut self, q: &NodeQuery) -> Result<u64> {
+                let $s = self;
+                let mut g = &$graph;
+                g.count_nodes(q).await
+            }
             async fn nodes_in_files(&mut self, files: &[String]) -> Result<Vec<Node>> {
                 let $s = self;
                 let mut g = &$graph;
@@ -102,7 +107,7 @@ macro_rules! graph_read_via {
             }
             async fn edges_to_last(
                 &mut self,
-                names: &[String],
+                names: &[LastName],
                 kinds: &[EdgeKind],
                 limit: Option<usize>,
             ) -> Result<Vec<Edge>> {

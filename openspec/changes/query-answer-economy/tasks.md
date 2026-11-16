@@ -6,11 +6,11 @@
 
 ## 2. Store
 
-- [ ] 2.1 Add the table of data rows and `LanguagePlugin::is_data` to `crates/gg-extract/src/plugin.rs`, with the unit test (design D7).
-- [ ] 2.2 Add `lang` to the node rows of the `memory` and the `sqlite` stores and raise the store schema version (design D7).
-- [ ] 2.3 Add `exclude_langs` to `NodeQuery`, the rank to its order key, and `count_nodes` to `GraphRead`, in both backends and the overlay (design D6, D7).
-- [ ] 2.4 Add the language sets to `edges_to_last`, in both backends and the overlay (design D7).
-- [ ] 2.5 Extend `store/conformance.rs` and `tests/store_conformance.rs` (design D9).
+- [x] 2.1 Add the table of data rows and `LanguagePlugin::is_data` to `crates/gg-extract/src/plugin.rs`, with the unit test (design D7).
+- [x] 2.2 Add `lang` to the node rows of the `memory` and the `sqlite` stores and raise the store schema version (design D7).
+- [x] 2.3 Add `exclude_langs` to `NodeQuery`, the rank to its order key, and `count_nodes` to `GraphRead`, in both backends and the overlay (design D6, D7).
+- [x] 2.4 Add the language sets to `edges_to_last`, in both backends and the overlay (design D7).
+- [x] 2.5 Extend `store/conformance.rs` and `tests/store_conformance.rs` (design D9).
 
 ## 3. Shapes
 

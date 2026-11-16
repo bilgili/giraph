@@ -123,6 +123,13 @@ impl Node {
         }
     }
 
+    /// The name of the language row of the path (query-answer-economy D7),
+    /// or `""` when no row claims it. Derived from the path, so it is not
+    /// part of the graph format; the index stores keep it per row.
+    pub fn lang(&self) -> &'static str {
+        gg_extract::registry().for_path(&self.file).map_or("", |p| p.name())
+    }
+
     /// The Module node of the file itself (file-graph-outline D2): the
     /// extractor names it by its path. A namespace Module has another name.
     pub fn is_file_module(&self) -> bool {

@@ -98,6 +98,7 @@ pub async fn semantic_search<R: GraphRead, V: VectorStore>(
             mode: Match::Prefix,
             kinds: EMBEDDABLE.to_vec(),
             file_prefix: None,
+            exclude_langs: vec![],
             limit: total.saturating_add(1),
         })
         .await?;

@@ -12,7 +12,7 @@ use super::sqlite::{SqliteStore, SqliteTxn};
 use super::url::{ConnectOptions, StoreUrl};
 use super::{IndexStore, ReadTxn, SlotKey, SlotRev, WriteTxn};
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Records, Target};
-use crate::read::{Counts, Dir, Error, GraphRead, NodeQuery, Result};
+use crate::read::{Counts, Dir, Error, GraphRead, LastName, NodeQuery, Result};
 
 pub enum AnyStore {
     Memory(MemStore),
@@ -52,6 +52,9 @@ macro_rules! graph_read_enum {
             async fn find_nodes(&mut self, q: &NodeQuery) -> Result<Vec<Node>> {
                 each!(self, $enum, t => t.find_nodes(q).await)
             }
+            async fn count_nodes(&mut self, q: &NodeQuery) -> Result<u64> {
+                each!(self, $enum, t => t.count_nodes(q).await)
+            }
             async fn nodes_in_files(&mut self, files: &[String]) -> Result<Vec<Node>> {
                 each!(self, $enum, t => t.nodes_in_files(files).await)
             }
@@ -63,7 +66,7 @@ macro_rules! graph_read_enum {
             }
             async fn edges_to_last(
                 &mut self,
-                names: &[String],
+                names: &[LastName],
                 kinds: &[EdgeKind],
                 limit: Option<usize>,
             ) -> Result<Vec<Edge>> {

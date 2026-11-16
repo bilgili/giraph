@@ -132,7 +132,7 @@ async fn with_nodes<R: GraphRead>(
 async fn unproven_to<R: GraphRead>(r: &mut R, name: &str, kinds: &[EdgeKind], limit: usize) -> Result<Vec<Edge>> {
     let plain = !name.contains('.');
     let key = last_segment(name).to_owned();
-    let rows = r.edges_to_last(&[key], kinds, plain.then_some(limit)).await?;
+    let rows = r.edges_to_last(&[(key, None)], kinds, plain.then_some(limit)).await?;
     let dotted = format!(".{name}");
     Ok(rows
         .into_iter()
@@ -157,6 +157,7 @@ pub async fn search_nodes<R: GraphRead>(
         mode,
         kinds,
         file_prefix,
+        exclude_langs: vec![],
         limit: limit + 1,
     };
     Ok(Page::of(r.find_nodes(&q).await?, limit))
@@ -202,6 +203,7 @@ pub async fn get_node<R: GraphRead>(r: &mut R, lookup: Lookup) -> Result<Page<No
                 mode: Match::Exact,
                 kinds: kind.into_iter().collect(),
                 file_prefix: None,
+                exclude_langs: vec![],
                 limit: LIMIT_DEFAULT + 1,
             };
             Page::of(r.find_nodes(&q).await?, LIMIT_DEFAULT)

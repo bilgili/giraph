@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc eeb827e49e66fbb306c9c3cc4a7390d0e2d9efd162a836022bdab1a50e6ef60a # shrinks to a = Graph { nodes: {}, edges: {}, deps: {} }, b = Graph { nodes: {NodeId([148, 165, 241, 145, 153, 171, 137, 199, 52, 179, 10, 87, 201, 109, 196, 80]): Node { id: NodeId([148, 165, 241, 145, 153, 171, 137, 199, 52, 179, 10, 87, 201, 109, 196, 80]), kind: Function, file: "a.py", qn: "a.f", sig: "", name: "f", label: "Function", span: [1, 2], body_hash: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], exported: true }}, edges: {}, deps: {} }

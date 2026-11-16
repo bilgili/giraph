@@ -22,6 +22,18 @@ proptest! {
     }
 }
 
+/// query-answer-economy D6, D7 on the `memory` and the `sqlite` backends.
+#[test]
+fn filters_and_rank_conform() {
+    block_on(conformance::filters_and_rank(&MemStore::default()));
+    let tmp = tempfile::tempdir().unwrap();
+    let store = sqlite_in(tmp.path());
+    block_on(async {
+        conformance::filters_and_rank(&store).await;
+        store.close().await;
+    });
+}
+
 /// Mode 0700 on Unix, as giraph creates the state directory; no-op elsewhere.
 fn private(dir: &std::path::Path) {
     #[cfg(unix)]
@@ -130,9 +142,21 @@ fn sqlite_refuses_a_symbolic_link_side_file() {
     assert_eq!(std::fs::read(&target).unwrap(), b"x");
 }
 
-/// D6: a slot file with tables of another schema version is rebuilt.
+/// D6: a slot file with tables of another schema version is rebuilt; the
+/// `gg_s1_` tables are the layout before query-answer-economy D7 (no `lang`).
 #[test]
 fn sqlite_rebuilds_a_file_of_another_schema_version() {
+    for old in [
+        "CREATE TABLE gg_s0_node (x)",
+        "CREATE TABLE gg_s1_slot (one INTEGER PRIMARY KEY, graph_rev TEXT, fingerprint BLOB, last_used INTEGER);
+         INSERT INTO gg_s1_slot VALUES (1, 'g0', x'00000000000000000000000000000000', 0);
+         CREATE TABLE gg_s1_node (id BLOB PRIMARY KEY, qn TEXT);",
+    ] {
+        rebuilds_from(old);
+    }
+}
+
+fn rebuilds_from(old: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("index");
     std::fs::create_dir(&dir).unwrap();
@@ -141,7 +165,7 @@ fn sqlite_rebuilds_a_file_of_another_schema_version() {
         let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}/main.sqlite?mode=rwc", dir.display()))
             .await
             .unwrap();
-        sqlx::raw_sql("CREATE TABLE gg_s0_node (x)")
+        sqlx::raw_sql(sqlx::AssertSqlSafe(old.to_owned()))
             .execute(&pool)
             .await
             .unwrap();

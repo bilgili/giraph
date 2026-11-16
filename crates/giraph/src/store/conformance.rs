@@ -3,13 +3,14 @@
 //! the scan of the in-memory fold (`impl GraphRead for &Graph`). A failed
 //! check panics with the read that differs.
 
-use gg_extract::Kind;
+use gg_extract::{Kind, NodeKey};
 
 use super::{Advance, IndexStore, ReadTxn, SlotKey, advance, reset};
 use crate::graph::diff::diff;
 use crate::graph::fold::Folded;
 use crate::graph::model::{Delta, DeltaKind, Dep, Edge, EdgeKind, Graph, Header, Node, NodeId, Records, Target};
-use crate::read::{Dir, Error, Field, GraphRead, Match, NodeQuery, Result, last_segment};
+use crate::query::overlay::Overlay;
+use crate::read::{COUNT_STOP, Dir, Error, Field, GraphRead, LastName, Match, NodeQuery, Result, last_segment};
 
 pub fn slot(worktree: &str) -> SlotKey {
     SlotKey {
@@ -95,6 +96,24 @@ pub async fn same_reads_probing<R: GraphRead>(r: &mut R, oracle: &Graph, extra: 
         })
         .collect();
     names.push("zz".into());
+    let any: Vec<LastName> = names.iter().map(|n| (n.clone(), None)).collect();
+    // query-answer-economy D7: language sets per name, one name twice with
+    // two sets, and an empty set.
+    let sets = [
+        vec!["python".to_owned()],
+        vec!["typescript".into(), "zz".into()],
+        vec![],
+    ];
+    let mixed: Vec<LastName> = names
+        .iter()
+        .enumerate()
+        .flat_map(|(i, n)| {
+            let one = (n.clone(), (i % 4 < 3).then(|| sets[i % 4].clone()));
+            let two = (n.clone(), Some(sets[(i + 1) % 3].clone()));
+            [one, two]
+        })
+        .collect();
+    let python: Vec<LastName> = names.iter().map(|n| (n.clone(), Some(sets[0].clone()))).collect();
     let mut files: Vec<String> = oracle.nodes.values().map(|n| n.partition_key()).collect();
     files.extend(oracle.deps.iter().map(|d| d.file.clone()));
     files.push("zz".into());
@@ -147,13 +166,17 @@ pub async fn same_reads_probing<R: GraphRead>(r: &mut R, oracle: &Graph, extra: 
     for kinds in [&[][..], &[EdgeKind::Calls], &[EdgeKind::Usage, EdgeKind::Calls]] {
         same_set!(edges_from(&ids, kinds, None));
         same_set!(edges_to(&targets, kinds, None));
-        same_set!(edges_to_last(&names, kinds, None));
         same_set!(count_edges(&ids, Dir::Out, kinds));
         same_set!(count_edges(&ids, Dir::In, kinds));
+        for last in [&any, &mixed, &python] {
+            same_set!(edges_to_last(last, kinds, None));
+        }
         for limit in [Some(0), Some(1), Some(3)] {
             same_seq!(edges_from(&ids, kinds, limit));
             same_seq!(edges_to(&targets, kinds, limit));
-            same_seq!(edges_to_last(&names, kinds, limit));
+            for last in [&any, &mixed] {
+                same_seq!(edges_to_last(last, kinds, limit));
+            }
         }
     }
     let mut texts: Vec<String> = oracle
@@ -167,19 +190,29 @@ pub async fn same_reads_probing<R: GraphRead>(r: &mut R, oracle: &Graph, extra: 
         for t in [text.clone(), probe] {
             for field in [Field::Qn, Field::Name] {
                 for mode in [Match::Exact, Match::Prefix, Match::Substring] {
-                    for (kinds, file_prefix) in [
-                        (vec![], None),
-                        (vec![Kind::Function, Kind::Class], Some("a".to_owned())),
+                    for (kinds, file_prefix, exclude_langs) in [
+                        (vec![], None, vec![]),
+                        (vec![Kind::Function, Kind::Class], Some("a".to_owned()), vec![]),
+                        (vec![], None, vec!["python".to_owned()]),
+                        (
+                            vec![Kind::Module],
+                            Some("pkg".to_owned()),
+                            vec!["typescript".into(), "json".into()],
+                        ),
                     ] {
-                        let q = NodeQuery {
+                        let mut q = NodeQuery {
                             text: t.clone(),
                             field,
                             mode,
                             kinds,
                             file_prefix,
+                            exclude_langs,
                             limit: 3,
                         };
                         same_seq!(find_nodes(&q));
+                        same_seq!(count_nodes(&q));
+                        q.limit = COUNT_STOP;
+                        same_seq!(count_nodes(&q));
                     }
                 }
             }
@@ -276,6 +309,178 @@ pub async fn concurrent_resets_leave_one_fold<S: IndexStore>(store: &S, a: &Grap
         other => panic!("slot holds {other:?}"),
     };
     same_reads(&mut r, want).await;
+}
+
+fn fixed_node(kind: Kind, file: &str, qn: &str, name: &str) -> Node {
+    Node::new(
+        NodeKey::new(kind, file, qn, ""),
+        name.into(),
+        kind.as_str().into(),
+        [1, 2],
+        [0; 16],
+        false,
+    )
+}
+
+/// The graph of [`filters_and_rank`].
+fn filter_graph() -> Graph {
+    let mut g = Graph::default();
+    let mut add = |n: Node| {
+        g.nodes.insert(n.id, n);
+    };
+    for i in 0..60 {
+        add(fixed_node(
+            Kind::Variable,
+            &format!("d{i:02}.json"),
+            &format!("d{i:02}.helper"),
+            "helper",
+        ));
+    }
+    for i in 0..5 {
+        add(fixed_node(
+            Kind::Function,
+            &format!("m{i}.py"),
+            &format!("m{i}.helper"),
+            "helper",
+        ));
+    }
+    add(fixed_node(Kind::File, "cfg.json", "cfg_json", "cfg"));
+    add(fixed_node(Kind::Folder, "x.json", "x_json", "cfg"));
+    add(fixed_node(Kind::Variable, "v.json", "v.cfg", "cfg"));
+    for (qn, name) in [
+        ("z.Buffer", "Buffer"),
+        ("a.BufferPool", "BufferPool"),
+        ("a.MyBuffer", "MyBuffer"),
+    ] {
+        add(fixed_node(Kind::Class, "r.py", qn, name));
+    }
+    let java = fixed_node(Kind::Function, "a.java", "a.A.run", "run");
+    let cpp = fixed_node(Kind::Function, "b.cpp", "b.run", "run");
+    for (n, to) in [(&java, "w.bump"), (&cpp, "bump")] {
+        g.edges.insert(Edge {
+            kind: EdgeKind::Usage,
+            from: n.id,
+            to: Target::Name(to.into()),
+        });
+    }
+    add(java);
+    add(cpp);
+    g
+}
+
+fn files(v: &[Node]) -> Vec<&str> {
+    v.iter().map(|n| n.file.as_str()).collect()
+}
+
+/// The scenarios of query-answer-economy D6 and D7 on one read of
+/// [`filter_graph`].
+async fn check_filters<R: GraphRead>(r: &mut R) {
+    let q = |text: &str, field, mode, exclude: &[&str], limit| NodeQuery {
+        text: text.into(),
+        field,
+        mode,
+        kinds: vec![],
+        file_prefix: None,
+        exclude_langs: exclude.iter().map(|l| (*l).to_owned()).collect(),
+        limit,
+    };
+    // "Language filter before the cut".
+    let helper = q("helper", Field::Name, Match::Exact, &["json"], 50);
+    let got = r.find_nodes(&helper).await.unwrap();
+    assert_eq!(files(&got), ["m0.py", "m1.py", "m2.py", "m3.py", "m4.py"]);
+    assert_eq!(r.count_nodes(&helper).await.unwrap(), 5);
+    let all = q("helper", Field::Name, Match::Exact, &[], 50);
+    assert_eq!(r.find_nodes(&all).await.unwrap().len(), 50);
+    assert_eq!(r.count_nodes(&all).await.unwrap(), 50, "count stops at limit");
+    let all = NodeQuery {
+        limit: COUNT_STOP,
+        ..all
+    };
+    assert_eq!(r.count_nodes(&all).await.unwrap(), 65);
+    // A File or Folder node of a left-out language stays.
+    let cfg = r
+        .find_nodes(&q("cfg", Field::Name, Match::Exact, &["json"], 10))
+        .await
+        .unwrap();
+    assert_eq!(
+        cfg.iter().map(|n| n.kind).collect::<Vec<_>>(),
+        [Kind::File, Kind::Folder]
+    );
+    let cfg = r
+        .find_nodes(&q("cfg", Field::Name, Match::Exact, &[], 10))
+        .await
+        .unwrap();
+    assert_eq!(files(&cfg), ["cfg.json", "v.json", "x.json"]);
+    // D6 rank: exact name, then name prefix, then the rest; QN inside each.
+    let buf = r
+        .find_nodes(&q("Buffer", Field::Qn, Match::Substring, &[], 10))
+        .await
+        .unwrap();
+    let qns: Vec<&str> = buf.iter().map(|n| n.qn.as_str()).collect();
+    assert_eq!(qns, ["z.Buffer", "a.BufferPool", "a.MyBuffer"]);
+    let one = r
+        .find_nodes(&q("Buffer", Field::Qn, Match::Substring, &[], 1))
+        .await
+        .unwrap();
+    assert_eq!(one[0].qn, "z.Buffer", "the cut follows the rank");
+    // "Source language of a name-targeted edge", before the limit.
+    let from = |es: Vec<Edge>, ns: &[Node]| {
+        es.iter()
+            .map(|e| ns.iter().find(|n| n.id == e.from).unwrap().file.clone())
+            .collect::<Vec<_>>()
+    };
+    let ns = r
+        .find_nodes(&q("run", Field::Name, Match::Exact, &[], 10))
+        .await
+        .unwrap();
+    for (langs, limit, want) in [
+        (Some(vec!["cpp".to_owned()]), None, vec!["b.cpp"]),
+        (Some(vec!["cpp".to_owned()]), Some(1), vec!["b.cpp"]),
+        (Some(vec!["java".to_owned()]), Some(1), vec!["a.java"]),
+        (Some(vec![]), None, vec![]),
+    ] {
+        let es = r.edges_to_last(&[("bump".into(), langs)], &[], limit).await.unwrap();
+        assert_eq!(from(es, &ns), want);
+    }
+    let both = r.edges_to_last(&[("bump".into(), None)], &[], None).await.unwrap();
+    assert_eq!(both.len(), 2);
+    let union = [
+        ("bump".into(), Some(vec!["cpp".into()])),
+        ("bump".into(), Some(vec!["java".into()])),
+    ];
+    assert_eq!(r.edges_to_last(&union, &[], None).await.unwrap(), both);
+}
+
+/// query-answer-economy D6, D7: the language filters and the rank, on a
+/// slot of `store` and through the working overlay, with every row working
+/// and with half of the rows working and base rows removed.
+pub async fn filters_and_rank<S: IndexStore>(store: &S) {
+    let g = filter_graph();
+    let s = slot("lang");
+    reset(store, &s, "g1", &folded(&g, 1)).await.unwrap();
+    check_filters(&mut store.read(&s).await.unwrap()).await;
+    let mut base = Graph::default();
+    for (i, (id, n)) in g.nodes.iter().enumerate() {
+        if i % 2 == 0 {
+            base.nodes.insert(*id, n.clone());
+        }
+    }
+    base.edges = g
+        .edges
+        .iter()
+        .filter(|e| base.nodes.contains_key(&e.from))
+        .cloned()
+        .collect();
+    for i in 0..10 {
+        let n = fixed_node(Kind::Function, &format!("j{i}.py"), &format!("j{i}.helper"), "helper");
+        base.nodes.insert(n.id, n);
+    }
+    for (name, from) in [("w", Graph::default()), ("h", base)] {
+        let s = slot(&format!("lang-{name}"));
+        reset(store, &s, "g1", &folded(&from, 1)).await.unwrap();
+        let mut r = store.read(&s).await.unwrap();
+        check_filters(&mut Overlay::new(&mut r, diff(&from, &g)).await.unwrap()).await;
+    }
 }
 
 /// Runs every check above on fresh slots of `store`.

@@ -42,7 +42,39 @@ pub trait LanguagePlugin: Sync {
     fn module_is_dir(&self) -> bool {
         false
     }
+    /// Whether this row holds data, not code (query-answer-economy D7): its
+    /// name is in [`DATA_ROWS`]. Not an engine fingerprint input.
+    fn is_data(&self) -> bool {
+        DATA_ROWS.contains(&self.name())
+    }
 }
+
+/// The data rows (query-answer-economy D7), keyed by row name. A node of a
+/// file of one of these rows is configuration or text, not code.
+pub const DATA_ROWS: &[&str] = &[
+    "json",
+    "json5",
+    "yaml",
+    "toml",
+    "ini",
+    "csv",
+    "xml",
+    "properties",
+    "dotenv",
+    "markdown",
+    "rst",
+    "po",
+    "kdl",
+    "ron",
+    "requirements",
+    "gitignore",
+    "gitattributes",
+    "sshconfig",
+    "diff",
+    "bibtex",
+    "hyprlang",
+    "kconfig",
+];
 
 #[linkme::distributed_slice]
 pub static PLUGINS: [&'static dyn LanguagePlugin];
@@ -503,6 +535,20 @@ mod tests {
                 "{row} v{v}: {inputs:?}"
             );
         }
+    }
+
+    /// query-answer-economy D7: each data row is a row of the registry, and
+    /// the scenarios "JSON and Python" and "Row with embedded code".
+    #[test]
+    fn data_rows_are_registry_rows() {
+        let names: Vec<&str> = registry().plugins().iter().map(|p| p.name()).collect();
+        for row in DATA_ROWS {
+            assert!(names.contains(row), "{row} is not a registry row");
+        }
+        let data = |p| registry().for_path(p).map(|pl| pl.is_data());
+        assert_eq!(data("a.json"), Some(true));
+        assert_eq!(data("a.py"), Some(false));
+        assert_eq!(data("comp.vue"), Some(false));
     }
 
     #[test]

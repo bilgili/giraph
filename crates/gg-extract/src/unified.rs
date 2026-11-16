@@ -100,9 +100,10 @@ pub struct Walk {
     /// The range of `py_scope_bindings` that each scope node (by
     /// `Node::id`) added: two defs with one QN keep apart.
     pub py_scope_ranges: BTreeMap<usize, std::ops::Range<usize>>,
-    /// Python read sites as `(name, scope QN)` (`proven-variable-reads` D3):
-    /// the `pre_node` hook adds them, the set keeps one per pair.
-    pub py_reads: std::collections::BTreeSet<(String, String)>,
+    /// Python read sites as `(name, reader QN, reader line, scope QN)`
+    /// (`proven-variable-reads` D3): the `pre_node` hook adds them, the set
+    /// keeps one of each.
+    pub py_reads: std::collections::BTreeSet<(String, String, u32, String)>,
 }
 
 impl Walk {
@@ -145,6 +146,17 @@ impl Walk {
             .iter()
             .rev()
             .find(|f| matches!(f.kind, ScopeKind::Func | ScopeKind::Class) && f.qn.is_some())
+            .and_then(|f| f.qn.clone())
+    }
+
+    /// The nearest function or class frame QN that a node above `depth`
+    /// opened: the frame around the node at `depth` (`proven-variable-reads`
+    /// D3, the scope of a header read).
+    pub fn func_or_class_qn_below(&self, depth: u32) -> Option<String> {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|f| f.depth < depth && matches!(f.kind, ScopeKind::Func | ScopeKind::Class) && f.qn.is_some())
             .and_then(|f| f.qn.clone())
     }
 
@@ -358,6 +370,11 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
     ctx.facts.reads.extend(
         walk.py_reads
             .into_iter()
-            .map(|(name, scope_qn)| crate::facts::Read { name, scope_qn }),
+            .map(|(name, reader_qn, reader_line, scope_qn)| crate::facts::Read {
+                name,
+                reader_qn,
+                reader_line,
+                scope_qn,
+            }),
     );
 }

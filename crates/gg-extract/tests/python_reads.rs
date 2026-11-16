@@ -40,7 +40,7 @@ fn resolver() -> &'static dyn Resolver {
         .unwrap()
 }
 
-/// A read as `(name, scope QN, target "file:qn")`.
+/// A read as `(name, reader QN, target "file:qn")`.
 type Proof = (String, String, Option<String>);
 
 /// Resolves `files[0]` over the tree `files`: each read, each call target,
@@ -64,7 +64,7 @@ fn resolve(files: &[(&str, &str)]) -> (Vec<Proof>, Vec<Option<String>>, BTreeSet
         .map(|(r, t)| {
             (
                 r.name.clone(),
-                r.scope_qn.clone(),
+                r.reader_qn.clone(),
                 t.map(|t| format!("{}:{}", t.key.file, t.key.qn)),
             )
         })
@@ -74,12 +74,12 @@ fn resolve(files: &[(&str, &str)]) -> (Vec<Proof>, Vec<Option<String>>, BTreeSet
     (reads, calls, view.probes)
 }
 
-/// The proven targets of the reads in `scope`.
-fn proven(files: &[(&str, &str)], scope: &str) -> BTreeSet<String> {
+/// The proven targets of the reads of the reader `reader`.
+fn proven(files: &[(&str, &str)], reader: &str) -> BTreeSet<String> {
     resolve(files)
         .0
         .into_iter()
-        .filter(|(_, s, _)| s == scope)
+        .filter(|(_, s, _)| s == reader)
         .filter_map(|(_, _, t)| t)
         .collect()
 }
@@ -278,7 +278,7 @@ fn two_reads_give_one_fact() {
     let n = f
         .reads
         .iter()
-        .filter(|r| r.name == "LIMIT" && r.scope_qn == "r.f")
+        .filter(|r| r.name == "LIMIT" && r.reader_qn == "r.f")
         .count();
     assert_eq!(n, 1, "{:?}", f.reads);
 }
@@ -289,4 +289,82 @@ fn a_call_of_a_variable_stays_unproven() {
     let s = src("def c():\n    return LIMIT()\n");
     let (_, calls, _) = resolve(&[("r.py", s.as_str())]);
     assert_eq!(calls, [None]);
+}
+
+/// Design D3: a header read (a parameter default, a decorator, a class
+/// base) runs in the scope around the definition, so the body bindings of
+/// the definition do not hide the module name (review W2 to W5).
+#[test]
+fn header_reads_use_the_enclosing_scope() {
+    let c = ("c.py", "LIMIT = 10\nCX = 11\nX = 12\n");
+    let q = "LIMIT = 1\nX = 2\n";
+    let case = |body: &str, reader: &str| {
+        let s = format!("{q}{body}");
+        proven(&[("q.py", s.as_str()), c], reader)
+    };
+    // W2: the default reads `q.LIMIT`, not the import of the body.
+    assert_eq!(
+        case("def f(n=LIMIT):\n    from c import LIMIT\n    return n\n", "q.f"),
+        one("q.py:q.LIMIT")
+    );
+    // W3: no module `CX`, so no proof.
+    assert!(case("def f(n=CX):\n    from c import CX\n    return n\n", "q.f").is_empty());
+    // W4: a method default reads in the class body, then the module.
+    assert_eq!(
+        case(
+            "class K:\n    def m(self, n=X):\n        from c import X\n        return n\n",
+            "q.K.m"
+        ),
+        one("q.py:q.X")
+    );
+    // W5: a class base reads outside the class body.
+    assert!(case("class KB(CX):\n    from c import CX\n", "q.KB").is_empty());
+    // A parameter of the same name does not hide its own default.
+    assert_eq!(
+        case("def f(LIMIT=LIMIT):\n    return LIMIT\n", "q.f"),
+        one("q.py:q.LIMIT")
+    );
+    // A decorator reads outside the definition; the reader is the definition.
+    assert_eq!(
+        case(
+            "def deco(x):\n    return x\n@deco(LIMIT)\ndef g():\n    LIMIT = 3\n",
+            "q.g"
+        ),
+        one("q.py:q.LIMIT")
+    );
+    // A decorator of a method sees the class binding: no proof.
+    assert!(
+        case(
+            "class D:\n    LIMIT = 5\n    @staticmethod\n    @deco(LIMIT)\n    def m():\n        pass\n",
+            "q.D.m"
+        )
+        .is_empty()
+    );
+}
+
+/// Review W1: a lambda inside a comprehension sees the comprehension targets.
+#[test]
+fn a_lambda_in_a_comprehension_sees_its_targets() {
+    let s = src(
+        "def f():\n    return [lambda: LIMIT for LIMIT in range(3)]\ndef g():\n    return list(lambda: LIMIT for LIMIT in range(3))\n",
+    );
+    let files = [("r.py", s.as_str())];
+    assert!(proven(&files, "r.f").is_empty());
+    assert!(proven(&files, "r.g").is_empty());
+}
+
+/// The same search for calls: `[lambda: h() for h in hs]` calls no
+/// module-level `h`.
+#[test]
+fn a_call_in_a_lambda_in_a_comprehension_stays_unproven() {
+    let s = "def h():\n    pass\ndef f(hs):\n    return [lambda: h() for h in hs]\ndef g():\n    return h()\n";
+    let (_, calls, _) = resolve(&[("r.py", s)]);
+    assert_eq!(calls, [None, Some("r.h".to_owned())]);
+}
+
+/// A `del` target is no read, also in a list of targets.
+#[test]
+fn a_del_target_is_no_read() {
+    let f = facts("r.py", "def f():\n    del X\ndef g():\n    del A, B\n");
+    assert!(f.reads.is_empty(), "{:?}", f.reads);
 }

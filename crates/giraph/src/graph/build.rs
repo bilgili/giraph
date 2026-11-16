@@ -326,19 +326,30 @@ pub fn file_partition(
             Target::Name(u.ref_name.clone()),
         ));
     }
-    // `proven-variable-reads` D1: a proven read is READS from the first
-    // Function, Method, or Class key of its scope QN; the edge set keeps one
-    // edge for one pair. A read has no name-targeted edge.
-    let mut readers: BTreeMap<&str, &NodeKey> = BTreeMap::new();
-    for k in p.nodes.keys() {
+    // `proven-variable-reads` D1, D3: a proven read is READS from the
+    // Function, Method, or Class node of its reader QN whose span holds the
+    // first line of the reading definition (two definitions of one QN, such
+    // as a property getter and setter, stay apart), else the first such key.
+    // The edge set keeps one edge for one pair. A read has no name edge.
+    let mut readers: BTreeMap<&str, Vec<(&NodeKey, [u32; 2])>> = BTreeMap::new();
+    for (k, n) in &p.nodes {
         if matches!(k.kind, Kind::Function | Kind::Method | Kind::Class) {
-            readers.entry(k.qn.as_str()).or_insert(k);
+            readers.entry(k.qn.as_str()).or_default().push((k, n.span));
         }
     }
     for (ri, r) in facts.reads.iter().enumerate() {
-        if let (Some(t), Some(from)) = (proven(res.reads.get(ri)), readers.get(r.scope_qn.as_str())) {
-            edges.push((EdgeKind::Reads, (*from).clone(), Target::Node(key_id(&t.key))));
-        }
+        let Some(t) = proven(res.reads.get(ri)) else {
+            continue;
+        };
+        let Some(cands) = readers.get(r.reader_qn.as_str()) else {
+            continue;
+        };
+        let from = cands
+            .iter()
+            .find(|(_, s)| s[0] <= r.reader_line && r.reader_line <= s[1])
+            .unwrap_or(&cands[0])
+            .0;
+        edges.push((EdgeKind::Reads, from.clone(), Target::Node(key_id(&t.key))));
     }
     for (kind, from, to) in edges {
         p.edge(kind, &from, to);

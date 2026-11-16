@@ -21,3 +21,10 @@
 - [x] 4.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
 - [x] 4.2 Index `skinny` at `fe91152f`. Record the number of `READS` edges and the size of the delta before and after in `notes.md`.
 - [x] 4.3 Run `openspec validate proven-variable-reads --strict`.
+
+## 5. Review fixes
+
+- [x] 5.1 Give the read fact `reader_qn` and `scope_qn`, and resolve a header read from the frame around its definition (design D3). Remove the binding test from the extractor.
+- [x] 5.2 Let the comprehension search pass a lambda, for reads and calls (design D3, review W1).
+- [x] 5.3 Write a read from the definition that holds it, by its line (design D3, review W6).
+- [x] 5.4 Exclude `del a, b`, and correct the README and the CHANGELOG.

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Proven variable reads
-For a Python file, a read of a name inside a function, a method, or a class body SHALL give a `READS` edge from the node of the nearest enclosing function, method, or class to a `Variable` node when the resolver proves that the name is exactly that one node of a module scope. A read that is a call argument SHALL count. The resolver SHALL look up the name in the enclosing scopes by the rule of "Function-scope bindings", with the class scope first for a read in a class body. A name that an enclosing scope binds with a parameter or an assignment SHALL give no edge. A read that the resolver does not prove SHALL give no edge. Two reads of one variable in one function SHALL give one edge. A module-level assignment of one name SHALL prove the `Variable` node of that name.
+For a Python file, a read of a name inside a function, a method, or a class body SHALL give a `READS` edge from the node of the nearest enclosing function, method, or class to a `Variable` node when the resolver proves that the name is exactly that one node of a module scope. A read that is a call argument SHALL count. The resolver SHALL look up the name in the enclosing scopes by the rule of "Function-scope bindings", with the class scope first for a read in a class body. A name that an enclosing scope binds with a parameter or an assignment SHALL give no edge. A read that the resolver does not prove SHALL give no edge. Two reads of one variable in one function SHALL give one edge. A module-level assignment of one name SHALL prove the `Variable` node of that name. A parameter default, a parameter annotation, a decorator, and a class base SHALL be read in the scope that encloses the definition. The edge SHALL come from the node of the definition that holds the read.
 
 #### Scenario: Read in a comparison and as an operand
 - **WHEN** `r.py` defines `LIMIT = 2` at module level, `def a(n): return n < LIMIT + 1`, and `def b(f): return (f + 1) % LIMIT`
@@ -27,3 +27,19 @@ For a Python file, a read of a name inside a function, a method, or a class body
 #### Scenario: Two reads in one function
 - **WHEN** a function reads `LIMIT` on two lines
 - **THEN** the delta has exactly one `READS` edge from that function to `LIMIT`
+
+#### Scenario: Parameter default and a local import of the same name
+- **WHEN** `q.py` defines `LIMIT = 1` at module level and `def f(n=LIMIT):` with the body `from c import LIMIT`
+- **THEN** the delta has a `READS` edge from `f` to the Variable node `LIMIT` of `q.py`, and none to `c.LIMIT`
+
+#### Scenario: Class base and a class-body import
+- **WHEN** `q.py` defines `class KB(CX):` with the body `from c import CX`, and the module defines no `CX`
+- **THEN** the delta has no `READS` edge from `KB`
+
+#### Scenario: Lambda in a comprehension
+- **WHEN** `q.py` defines `LIMIT = 1` at module level and `def f(): return [lambda: LIMIT for LIMIT in range(3)]`
+- **THEN** the delta has no `READS` edge from `f`
+
+#### Scenario: Property setter
+- **WHEN** a class defines a property getter `v` and a setter `v` that reads `OTHER`
+- **THEN** the `READS` edge to `OTHER` comes from the node of the setter

@@ -1288,12 +1288,14 @@ fn self_class(ctx: &ExtractCtx, walk: &Walk, call: Node, receiver: Option<Node>)
 }
 
 /// W7 of the review: `head` is a `for` target of a comprehension around the
-/// site (`up`: its ancestors, nearest first, up to the nearest function,
-/// lambda, or class), so the site names the comprehension variable.
+/// site (`up`: its ancestors, nearest first, up to the nearest function or
+/// class), so the site names the comprehension variable. A lambda inside a
+/// comprehension sees its targets (`proven-variable-reads` W1); a lambda
+/// parameter is a parameter binding already.
 fn comprehension_target<'t>(ctx: &ExtractCtx, up: impl Iterator<Item = Node<'t>>, head: &str) -> bool {
     for p in up {
         match p.kind() {
-            "function_definition" | "lambda" | "class_definition" => return false,
+            "function_definition" | "class_definition" => return false,
             "list_comprehension" | "set_comprehension" | "dictionary_comprehension" | "generator_expression" => {
                 let mut c = p.walk();
                 let clauses: Vec<Node> = p
@@ -1515,24 +1517,112 @@ fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
 // ---- proven-variable-reads ----
 
 /// The `pre_node` hook (`proven-variable-reads` D3): a read of a name or of a
-/// chain of names inside a function or class gives one fact for its pair of
-/// name and scope. A head that a lambda parameter or a comprehension target
-/// binds names no outer variable; the scope bindings hold neither scope.
+/// chain of names inside a function or class gives one fact. The reader is
+/// the definition that holds the read. A header read (a parameter default,
+/// a decorator, a class base or keyword) runs in the frame around that
+/// definition, so that frame is its scope; the resolver owns the lookup. A
+/// head that a lambda parameter or a comprehension target binds names no
+/// outer variable; the scope bindings hold neither scope.
 fn read_site<'t>(ctx: &ExtractCtx<'t>, walk: &mut Walk, node: Node<'t>, ancestors: &[Node<'t>], _depth: u32) {
+    use crate::unified::ScopeKind;
     let Some(name) = read_name(ctx, node, ancestors) else {
         return;
     };
     let head = name.split('.').next().unwrap_or_default();
-    if head.is_empty() || ctx.spec.hooks.keyword_table().contains(&head) || walk.param_is_bound(head) {
+    if head.is_empty() || ctx.spec.hooks.keyword_table().contains(&head) {
         return;
     }
-    let Some(scope) = walk.nearest_func_or_class_qn() else {
+    let Some(owner) = read_owner(node, ancestors) else {
         return; // a module-level read
     };
-    if comprehension_target(ctx, ancestors.iter().rev().copied(), head) || class_binds_default(walk, ancestors, head) {
+    let def = match owner {
+        Owner::Decorator(i) => ancestors[i].child_by_field_name("definition"),
+        Owner::Header(i) | Owner::Body(i) => Some(ancestors[i]),
+    };
+    let Some(def) = def else {
+        return;
+    };
+    let kind = match def.kind() {
+        "class_definition" => ScopeKind::Class,
+        _ => ScopeKind::Func,
+    };
+    let (reader, scope, from) = match owner {
+        // The frame of the definition is not open yet.
+        Owner::Decorator(i) => {
+            let Some(n) = def.child_by_field_name("name") else {
+                return;
+            };
+            let Some(reader) = crate::unified::scope_qn(ctx, walk, &node_text(n, ctx.src)) else {
+                return;
+            };
+            let scope = walk
+                .nearest_func_or_class_qn()
+                .unwrap_or_else(|| ctx.facts.module_qn.clone());
+            (reader, scope, i)
+        }
+        Owner::Header(i) => {
+            let Some(reader) = walk.frame_qn(kind, i as u32).map(str::to_owned) else {
+                return;
+            };
+            let scope = walk
+                .func_or_class_qn_below(i as u32)
+                .unwrap_or_else(|| ctx.facts.module_qn.clone());
+            (reader, scope, i)
+        }
+        Owner::Body(i) => {
+            if walk.param_is_bound(head) {
+                return;
+            }
+            let Some(reader) = walk.frame_qn(kind, i as u32).map(str::to_owned) else {
+                return;
+            };
+            (reader.clone(), reader, i)
+        }
+    };
+    // A header read sees no parameter of its own definition, only those of
+    // a lambda between the read and the definition.
+    let lambda_binds = ancestors[from + 1..].iter().any(|a| {
+        a.kind() == "lambda"
+            && a.child_by_field_name("parameters").is_some_and(|ps| {
+                let mut b = Bindings::default();
+                b.params(ctx, ps);
+                b.names.iter().any(|(n, _)| n == head)
+            })
+    });
+    if lambda_binds || comprehension_target(ctx, ancestors.iter().rev().copied(), head) {
         return;
     }
-    walk.py_reads.insert((name, scope));
+    let line = def.start_position().row as u32 + 1;
+    walk.py_reads.insert((name, reader, line, scope));
+}
+
+/// The definition that holds a read, by its index in `ancestors`: the body of
+/// the nearest `def` or `class`, its header (parameters, bases), or a
+/// decorator of a `decorated_definition`. `None`: a module-level read.
+#[derive(Clone, Copy)]
+enum Owner {
+    Body(usize),
+    Header(usize),
+    Decorator(usize),
+}
+
+fn read_owner<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> Option<Owner> {
+    let mut child = node;
+    for (i, a) in ancestors.iter().enumerate().rev() {
+        match a.kind() {
+            "function_definition" | "class_definition" => {
+                return Some(if a.child_by_field_name("body") == Some(child) {
+                    Owner::Body(i)
+                } else {
+                    Owner::Header(i)
+                });
+            }
+            "decorated_definition" if child.kind() == "decorator" => return Some(Owner::Decorator(i)),
+            _ => {}
+        }
+        child = *a;
+    }
+    None
 }
 
 /// The text of a read site at `node`: an identifier, or the outermost
@@ -1574,6 +1664,8 @@ fn read_name<'t>(ctx: &ExtractCtx, node: Node<'t>, ancestors: &[Node<'t>]) -> Op
         | "global_statement"
         | "nonlocal_statement"
         | "delete_statement" => true,
+        // `del a, b`.
+        "expression_list" => ancestors.len() >= 2 && ancestors[ancestors.len() - 2].kind() == "delete_statement",
         _ => false,
     };
     if target {
@@ -1589,31 +1681,6 @@ fn read_name<'t>(ctx: &ExtractCtx, node: Node<'t>, ancestors: &[Node<'t>]) -> Op
         }
     }
     Some(node_text(node, ctx.src))
-}
-
-/// A parameter default of a method runs in the class body: when the class
-/// binds `head`, the read names that binding, which no walk from the method
-/// sees (the proof contract: no edge).
-fn class_binds_default(walk: &Walk, ancestors: &[Node], head: &str) -> bool {
-    let Some(i) = ancestors.iter().rposition(|a| a.kind() == "function_definition") else {
-        return false;
-    };
-    if ancestors.get(i + 1).map(|p| p.kind()) != Some("parameters") {
-        return false;
-    }
-    let mut j = i;
-    if j > 0 && ancestors[j - 1].kind() == "decorated_definition" {
-        j -= 1;
-    }
-    let (Some(block), Some(class)) = (j.checked_sub(1), j.checked_sub(2)) else {
-        return false;
-    };
-    if ancestors[block].kind() != "block" || ancestors[class].kind() != "class_definition" {
-        return false;
-    }
-    walk.py_scope_ranges
-        .get(&ancestors[class].id())
-        .is_some_and(|r| walk.py_scope_bindings[r.clone()].iter().any(|b| b.name == head))
 }
 
 // ---- signature-type-edges ----

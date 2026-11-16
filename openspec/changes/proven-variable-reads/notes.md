@@ -56,3 +56,34 @@ Each row is one `READS` edge from a random sample (seed 7). The line numbers com
 | `src/skinny/mesh_cache.py` `lookup_cached_mesh` | `_TAG` of the same file | lines 119, 131, 144, 155, f-string interpolation |
 
 The sample also held `Renderer._init_gpu` to `DISTANT_LIGHT_STRIDE` (line 3073, operand) and `scripts/nis_chart_parity.py` `_disk_to_square` to `PI` (lines 51 to 59, operand). Both are correct. No checked edge is wrong.
+
+## Review fixes: index of `skinny` again
+
+The review of `aa040df` found header reads in the wrong scope (W2 to W5), a lambda in a comprehension (W1), and the reader of a property setter (W6). The same command indexes `skinny` at `fe91152f` with a debug binary of the fixes.
+
+| Measure | `aa040df` | With the fixes | Change |
+|---|---|---|---|
+| Delta size (bytes) | 16,588,713 | 16,615,413 | +26,700 |
+| Delta records (lines) | 120,173 | 120,406 | +233 |
+| `READS` edges | 2,567 | 2,794 | +227 |
+| New dependency rows | 0 | 6 | +6 |
+
+The `READS` edges by source kind are now 2,195 from a `Function`, 488 from a `Method`, and 111 from a `Class`. 832 edges cross a file. No `CALLS` edge and no other edge changes. `skinny` has no call in a lambda in a comprehension.
+
+The fixes add 230 edges and remove 3:
+
+- A decorator of a top-level definition now gives a read. Before, the read was at module level and gave no fact. Example: `@pytest.mark.parametrize("flavor", [M.USD, M.MTLX])` in `tests/pbrt/test_material_resolve.py` line 53 gives two edges from the test function. A decorator of a top-level class gives an edge from that class, for example `@needs_pyav`.
+- A decorator of a method now reads from the method, not from the class. The 3 removed edges from `TestCameraOverrideCarriesUp`, `TestHeadlessEncoding`, and `TestGpuInfo` return as 5 edges from their decorated methods (`@needs_renderer`, `@needs_pyav`, `@needs_vulkan`).
+- The 6 new dependency rows come from `@sp.shader` with `from skinny import slangpile as sp`. `slangpile/__init__.py` holds `from .api import (...)`, so an import statement names `slangpile/api`.
+
+The four readers of `MAX_FRAMES_IN_FLIGHT` do not change.
+
+### The symbol-table oracle
+
+The review oracle checks each `READS` edge against the symbol table of CPython for the source definition. Before and after the fixes it flags the same 8 edges as `WRONG?`. Each of the 8 edges is correct:
+
+- 4 edges from a class body read an alias. `class MetalWavefrontBdptPass` holds `WALK_MODES = _WF_WALK_MODES`, and `metal_wavefront.py` line 45 imports `WALK_MODES as _WF_WALK_MODES`. The oracle looks for the name of the target, which the class assigns. The same holds for `BDPT_MAX_VERTS` in both files and for `REC_VERTEX_STRIDE` in `vk_wavefront.py`.
+- 2 edges from `_ensure_path` read `MATERIAL_TYPE_FLAT` in a generator expression (`metal_wavefront.py` line 1491). The function imports the name at line 1488. The oracle sees a free variable of the generator and not an import.
+- 1 edge from `build_scene_graph_pane._on_add_light` reads `SUPPORTED_LIGHT_TYPES` (`ui/panel/windows.py` line 155). The outer function imports the name at line 68.
+
+The count of edges that the oracle cannot see (an alias, a dotted name, a default, a decorator) goes from 367 to 597. The new decorator reads cause this growth. The oracle also flags the header reads of the review probes, because it looks up a default in the symbol table of the function. Each of these probe edges agrees with design D3. Examples: `def p_default_shadow(LIMIT=LIMIT)` reads the module `LIMIT`, and `class K3(A)` reads the module `A`.

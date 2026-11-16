@@ -166,3 +166,24 @@ fn removing_the_assignment_folds_to_the_full_index() {
     assert!(reads(&f.graph).is_empty(), "{:?}", edges(&f.graph));
     assert_eq!(f.graph, build(&new).unwrap(), "fold != index");
 }
+
+/// Review W6: a property getter and setter share one QN; the edge comes from
+/// the node of the definition that holds the read.
+#[test]
+fn a_setter_read_comes_from_the_setter_node() {
+    let g = build(&tree(&[(
+        "p.py",
+        "OTHER = 3\nclass P:\n    @property\n    def v(self):\n        return 1\n    @v.setter\n    def v(self, val):\n        self._v = OTHER\n",
+    )]))
+    .unwrap();
+    let getter = g.nodes.values().find(|n| n.qn == "p.P.v" && n.span[1] == 5).unwrap();
+    let setter = g.nodes.values().find(|n| n.qn == "p.P.v" && n.span[1] == 8).unwrap();
+    assert_ne!(getter.id, setter.id);
+    let froms: Vec<_> = g
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Reads)
+        .map(|e| e.from)
+        .collect();
+    assert_eq!(froms, [setter.id], "getter {getter:?}, setter {setter:?}");
+}

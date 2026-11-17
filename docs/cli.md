@@ -481,7 +481,7 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | giraph mcp --store memory:
 ```
 
-The second response lists the tools `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, and `history`.
+The second response lists the tools `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, `history`, and `branch_impact`.
 
 ### embed
 
@@ -844,6 +844,6 @@ Without `embed`, the commands `embed` and `search` fail with `giraph: embedding 
 
 ## The MCP server tools
 
-`giraph mcp` lists these tools: `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, and `history`. With the feature `embed` and a vector store URL, it also lists `semantic_search`.
+`giraph mcp` lists these tools: `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, `history`, and `branch_impact`. With the feature `embed` and a vector store URL, it also lists `semantic_search`.
 
 `docs/mcp-server.md` describes the parameters, the limits, the `view` block, and the index store of each tool. `docs/embedding-store.md` describes `semantic_search`.

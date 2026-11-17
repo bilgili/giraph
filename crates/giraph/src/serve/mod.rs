@@ -47,12 +47,42 @@ pub struct Server {
     views: Arc<Mutex<ViewCache>>,
     working: Arc<Mutex<WorkingCache>>,
     folds: Arc<Mutex<FoldCache>>,
+    /// The fold cache of the tools that run apart (`commit_changes`,
+    /// `branch_impact`), so a long call never makes the slot advance wait
+    /// for `folds` (add-branch-impact-tool D3).
+    apart: Arc<Mutex<FoldCache>>,
     /// Serializes the slot advance in this process (D15).
     advance: tokio::sync::Mutex<()>,
     /// The tool `semantic_search`, when a vector URL resolves
     /// (add-embedding-store D12).
     #[cfg(feature = "embed")]
     semantic: Option<semantic::Tool>,
+}
+
+/// Sets its flag when the future of a tool call drops: at the deadline, at a
+/// cancel, or at the end (add-history-tool D4).
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The apart cache, on the blocking pool. It holds only whole folds, so a
+/// poisoned lock is safe to use.
+fn lock_apart(folds: &Mutex<FoldCache>) -> std::sync::MutexGuard<'_, FoldCache> {
+    let cache = folds.lock().unwrap_or_else(PoisonError::into_inner);
+    // Test seam (add-branch-impact-tool D11): hold the apart lock, so a test
+    // shows that a call at a new view does not wait. Only with `test-seams`.
+    #[cfg(feature = "test-seams")]
+    if let Some(ms) = std::env::var("GIRAPH_MCP_APART_PAUSE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    cache
 }
 
 fn blocking_err(e: impl std::fmt::Display) -> ToolError {
@@ -203,6 +233,7 @@ impl Server {
             views: Arc::default(),
             working: Arc::default(),
             folds: Arc::default(),
+            apart: Arc::default(),
             advance: tokio::sync::Mutex::new(()),
             #[cfg(feature = "embed")]
             semantic,
@@ -310,6 +341,7 @@ impl Server {
         match name {
             tools::COMMIT_CHANGES => return self.commit_changes(args).await,
             tools::HISTORY => return self.history(args).await,
+            tools::BRANCH_IMPACT => return self.branch_impact(args).await,
             _ => {}
         }
         match self.call_once(name, args).await {
@@ -327,11 +359,10 @@ impl Server {
     /// compare run under one lock of the fold cache, on the blocking pool.
     async fn commit_changes(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
         let (rev, path, limit) = tools::commit_args(args)?;
-        let (repo, folds) = (self.repo.clone(), self.folds.clone());
+        let (repo, folds) = (self.repo.clone(), self.apart.clone());
         let c = tokio::task::spawn_blocking(move || {
             let r = crate::history::resolve(&repo, &rev).map_err(blocking_err)?;
-            // The cache holds only whole folds, so a poisoned lock is safe to use.
-            let mut cache = folds.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cache = lock_apart(&folds);
             crate::history::compare(&repo, &mut cache, r, path.as_deref(), limit).map_err(blocking_err)
         })
         .await
@@ -345,12 +376,6 @@ impl Server {
     /// a private fold cache. The guard stops the walk when this future
     /// drops: at the deadline, at a cancel, or at the end.
     async fn history(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
-        struct Stop(Arc<AtomicBool>);
-        impl Drop for Stop {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Relaxed);
-            }
-        }
         let (rev, filter) = tools::history_args(args)?;
         let stop = Stop(Arc::new(AtomicBool::new(false)));
         let (repo, flag) = (self.repo.clone(), stop.0.clone());
@@ -362,6 +387,26 @@ impl Server {
         let mut out = tools::history_json(&h);
         tools::cap(&mut out, tools::MAX_RESULT);
         tools::keep_page_commits(&mut out);
+        Ok(out)
+    }
+
+    /// `branch_impact` (add-branch-impact-tool D2, D3): no view, no store, no
+    /// overlay. The resolution runs without the lock; the folds and the walk
+    /// run under one lock of the apart cache, on the blocking pool, and stop
+    /// at the next check once this future drops.
+    async fn branch_impact(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        let (base, head, depth, shape, limit) = tools::branch_args(args)?;
+        let stop = Stop(Arc::new(AtomicBool::new(false)));
+        let (repo, folds, flag) = (self.repo.clone(), self.apart.clone(), stop.0.clone());
+        let b = tokio::task::spawn_blocking(move || {
+            let b = crate::history::branch_resolve(&repo, &base, &head).map_err(blocking_err)?;
+            let mut cache = lock_apart(&folds);
+            crate::history::branch_impact(&repo, &mut cache, b, depth, &flag).map_err(blocking_err)
+        })
+        .await
+        .map_err(blocking_err)??;
+        let mut out = tools::branch_json(&b, shape, limit);
+        tools::cap(&mut out, tools::MAX_RESULT);
         Ok(out)
     }
 

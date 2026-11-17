@@ -5,16 +5,16 @@
 
 ## 2. Tool
 
-- [ ] 2.1 Add `repo::read::merge_base`, with `None` for exit 1 and the shallow-clone text.
-- [ ] 2.2 Add `Server::apart` and the `Stop` guard. Move `commit_changes` to `Server::apart`.
-- [ ] 2.3 Add the comparison of the merge base and `head`, and the fold of `base`, through `Server::apart`.
-- [ ] 2.4 Map the changed and removed nodes to the fold of `base`, and run the reverse walk there, with `READS`.
-- [ ] 2.5 Add the MCP tool `branch_impact` with `shape` `files` and `names`.
-- [ ] 2.6 Add `tests/serve.rs` tests with a fixture branch.
+- [x] 2.1 Add `repo::read::merge_base`, with `None` for exit 1 and the shallow-clone text.
+- [x] 2.2 Add `Server::apart` and the `Stop` guard. Move `commit_changes` to `Server::apart`.
+- [x] 2.3 Add the comparison of the merge base and `head`, and the fold of `base`, through `Server::apart`.
+- [x] 2.4 Map the changed and removed nodes to the fold of `base`, and run the reverse walk there, with `READS`.
+- [x] 2.5 Add the MCP tool `branch_impact` with `shape` `files` and `names`.
+- [x] 2.6 Add `tests/serve.rs` tests with a fixture branch.
 
 ## 3. Docs
 
-- [ ] 3.1 Add the tool row to `README.md` and `docs/mcp-server.md`.
+- [x] 3.1 Add the tool row to `README.md` and `docs/mcp-server.md`.
 
 ## 4. Verify
 

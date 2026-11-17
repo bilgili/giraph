@@ -158,7 +158,8 @@ fn handshake_tools_and_line_rules() {
             "impact",
             "file_graph",
             "commit_changes",
-            "history"
+            "history",
+            "branch_impact"
         ]
     );
 
@@ -264,6 +265,37 @@ fn hook_is_not_blocked_by_a_call() {
     );
     assert!(e.tag(&graph, &sha).is_some(), "post-commit tagged the commit");
     assert_eq!(m.response(20)["result"]["isError"], json!(false));
+}
+
+/// add-branch-impact-tool D3, D11: a `branch_impact` call that holds the
+/// apart fold cache does not make a call at a new view wait, because the
+/// slot advance folds through its own cache.
+#[test]
+fn apart_call_does_not_block_the_slot_advance() {
+    let e = Env::new();
+    let src = source(&e);
+    let mut m = Mcp::start(&e, &src, &[("GIRAPH_MCP_APART_PAUSE_MS", "8000")]);
+    m.handshake();
+    write(&src, "b.py", "def g():\n    pass\n");
+    e.commit(&src, "new view");
+    m.send(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call",
+                  "params": {"name": "branch_impact", "arguments": {"head": "HEAD~1"}}}));
+    std::thread::sleep(Duration::from_millis(300));
+    let t0 = std::time::Instant::now();
+    let v = m.call(
+        31,
+        "search_nodes",
+        json!({"query": "g", "field": "name", "mode": "exact"}),
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "the call waited: {:?}",
+        t0.elapsed()
+    );
+    let items = &v["result"]["structuredContent"]["items"];
+    assert_eq!(items.as_array().map(Vec::len), Some(1), "{v}");
+    assert!(!m.seen.contains_key(&30), "the apart call still holds its lock");
+    assert_eq!(m.response(30)["result"]["isError"], json!(false));
 }
 
 /// Task 6.3, static: no server module names the graph lock (D2).

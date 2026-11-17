@@ -1326,3 +1326,224 @@ fn strict_arguments_and_references() {
         assert_eq!(commits[&two]["subject"], json!("first line second line"), "{h}");
     });
 }
+
+/// add-branch-impact-tool D2: a linear history, a criss-cross history (the
+/// byte-smallest of two bases), and two unrelated roots (no base).
+#[test]
+fn merge_base_rules() {
+    use giraph::repo::read::{is_shallow, merge_base};
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "a.py", "x = 1\n");
+    let root = e.commit_nohook(&src, "root");
+    write(&src, "a.py", "x = 2\n");
+    let one = e.commit_nohook(&src, "one");
+    assert_eq!(merge_base(&src, &root, &one).unwrap(), Some(root.clone()), "linear");
+    e.git(&src, &["checkout", "-q", "-b", "side", &root]);
+    write(&src, "b.py", "y = 1\n");
+    let side = e.commit_nohook(&src, "side");
+    // Criss-cross: each line merges the other one.
+    e.git(&src, &["merge", "-q", "--no-ff", "-m", "m1", &one]);
+    let side2 = e.git(&src, &["rev-parse", "HEAD"]);
+    e.git(&src, &["checkout", "-q", "main"]);
+    e.git(&src, &["merge", "-q", "--no-ff", "-m", "m2", &side]);
+    let main2 = e.git(&src, &["rev-parse", "HEAD"]);
+    let want = std::cmp::min(one.clone(), side.clone());
+    assert_eq!(merge_base(&src, &main2, &side2).unwrap(), Some(want), "criss-cross");
+    e.git(&src, &["checkout", "-q", "--orphan", "other"]);
+    write(&src, "c.py", "z = 1\n");
+    let other = e.commit_nohook(&src, "other root");
+    assert_eq!(merge_base(&src, &other, &one).unwrap(), None, "unrelated roots");
+    assert!(!is_shallow(&src).unwrap());
+}
+
+async fn impact(s: &Session, args: Value) -> Value {
+    call(s, "branch_impact", args).await
+}
+
+fn files_at(v: &Value, list: &str) -> Vec<(String, u64)> {
+    v[list]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no {list}: {v}"))
+        .iter()
+        .map(|i| (i["file"].as_str().unwrap().to_owned(), i["depth"].as_u64().unwrap_or(0)))
+        .collect()
+}
+
+fn change_entry<'v>(v: &'v Value, file: &str) -> &'v Value {
+    v["changes"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["file"] == json!(file))
+        .unwrap_or_else(|| panic!("no entry {file}: {v}"))
+}
+
+/// Spec scenarios "Changed function with callers", "Added function only",
+/// "Untagged head", "Signature change", and "Caller added on the base";
+/// a removed function, a module-level variable, the `names` shape, and the
+/// errors (add-branch-impact-tool D2 to D9).
+#[test]
+fn branch_impact_tool() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(
+        &src,
+        "a.py",
+        "def parse(x):\n    return x\n\ndef old():\n    return 0\n",
+    );
+    write(
+        &src,
+        "b.py",
+        "from a import parse\n\ndef use_b():\n    return parse(1)\n",
+    );
+    write(
+        &src,
+        "c.py",
+        "from a import parse\n\ndef use_c():\n    return parse(2)\n",
+    );
+    write(&src, "e.py", "from a import old\n\ndef use_e():\n    return old()\n");
+    write(&src, "v.py", "LIMIT = 3\n\ndef reader():\n    return LIMIT + 1\n");
+    let one = e.commit(&src, "one");
+    let graph = e.init(&src);
+    let branch = |name: &str, file: &str, text: &str| {
+        e.git(&src, &["checkout", "-q", "-b", name, &one]);
+        write(&src, file, text);
+        e.commit(&src, name)
+    };
+    let body = branch(
+        "body",
+        "a.py",
+        "def parse(x):\n    return x + 1\n\ndef old():\n    return 0\n",
+    );
+    let added = branch(
+        "added",
+        "a.py",
+        "def parse(x):\n    return x\n\ndef old():\n    return 0\n\ndef new_fn():\n    return 2\n",
+    );
+    let sig = branch(
+        "sig",
+        "a.py",
+        "def parse(x, y=0):\n    return x\n\ndef old():\n    return 0\n",
+    );
+    let removed = branch("removed", "a.py", "def parse(x):\n    return x\n");
+    let var = branch("var", "v.py", "LIMIT = 4\n\ndef reader():\n    return LIMIT + 1\n");
+    e.git(&src, &["checkout", "-q", "-b", "untagged", &one]);
+    write(&src, "f.py", "def g():\n    pass\n");
+    let untagged = e.commit_nohook(&src, "untagged");
+    for sha in [&body, &added, &sig, &removed, &var] {
+        assert!(e.tag(&graph, sha).is_some(), "the hook did not tag {sha}");
+    }
+    e.git(&src, &["checkout", "-q", "main"]);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let v = impact(&s, json!({"head": body})).await;
+        assert_eq!(
+            (v["base"].clone(), v["head"].clone(), v["merge_base"].clone()),
+            (json!(one), json!(body), json!(one))
+        );
+        assert!(v.get("view").is_none() && v.get("base_moved").is_none(), "{v}");
+        assert_eq!(names_of(change_entry(&v, "a.py"), "changed"), ["parse"], "{v}");
+        let files = files_at(&v, "affected");
+        for f in ["b.py", "c.py"] {
+            assert!(files.contains(&(f.to_owned(), 1)), "{f} at depth 1: {v}");
+        }
+        assert!(files.iter().all(|(f, _)| f != "a.py" && f != "e.py"), "{v}");
+        let again = impact(&s, json!({"base": "main", "head": &body[..7]})).await;
+        assert_eq!(again, v, "deterministic, and a short sha resolves");
+
+        let v = impact(&s, json!({"head": "added"})).await;
+        assert_eq!(names_of(change_entry(&v, "a.py"), "added"), ["new_fn"], "{v}");
+        assert_eq!(v["affected"], json!({"items": [], "truncated": false}), "{v}");
+
+        let v = impact(&s, json!({"head": sig})).await;
+        assert_eq!(names_of(change_entry(&v, "a.py"), "changed"), ["parse"], "paired: {v}");
+        assert!(files_at(&v, "affected").contains(&("b.py".into(), 1)), "{v}");
+
+        let v = impact(&s, json!({"head": removed, "shape": "names"})).await;
+        assert_eq!(names_of(change_entry(&v, "a.py"), "removed"), ["old"], "{v}");
+        let items = v["affected"]["items"].as_array().unwrap();
+        let use_e = items
+            .iter()
+            .find(|i| i["name"] == json!("use_e"))
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(
+            keys(use_e),
+            BTreeSet::from(["depth", "file", "id", "kind", "name"]),
+            "{v}"
+        );
+        assert_eq!(
+            (use_e["file"].clone(), use_e["depth"].clone()),
+            (json!("e.py"), json!(1))
+        );
+
+        let v = impact(&s, json!({"head": var, "shape": "names"})).await;
+        let names: Vec<&str> = v["affected"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"reader"), "READS: {v}");
+
+        let v = impact(&s, json!({"base": body, "head": one})).await;
+        assert_eq!(v["merge_base"], json!(one), "head is the merge base");
+        assert_eq!(v["changes"]["items"], json!([]));
+        assert_eq!(v["affected"]["items"], json!([]));
+
+        let v = impact(&s, json!({"head": body, "limit": 1})).await;
+        assert_eq!(v["affected"]["items"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["affected"]["truncated"], json!(true), "{v}");
+
+        for (args, want) in [
+            (json!({"head": untagged}), "giraph backfill"),
+            (json!({"head": "nope"}), "unknown revision nope"),
+            (json!({"head": body, "shape": "full"}), "shape must be files or names"),
+        ] {
+            let err = s.call("branch_impact", &obj(args.clone())).await.unwrap_err();
+            assert!(err.0.contains(want), "{args}: {}", err.0);
+        }
+    });
+
+    // Spec scenario "Caller added on the base": main moves past the fork.
+    write(
+        &src,
+        "d.py",
+        "from a import parse\n\ndef use_d():\n    return parse(3)\n",
+    );
+    e.commit(&src, "main adds a caller");
+    e.git(&src, &["checkout", "-q", "--orphan", "other"]);
+    e.git(&src, &["rm", "-rq", "--cached", "."]);
+    write(&src, "z.py", "def z():\n    pass\n");
+    e.git(&src, &["add", "z.py"]);
+    e.git(&src, &["commit", "-q", "-m", "other root"]);
+    e.git(&src, &["checkout", "-q", "-f", "main"]);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let v = impact(&s, json!({"head": body})).await;
+        assert_eq!(
+            (v["merge_base"].clone(), v["base_moved"].clone()),
+            (json!(one), json!(true)),
+            "{v}"
+        );
+        assert!(files_at(&v, "affected").contains(&("d.py".into(), 1)), "{v}");
+        assert!(
+            v["changes"]["items"].as_array().unwrap().len() == 1,
+            "changes stay m to head: {v}"
+        );
+        let err = s
+            .call("branch_impact", &obj(json!({"head": "other"})))
+            .await
+            .unwrap_err();
+        assert!(err.0.contains("no merge base of main and other"), "{}", err.0);
+    });
+    // D3: a set stop flag ends the call before the first fold.
+    let repo = giraph::repo::marker::open(&src).unwrap().unwrap();
+    let b = giraph::history::branch_resolve(&repo, "main", &body).unwrap();
+    let m = b.merge_graph.clone();
+    let mut cache = giraph::graph::cache::FoldCache::default();
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let err = giraph::history::branch_impact(&repo, &mut cache, b, None, &stop).unwrap_err();
+    assert_eq!(err.to_string(), "stopped");
+    assert!(cache.get(&m).is_none(), "no fold");
+}

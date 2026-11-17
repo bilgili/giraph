@@ -161,6 +161,15 @@ The change reads the graph repository only. It changes no extraction output, no 
 
 `branch_impact` adds `impact_from` to `query/mod.rs` and the split helpers `files_json` and `impact_items` to `tools.rs`. It adds `Server::apart` to `serve/mod.rs` and moves `commit_changes` to it. No other change of the group uses them now. `giraph q branch_impact` works with no extra code, because `giraph q` runs `Session::call` (`add-cli-queries`).
 
+## Implementation deviations
+
+- The multi-start walk has the name `query::impact_seeded`, not `impact_from`. Other changes of the group (add-multi-repo-graph) use the name `impact_seeded` for the same helper. The signature is the signature of D1.
+- The stop flag is checked before each fold and before the walk, not between two walk levels. `impact_seeded` stays free of a stop argument, so its signature is the shared signature. The walk reads one in-memory fold, at most `DEPTH_MAX` (8) levels and `IMPACT_MAX` (1,000) nodes, so it is short.
+- When the start set is empty (for example, a branch that only adds nodes), the tool does not fold `base`.
+- The `Stop` guard moves from `Server::history` to the module `serve`, so `history` and `branch_impact` share one owner. `lock_apart` is the one lock of `Server::apart`.
+- The test seam `GIRAPH_MCP_APART_PAUSE_MS` (feature `test-seams`) holds the apart lock. `tests/mcp.rs` uses it to show that a call at a new view does not wait (D11).
+- `assets/tools.md` does not exist in the base of this change, so task 3.1 adds no line there.
+
 ## TLA+ model
 
 `design.tla` models the lock of the fold cache beside the slot advance. `design.cfg` is the design of D3. `design_as_written.cfg` and `design_stop_only.cfg` are the discarded layouts. The section "Review outcome" records the TLC results.

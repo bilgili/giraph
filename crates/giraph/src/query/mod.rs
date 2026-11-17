@@ -600,13 +600,29 @@ pub async fn impact<R: GraphRead>(
     cross_language: bool,
     depth: Option<usize>,
 ) -> Result<Impact> {
-    let depth = clamp_depth(depth);
     let start = node(r, id).await?;
-    let mut frontier: Vec<Node> = if matches!(start.kind, Kind::File | Kind::Module) {
+    let starts: Vec<Node> = if matches!(start.kind, Kind::File | Kind::Module) {
         r.nodes_in_files(&[start.partition_key()]).await?
     } else {
         vec![start]
     };
+    impact_seeded(r, starts, kinds, include_unproven, cross_language, depth).await
+}
+
+/// The walk of [`impact`] from a whole start set (add-branch-impact-tool
+/// D1, D5): each reached node with its smallest depth over all starts. The
+/// starts are seen from the start, so no start is a hit. No partition
+/// expansion: the caller gives the starts it means.
+pub async fn impact_seeded<R: GraphRead>(
+    r: &mut R,
+    starts: Vec<Node>,
+    kinds: &[EdgeKind],
+    include_unproven: bool,
+    cross_language: bool,
+    depth: Option<usize>,
+) -> Result<Impact> {
+    let depth = clamp_depth(depth);
+    let mut frontier = starts;
     let mut seen: BTreeSet<NodeId> = frontier.iter().map(|n| n.id).collect();
     let mut found: Vec<(NodeId, usize)> = Vec::new();
     let mut truncated = false;
@@ -759,4 +775,58 @@ pub async fn edge_files<R: GraphRead>(r: &mut R, f: &FileGraph) -> Result<BTreeM
         .into_iter()
         .collect();
     Ok(r.nodes(&ids).await?.into_iter().map(|n| (n.id, n.file)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::model::Graph;
+    use gg_extract::NodeKey;
+
+    fn f(name: &str) -> Node {
+        let file = format!("{name}.py");
+        Node::new(
+            NodeKey::new(Kind::Function, &file, &format!("{name}.{name}"), ""),
+            name.into(),
+            "L".into(),
+            [1, 2],
+            [0; 16],
+            true,
+        )
+    }
+
+    /// add-branch-impact-tool D1, D5: two starts give the smallest depth, a
+    /// start is never a hit (even when another start reaches it), and
+    /// `impact` from one start equals the seeded walk from that start.
+    #[test]
+    fn seeded_walk_smallest_depth() {
+        // x -> a, y -> x, y -> b, b -> a: from {a, b}, x and y are at depth 1.
+        let (a, b, x, y) = (f("a"), f("b"), f("x"), f("y"));
+        let mut g = Graph::default();
+        for n in [&a, &b, &x, &y] {
+            g.nodes.insert(n.id, n.clone());
+        }
+        for (from, to) in [(&x, &a), (&y, &x), (&y, &b), (&b, &a)] {
+            g.edges.insert(Edge {
+                kind: EdgeKind::Calls,
+                from: from.id,
+                to: Target::Node(to.id),
+            });
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let seeded = |starts: Vec<Node>| {
+            rt.block_on(impact_seeded(&mut &g, starts, &IMPACT_KINDS, false, false, None))
+                .unwrap()
+        };
+        let i = seeded(vec![a.clone(), b.clone()]);
+        let hits: Vec<(&str, usize)> = i.hits.iter().map(|(n, d)| (n.name.as_str(), *d)).collect();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert!(hits.contains(&("x", 1)) && hits.contains(&("y", 1)), "{hits:?}");
+        let one = rt
+            .block_on(impact(&mut &g, &a.id, &IMPACT_KINDS, false, false, None))
+            .unwrap();
+        assert_eq!(one, seeded(vec![a.clone()]));
+        let d: Vec<(&str, usize)> = one.hits.iter().map(|(n, d)| (n.name.as_str(), *d)).collect();
+        assert!(d.contains(&("b", 1)) && d.contains(&("y", 2)), "{d:?}");
+    }
 }

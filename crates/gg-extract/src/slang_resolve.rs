@@ -442,6 +442,7 @@ mod tests {
             decorators: Vec::new(),
             return_type: None,
             type_refs: Vec::new(),
+            references: Vec::new(),
             exported: true,
             body_hash: [0; 16],
         }

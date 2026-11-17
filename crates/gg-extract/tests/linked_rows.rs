@@ -37,9 +37,6 @@ const PENDING: &[(&str, &str)] = &[
     // has no `name` field, so upstream emits no Fortran class (PORTING.md,
     // Batch B6).
     ("fortran", "Class"), // heavy: tested with `all-languages`
-    // Upstream names a SQL `create_table` and `create_view` as `Table` and
-    // `View`. Neither label is a node kind in v1 (`kind_for_label`).
-    ("sql", "Class"), // heavy: tested with `all-languages`
     // --- batch-b7 ---
     // Upstream lists `function_expression` for Meson, but the grammar has no
     // such node: upstream yields no Meson Function either (PORTING.md, Batch B7).
@@ -88,7 +85,12 @@ fn every_linked_row_parses_its_fixture_and_yields_function_and_class() {
                 !row.function_node_types.is_empty(),
                 has(&[Kind::Function, Kind::Method]),
             ),
-            ("Class", !row.class_node_types.is_empty(), has(&[Kind::Class])),
+            // A SQL table or view is a class kind (`add-schema-and-package-nodes` D1).
+            (
+                "Class",
+                !row.class_node_types.is_empty(),
+                has(&[Kind::Class, Kind::Table, Kind::View]),
+            ),
         ] {
             if !wanted {
                 continue;

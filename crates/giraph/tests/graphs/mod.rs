@@ -7,7 +7,7 @@ use proptest::prelude::*;
 
 // A data row (`e.json`) and a path with no row (`README`), for the language filters.
 pub const FILES: [&str; 6] = ["a.py", "a/b.py", "pkg/c.ts", "d.py", "e.json", "README"];
-pub const KINDS: [Kind; 7] = Kind::ALL;
+pub const KINDS: [Kind; Kind::ALL.len()] = Kind::ALL;
 // Names that a byte-exact store must not fold or treat as wildcards (N8).
 pub const NAMES: [&str; 8] = ["f", "F", "a%b", "a_b", "a.b", "é", "f.g", "Foo.f"];
 

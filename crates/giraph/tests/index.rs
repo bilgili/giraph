@@ -640,3 +640,169 @@ fn signature_types_are_type_ref_edges() {
     // Determinism: a second run gives the same bytes.
     assert_eq!(out, index(&d));
 }
+
+/// `(edge kind, from file:qn, to file:qn | name:<to_name>)` of the edges of
+/// `kind`.
+fn edges_of(bytes: &[u8], kind: &str) -> BTreeSet<(String, String)> {
+    let ls = lines(bytes);
+    let at: std::collections::BTreeMap<&str, String> = ls
+        .iter()
+        .filter(|v| v["op"] == "add_node")
+        .map(|v| {
+            let (f, q) = (v["file"].as_str().unwrap(), v["qn"].as_str().unwrap());
+            (v["id"].as_str().unwrap(), format!("{f}:{q}"))
+        })
+        .collect();
+    ls.iter()
+        .filter(|v| v["op"] == "add_edge" && v["kind"] == kind)
+        .map(|v| {
+            let from = at.get(v["from"].as_str().unwrap()).cloned().unwrap_or_default();
+            let to = match v["to"].as_str() {
+                Some(id) => at.get(id).cloned().unwrap_or_default(),
+                None => format!("name:{}", v["to_name"].as_str().unwrap()),
+            };
+            (from, to)
+        })
+        .collect()
+}
+
+fn pairs(v: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    v.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
+}
+
+/// `add-schema-and-package-nodes`: the workspace scenario, the workspace
+/// root, and the Package node fields.
+#[test]
+fn cargo_workspace_packages() {
+    let d = repo(
+        "cargo-workspace",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"app\", \"core\", \"cli\"]\n"),
+            (
+                "app/Cargo.toml",
+                "[package]\nname = \"app\"\n\n[dependencies]\ncore = { path = \"../core\" }\nserde = \"1\"\n",
+            ),
+            ("core/Cargo.toml", "[package]\nname = \"core\"\n"),
+            (
+                "cli/Cargo.toml",
+                "[package]\nname = \"cli\"\n[dependencies]\ncore = { path = \"../core\" }\n",
+            ),
+        ],
+    );
+    let bytes = index(&d);
+    assert_eq!(
+        edges_of(&bytes, "DEPENDS_ON"),
+        pairs(&[
+            ("app/Cargo.toml:app", "core/Cargo.toml:core"),
+            ("app/Cargo.toml:app", "name:serde"),
+            ("cli/Cargo.toml:cli", "core/Cargo.toml:core"),
+        ])
+    );
+    let ls = lines(&bytes);
+    let pkgs: Vec<&serde_json::Value> = ls.iter().filter(|v| v["kind"] == "Package").collect();
+    assert_eq!(pkgs.len(), 3, "no Package node for the workspace root");
+    let core = pkgs.iter().find(|v| v["qn"] == "core").unwrap();
+    assert_eq!(
+        (core["name"].as_str(), core["label"].as_str()),
+        (Some("core"), Some("cargo"))
+    );
+    // The span of the Package node is the module span of its file.
+    let module = ls
+        .iter()
+        .find(|v| v["kind"] == "Module" && v["file"] == "core/Cargo.toml")
+        .unwrap();
+    assert_eq!(core["span"], module["span"]);
+    // The Module node of the manifest DEFINES the Package node.
+    let defines = edges_of(&bytes, "DEFINES");
+    assert!(
+        defines
+            .iter()
+            .any(|(f, t)| f.starts_with("core/Cargo.toml:") && t == "core/Cargo.toml:core"),
+        "{defines:?}"
+    );
+    assert_eq!(bytes, index(&d), "byte-deterministic");
+}
+
+/// Two packages with one name, a self-named dependency beside a second
+/// package of that name, a Maven sibling module, and two Python spellings.
+#[test]
+fn package_targets_need_one_candidate() {
+    let d = repo(
+        "package-targets",
+        &[
+            ("f1/package.json", r#"{"name": "fixture"}"#),
+            ("f2/package.json", r#"{"name": "fixture"}"#),
+            (
+                "use/package.json",
+                r#"{"name": "user", "dependencies": {"fixture": "1"}}"#,
+            ),
+            ("a/package.json", r#"{"name": "core", "dependencies": {"core": "1"}}"#),
+            ("b/package.json", r#"{"name": "core"}"#),
+            (
+                "solo/package.json",
+                r#"{"name": "solo", "dependencies": {"solo": "1"}}"#,
+            ),
+            (
+                "m/app/pom.xml",
+                "<project><parent><groupId>com.acme</groupId></parent><artifactId>app</artifactId><dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>core</artifactId></dependency></dependencies></project>\n",
+            ),
+            (
+                "m/core/pom.xml",
+                "<project><groupId>com.acme</groupId><artifactId>core</artifactId></project>\n",
+            ),
+            (
+                "py/pyproject.toml",
+                "[project]\nname = \"svc\"\ndependencies = [\"Foo_Bar\", \"foo-bar\", \"core\"]\n",
+            ),
+        ],
+    );
+    let e = edges_of(&index(&d), "DEPENDS_ON");
+    assert_eq!(
+        e,
+        pairs(&[
+            ("use/package.json:user", "name:fixture"),
+            ("a/package.json:core", "name:core"),
+            ("solo/package.json:solo", "name:solo"),
+            ("m/app/pom.xml:com.acme:app", "m/core/pom.xml:com.acme:core"),
+            // Another ecosystem: the Python `core` is no npm `core`.
+            ("py/pyproject.toml:svc", "name:Foo_Bar"),
+            ("py/pyproject.toml:svc", "name:core"),
+        ])
+    );
+}
+
+/// `add-schema-and-package-nodes` D3: Table and View nodes, foreign keys, and
+/// the usage of a view (SQL is opt-in: `all-languages`).
+#[test]
+fn sql_schema_nodes() {
+    if !gg_extract::is_indexable("a.sql") {
+        return;
+    }
+    let d = repo(
+        "sql-schema",
+        &[
+            (
+                "schema.sql",
+                "CREATE TABLE customers (id int);\nCREATE TABLE orders (id int, customer_id int REFERENCES customers(id), FOREIGN KEY (id) REFERENCES app.audit(id));\nCREATE VIEW open_orders AS SELECT * FROM orders;\n",
+            ),
+            (
+                "two.sql",
+                "CREATE TABLE app.customers (id int);\nCREATE TABLE billing.customers (id int);\nCREATE TABLE orders (c int REFERENCES app.customers(id));\n",
+            ),
+        ],
+    );
+    let bytes = index(&d);
+    assert_eq!(
+        edges_of(&bytes, "REFERENCES"),
+        pairs(&[
+            ("schema.sql:schema.orders", "schema.sql:schema.customers"),
+            ("schema.sql:schema.orders", "name:audit"),
+            ("two.sql:two.orders", "name:customers"),
+        ])
+    );
+    assert!(
+        edges_of(&bytes, "USAGE").contains(&("schema.sql:schema.open_orders".to_owned(), "name:orders".to_owned()))
+    );
+    let k = kinds(&bytes, "add_node");
+    assert!(k.contains("Table") && k.contains("View"), "{k:?}");
+}

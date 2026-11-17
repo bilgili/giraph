@@ -10,7 +10,8 @@
 //!   the last identifier, not the schema.
 //! - Classes: `create_table` is a `Table`, `create_view` and
 //!   `create_materialized_view` are a `View`; each pushes its own def and
-//!   one usage per `FROM` or `JOIN` relation under it
+//!   one usage per `FROM` or `JOIN` relation under it. A `Table` def lists
+//!   its `REFERENCES` targets (`add-schema-and-package-nodes` D3)
 //!   (`extract_sql_ddl_class_def` extract_defs.c:7609, 7860;
 //!   `collect_sql_relation_usages` extract_defs.c:7585).
 //! - Calls: an `invocation` is named by the `name` field of its
@@ -129,8 +130,38 @@ fn ddl_class_def<'t>(ctx: &mut ExtractCtx<'t>, node: Node<'t>) -> Flow {
     let Some(qn) = push_simple_class_def(ctx, node, &name, label) else {
         return Flow::Generic;
     };
+    if label == "Table"
+        && let Some(def) = ctx.facts.defs.last_mut()
+    {
+        def.references = references(node, ctx.src);
+    }
     collect_relation_usages(ctx, node, &qn);
     Flow::Handled
+}
+
+/// The referenced tables of a `create_table` (`add-schema-and-package-nodes`
+/// D3): for each anonymous `keyword_references` token, the last identifier of
+/// the next named sibling of kind `object_reference`; column level and in a
+/// `FOREIGN KEY` constraint alike. Source order, each name once.
+fn references(node: Node, src: &[u8]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "keyword_references" {
+            if let Some(r) = n.next_named_sibling().filter(|s| s.kind() == "object_reference")
+                && let Some(id) = last_identifier(r)
+            {
+                let name = node_text(id, src);
+                if !name.is_empty() && !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        let mut c = n.walk();
+        let kids: Vec<Node> = n.children(&mut c).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    out
 }
 
 /// `cbm_extract_dbt` (extract_dbt.c:165), as the pass after the definitions.
@@ -246,7 +277,7 @@ static HOOKS: LangHooks = LangHooks {
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_sql)),
     hooks: &HOOKS,
-    version: 2, // the output of the row changed in batch B6 (D3)
+    version: 3, // `add-schema-and-package-nodes` D3: the table references
     ..crate::rows::SQL
 };
 
@@ -469,6 +500,33 @@ mod tests {
         let (nodes, few_nodes) = (tree_nodes(&src), tree_nodes(&few));
         assert!(few_nodes > 0);
         assert!(nodes <= 2 * few_nodes, "{nodes} nodes against {few_nodes}");
+    }
+
+    /// `add-schema-and-package-nodes` D3: the referenced tables of a `Table`
+    /// def, column level and table level, schema-qualified, in source order,
+    /// each once; a view keeps its usages and no references.
+    #[test]
+    fn table_references() {
+        let r = cut(
+            "schema.sql",
+            "CREATE TABLE customers (id int PRIMARY KEY);\nCREATE TABLE orders (\n  id int,\n  customer_id int REFERENCES customers(id),\n  seller_id int,\n  region_id int REFERENCES app.regions (id),\n  FOREIGN KEY (seller_id) REFERENCES customers(id)\n);\nCREATE VIEW open_orders AS SELECT * FROM orders;\n",
+        );
+        let def = |n: &str| {
+            r.defs
+                .iter()
+                .find(|d| d.name == n)
+                .unwrap_or_else(|| panic!("{n}: {:?}", r.defs))
+        };
+        assert_eq!(def("orders").label, "Table");
+        assert_eq!(def("orders").references, ["customers", "regions"]);
+        assert!(def("customers").references.is_empty());
+        assert_eq!(def("open_orders").label, "View");
+        assert!(def("open_orders").references.is_empty());
+        assert!(
+            r.usages
+                .iter()
+                .any(|u| u.ref_name == "orders" && u.enclosing_func_qn.ends_with("open_orders"))
+        );
     }
 
     /// The table after the cut keeps its real line (test_parse_coverage.c:1445).

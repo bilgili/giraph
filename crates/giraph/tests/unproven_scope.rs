@@ -510,3 +510,129 @@ fn dotted_name_post_check() {
     got.sort();
     assert_eq!(got, ["a.py", "b.py", "c.py"], "{}", v[0]);
 }
+
+// ---- `add-schema-and-package-nodes` D7: the schema and package kinds ----
+
+fn pkg(file: &str, name: &str, eco: &str) -> Node {
+    Node::new(
+        NodeKey::new(Kind::Package, file, name, ""),
+        name.into(),
+        eco.into(),
+        [1, 2],
+        [0; 16],
+        true,
+    )
+}
+
+fn edge(kind: EdgeKind, from: &Node, to: Target) -> Edge {
+    Edge {
+        kind,
+        from: from.id,
+        to,
+    }
+}
+
+fn impact_files(g: &Graph, start: &Node, kinds: Value, unproven: bool) -> Vec<String> {
+    let v = on_all(
+        g,
+        &[(
+            "impact",
+            json!({"id": id(start), "kinds": kinds, "include_unproven": unproven, "shape": "names"}),
+        )],
+    );
+    files(&v[0])
+}
+
+/// Spec scenarios "Packages that depend on a package" and "A dependency of
+/// another ecosystem does not match", and no `.` suffix rule.
+#[test]
+fn dependents_of_a_package() {
+    let core = pkg("core/Cargo.toml", "core", "cargo");
+    let app = pkg("app/Cargo.toml", "app", "cargo");
+    let cli = pkg("cli/Cargo.toml", "cli", "cargo");
+    let named = pkg("x/Cargo.toml", "x", "cargo");
+    let py = pkg("py/pyproject.toml", "svc", "python");
+    let zope = pkg("z/pyproject.toml", "zope-user", "python");
+    let iface = pkg("i/pyproject.toml", "interface", "python");
+    let zi = pkg("zi/pyproject.toml", "zope.interface", "python");
+    let spell = pkg("s/pyproject.toml", "spell", "python");
+    let g = graph(
+        &[&core, &app, &cli, &named, &py, &zope, &iface, &zi, &spell],
+        vec![
+            edge(EdgeKind::DependsOn, &app, Target::Node(core.id)),
+            edge(EdgeKind::DependsOn, &cli, Target::Node(core.id)),
+            edge(EdgeKind::DependsOn, &named, Target::Name("core".into())),
+            edge(EdgeKind::DependsOn, &py, Target::Name("core".into())),
+            edge(EdgeKind::DependsOn, &zope, Target::Name("zope.interface".into())),
+            edge(EdgeKind::DependsOn, &spell, Target::Name("Zope.interface".into())),
+        ],
+    );
+    assert_eq!(
+        impact_files(&g, &core, json!(["DEPENDS_ON"]), false),
+        ["app/Cargo.toml", "cli/Cargo.toml"]
+    );
+    // By name: the Cargo `x` only, not the Python `svc`.
+    assert_eq!(
+        impact_files(&g, &core, json!(["DEPENDS_ON"]), true),
+        ["app/Cargo.toml", "cli/Cargo.toml", "x/Cargo.toml"]
+    );
+    // `zope.interface` is not `interface`; `Zope.interface` has the PEP 503
+    // key of `zope.interface`.
+    assert!(impact_files(&g, &iface, json!(["DEPENDS_ON"]), true).is_empty());
+    assert_eq!(
+        impact_files(&g, &zi, json!(["DEPENDS_ON"]), true),
+        ["s/pyproject.toml", "z/pyproject.toml"]
+    );
+    // A PEP 503 variant with another last segment still matches (D7).
+    let fb = pkg("fb/pyproject.toml", "foo-bar", "python");
+    let user = pkg("u/pyproject.toml", "user", "python");
+    let dotted = pkg("d/pyproject.toml", "dotted", "python");
+    let g2 = graph(
+        &[&fb, &user, &dotted],
+        vec![
+            edge(EdgeKind::DependsOn, &user, Target::Name("Foo_Bar".into())),
+            edge(EdgeKind::DependsOn, &dotted, Target::Name("foo.bar".into())),
+        ],
+    );
+    assert_eq!(
+        impact_files(&g2, &fb, json!(["DEPENDS_ON"]), true),
+        ["d/pyproject.toml", "u/pyproject.toml"]
+    );
+    // An absent `kinds` keeps its meaning: no DEPENDS_ON.
+    let v = on_all(&g, &[("impact", json!({"id": id(&core), "shape": "names"}))]);
+    assert!(files(&v[0]).is_empty());
+}
+
+/// Spec scenario "Tables that reference a table of another file".
+#[test]
+fn tables_that_reference_a_table() {
+    let customers = node(Kind::Table, "001_customers.sql", "001_customers.customers");
+    let orders = node(Kind::Table, "002_orders.sql", "002_orders.orders");
+    let view = node(Kind::View, "views.sql", "views.open_orders");
+    let g = graph(
+        &[&customers, &orders, &view],
+        vec![
+            edge(EdgeKind::References, &orders, Target::Name("customers".into())),
+            edge(EdgeKind::Usage, &view, Target::Name("orders".into())),
+        ],
+    );
+    assert_eq!(
+        impact_files(&g, &customers, json!(["REFERENCES"]), true),
+        ["002_orders.sql"]
+    );
+    assert!(impact_files(&g, &customers, json!(["REFERENCES"]), false).is_empty());
+    assert_eq!(impact_files(&g, &orders, json!(["CALLS"]), true), ["views.sql"]);
+    // The kinds are in the tool schemas, and Table and View share a name class.
+    let v = on_all(
+        &g,
+        &[
+            ("search_nodes", json!({"query": "orders", "kinds": ["Table", "View"]})),
+            (
+                "file_graph",
+                json!({"path": "002_orders.sql", "edge_kinds": ["REFERENCES"], "shape": "edges"}),
+            ),
+        ],
+    );
+    assert_eq!(v[0]["items"].as_array().unwrap().len(), 2, "{}", v[0]);
+    assert!(v[1].to_string().contains("REFERENCES"), "{}", v[1]);
+}

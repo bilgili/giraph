@@ -45,7 +45,7 @@ The full command-line reference is `docs/cli.md`. The list of changes is `CHANGE
 
 ## What giraph records
 
-**Nodes.** Each node has a kind: `File`, `Folder`, `Module`, `Class`, `Function`, `Method`, or `Variable`. A node has a qualified name (`qn`), a name, a file, a line span, and a hash of its body. The id of a node is a hash of its structural key, so the same code gives the same id in every clone.
+**Nodes.** Each node has a kind: `File`, `Folder`, `Module`, `Class`, `Function`, `Method`, `Variable`, `Table`, `View`, or `Package`. A `Table` or `View` node is a `CREATE TABLE`, `CREATE VIEW`, or `CREATE MATERIALIZED VIEW` statement of a SQL file. A `Package` node is the package of a manifest file: `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, or `pom.xml`. Its label is the ecosystem (`cargo`, `npm`, `python`, `go`, or `maven`). A manifest without a package name, such as a Cargo workspace root, has no `Package` node. A node has a qualified name (`qn`), a name, a file, a line span, and a hash of its body. The id of a node is a hash of its structural key, so the same code gives the same id in every clone.
 
 **Edges.** An edge has a kind:
 
@@ -60,13 +60,15 @@ The full command-line reference is `docs/cli.md`. The list of changes is `CHANGE
 | `IMPLEMENTS` | A class implements an interface. |
 | `READS` | A function, method, or class reads a module-level variable. The resolver proves the variable. Python only. |
 | `TYPE_REF` | A function, method, field, or type names a type in its signature. The target is the type name. Rust, TypeScript, and Python only. |
+| `REFERENCES` | A SQL table has a foreign key to a table. The target is the table node when the same file creates exactly one table of that name. Else the target is the table name. |
+| `DEPENDS_ON` | A package depends on a package. The target is the package node when the tree has exactly one other package of that ecosystem with that name. Else the target is the package name. |
 | `RENAMED_FROM` | A file or symbol has a new name or path and the same body. |
 
 For Python, TypeScript, and JavaScript, an import or a local definition decides if a call is a `CALLS` edge or a `USAGE` edge. The resolver looks for a name in the enclosing functions first, then in the module. An import inside a Python function proves a call in that function and gives an `IMPORTS` edge. When a function binds a name in another way, such as an assignment or a parameter, a call of that name stays a `USAGE` edge. A call `self.m()` in a Python method is a `CALLS` edge to the method `m` of the class when exactly one definition is the target. The receiver must be the first parameter of the method, and nothing else may bind that name; a static method gives no edge. The same rule applies to `this.m()` in a TypeScript or JavaScript instance method or instance field. The rule also looks in the bases of the class when the resolver proves every base. An interface of an `implements` clause is no base. A class field that is not a method hides the methods of the bases. In JavaScript, a top-level `require` binds like `import`, and the resolver reads the CommonJS exports (`module.exports`, `exports.a`).
 
 In Python, a read is a `READS` edge when the resolver proves exactly one module-level variable. A read is a name or a dotted name (`config.LIMIT`) inside a function, a method, or a class body. The last module-level binding of the name must assign one name. A read in a class body looks in the class first. A parameter default, a decorator, and a class base read in the scope around the definition, and the edge comes from that definition. A name that the function binds, such as a parameter or a local assignment, gives no edge. A call argument gives a `READS` edge and also its `USAGE` edge.
 
-**Languages.** The default build reads more than 150 languages. `docs/port-status.md` lists them. Eight very large grammars (COBOL, Crystal, Fortran, Lean, ObjectScript routine, ObjectScript UDL, SQL, and Verilog) need the build feature `all-languages`.
+**Languages.** The default build reads more than 150 languages. `docs/port-status.md` lists them. Eight very large grammars (COBOL, Crystal, Fortran, Lean, ObjectScript routine, ObjectScript UDL, SQL, and Verilog) need the build feature `all-languages`. So the `Table` and `View` nodes need `all-languages` or `lang-sql`.
 
 **Determinism.** The same source commit and the same giraph version always give the same bytes. The fold of all deltas along the history of a commit equals a full index of that commit.
 
@@ -307,7 +309,7 @@ The server has these tools:
 | `get_node` | One node, by `id`, with its edge counts. With `qn`, it returns every candidate. |
 | `callers` | The nodes that call a node. `shape: "names"` gives `{kind, id, name, file}` per caller. |
 | `callees` | The nodes that a node calls. `shape: "names"` gives `{kind, id, name, file}` or `{kind, to_name}` per callee. |
-| `impact` | The nodes that reach a node through reverse edges, with their depth. `kinds: ["TYPE_REF"]` with `include_unproven: true` lists the symbols that take, return, or hold a type. `kinds: ["READS"]` with `depth: 1` lists the readers of a Python module-level variable. `shape: "files"` gives one `{file, depth, count}` per affected file; `shape: "names"` gives `{id, name, kind, file, depth}` per node. |
+| `impact` | The nodes that reach a node through reverse edges, with their depth. `kinds: ["TYPE_REF"]` with `include_unproven: true` lists the symbols that take, return, or hold a type. `kinds: ["READS"]` with `depth: 1` lists the readers of a Python module-level variable. `kinds: ["DEPENDS_ON"]` lists the packages that depend on a `Package` node. `kinds: ["REFERENCES"]` with `include_unproven: true` lists the tables that reference a `Table` node. `shape: "files"` gives one `{file, depth, count}` per affected file; `shape: "names"` gives `{id, name, kind, file, depth}` per node. |
 | `file_graph` | The nodes of a file, their edges, and the edges from other files. `shape: outline` gives the member names by kind with their first lines; `shape: names` gives the members with their ids; `shape: edges` gives the edges with the file at the other end, without the nodes; `edge_kinds` keeps only some edge kinds. |
 | `commit_changes` | What one commit added, changed, and removed, by name and grouped by file. A function that only moved lines is a count, not a change. |
 | `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file, with the subject and the date of each commit. |

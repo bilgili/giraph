@@ -3,6 +3,8 @@
 //! the scan of the in-memory fold (`impl GraphRead for &Graph`). A failed
 //! check panics with the read that differs.
 
+use std::collections::BTreeSet;
+
 use gg_extract::{Kind, NodeKey};
 
 use super::{Advance, IndexStore, ReadTxn, SlotKey, advance, reset};
@@ -523,6 +525,52 @@ pub async fn missing_source_has_no_language<S: IndexStore>(store: &S) {
             "store {langs:?}"
         );
     }
+}
+
+/// `add-schema-and-package-nodes` D2: one node of each new node kind and one
+/// edge of each new edge kind round-trip, and the edges keep the canonical
+/// order (`DEFINES` < `DEPENDS_ON` < `IMPLEMENTS`, `READS` < `REFERENCES` <
+/// `RENAMED_FROM`) on the backend as in the oracle.
+pub async fn schema_and_package_kinds<S: IndexStore>(store: &S) {
+    let table = fixed_node(Kind::Table, "s.sql", "s.orders", "orders");
+    let view = fixed_node(Kind::View, "s.sql", "s.open_orders", "open_orders");
+    let pkg = fixed_node(Kind::Package, "Cargo.toml", "app", "app");
+    let mut g = Graph::default();
+    let mut edge = |kind, from: &Node, to| {
+        g.edges.insert(Edge {
+            kind,
+            from: from.id,
+            to,
+        });
+    };
+    edge(EdgeKind::References, &table, Target::Node(table.id));
+    edge(EdgeKind::References, &table, Target::Name("customers".into()));
+    edge(EdgeKind::Reads, &table, Target::Node(view.id));
+    edge(EdgeKind::DependsOn, &pkg, Target::Name("serde".into()));
+    edge(EdgeKind::Defines, &pkg, Target::Node(table.id));
+    edge(EdgeKind::Implements, &pkg, Target::Name("x".into()));
+    edge(EdgeKind::Usage, &view, Target::Name("orders".into()));
+    for n in [table, view, pkg] {
+        g.nodes.insert(n.id, n);
+    }
+    let s = slot("schema");
+    reset(store, &s, "g1", &folded(&g, 1)).await.unwrap();
+    let mut r = store.read(&s).await.unwrap();
+    same_reads(&mut r, &g).await;
+    let ids: Vec<NodeId> = g.nodes.keys().copied().collect();
+    let got: Vec<EdgeKind> = r
+        .edges_from(&ids, &[], None)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.kind)
+        .collect();
+    let mut want: Vec<EdgeKind> = g.edges.iter().map(|e| e.kind).collect();
+    want.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(got, want, "edge order by wire bytes");
+    let nodes = r.nodes(&ids).await.unwrap();
+    let kinds: BTreeSet<Kind> = nodes.iter().map(|n| n.kind).collect();
+    assert_eq!(kinds, BTreeSet::from([Kind::Table, Kind::View, Kind::Package]));
 }
 
 /// Runs every check above on fresh slots of `store`.

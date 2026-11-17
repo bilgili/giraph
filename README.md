@@ -373,6 +373,7 @@ One graph repository serves all worktrees of a source repository. Each source wo
 3. Remove the config key: `git config --unset giraph.graphRepo`.
 4. Delete the graph repository directory.
 5. Optional: delete the notes with `git update-ref -d refs/notes/codegraph`.
+6. Optional: delete the findings of the agents, `<git dir>/giraph/findings.jsonl` of each source worktree.
 
 ## More documentation
 

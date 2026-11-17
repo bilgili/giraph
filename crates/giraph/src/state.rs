@@ -19,16 +19,21 @@ pub use crate::platform::{open_private as open, private_dir};
 /// hook supervisor can use it. Refuses a directory that is a symbolic link,
 /// that another user owns, or that others can open.
 pub fn dir(top: &Path) -> io::Result<PathBuf> {
+    private_dir(&git_dir(top)?.join("giraph"))
+}
+
+/// The git dir of the worktree whose top is `top`, with no create
+/// (add-work-memory D1): `<top>/.git`, or the `gitdir:` path in the
+/// `<top>/.git` file of a linked worktree.
+pub fn git_dir(top: &Path) -> io::Result<PathBuf> {
     let dot = top.join(".git");
-    let git_dir = if fs::metadata(&dot)?.is_dir() {
-        dot
-    } else {
-        let mut text = String::new();
-        File::open(&dot)?.take(4096).read_to_string(&mut text)?;
-        let path = text.strip_prefix("gitdir:").map(str::trim).filter(|p| !p.is_empty());
-        top.join(path.ok_or_else(|| io::Error::other(format!("{} has no gitdir line", dot.display())))?)
-    };
-    private_dir(&git_dir.join("giraph"))
+    if fs::metadata(&dot)?.is_dir() {
+        return Ok(dot);
+    }
+    let mut text = String::new();
+    File::open(&dot)?.take(4096).read_to_string(&mut text)?;
+    let path = text.strip_prefix("gitdir:").map(str::trim).filter(|p| !p.is_empty());
+    Ok(top.join(path.ok_or_else(|| io::Error::other(format!("{} has no gitdir line", dot.display())))?))
 }
 
 /// Appends `<unix secs> <line>` to the log `name` of the worktree at `top`.

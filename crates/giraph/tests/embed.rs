@@ -416,7 +416,7 @@ fn mcp_calls(
         .unwrap();
     rt.block_on(async {
         let repo = giraph::repo::marker::open(src).unwrap().unwrap();
-        let s = giraph::serve::Server::open_flags(repo, Some("memory:"), vectors, None)
+        let s = giraph::serve::Server::open_flags(repo, Some("memory:"), vectors, None, giraph::serve::Writes::No)
             .await
             .unwrap();
         let names = s.tools().iter().map(|(n, _, _)| (*n).to_owned()).collect();

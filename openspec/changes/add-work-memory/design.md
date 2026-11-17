@@ -218,3 +218,27 @@ Cross-change outcomes:
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 3.1 adds the lines of `findings` and `record_finding` there.
 - Merge order: no change must merge before this change. Gate 0.1 blocks the implementation.
 
+
+## Implementation notes
+
+The implementation follows D1 to D11. These points differ from the text above or add to it:
+
+- D4 step order: `findings::append` opens the file before the size check, and reads the size from the open file. Thus the check and the write use the same file, also when another process replaces the path. The behaviour is the same as steps 2 and 3.
+- D8 seam: `Session::start` takes a `Writes` value, so the transport decides. `giraph mcp` passes `Writes::Local`. `serve::open` keeps the default `Writes::No`. The new `serve::open_writes` takes the value. `Server::tools` and a closed `Session::tools` both call one function, `listed(writes)`, which owns the rule.
+- D8 and add-cli-queries: this base has no `giraph q`. The change that adds it must pass `Writes::Local`.
+- D3: the `Finding` struct uses `serde` with the feature `derive`. The workspace now has `serde` as a direct dependency. The lock file already had `serde` and `serde_derive`.
+- D11 seam: with the feature `test-seams`, the environment variable `GIRAPH_MCP_CORRUPT_FINDING` makes the first `record_finding` try of a server fail as a corrupt store. The seam fires at the end of `call_once`, after the `Finding` is built. The test also checks the log line of the rebuild.
+- `findings` takes `limit` as the other tools do: 50 by default, clamped to 1 to 500.
+- add-http-mcp-transport `assets/tools.md`: this base has no such file, so this change adds no line there. The change that creates the file adds the lines of `findings` and `record_finding`.
+- The README section "Remove giraph" names `findings.jsonl` as an optional step.
+- D3 `at`: `record_finding` sets `at` when it builds the `Finding` in `call_once`, before the retry and before the append. A CORRUPT retry builds the `Finding` again with a new `at`. Thus `at` is the build time of the successful try, not the time of the append. The value is for information only.
+- D3 `commit`: the write path never writes `null`. A view needs a HEAD, so `record_finding` on an unborn branch fails earlier with the no-HEAD error. The reader still accepts `null`.
+
+## Pre-merge review
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| `tests/embed.rs` calls `Server::open_flags` with 4 arguments, so the `embed` test suite does not compile. The CI jobs build no `embed` feature. | major | Fixed. The call passes `Writes::No`, because semantic search writes nothing (D8). Task 4.3 adds `cargo check -p giraph --tests --features embed`. A `ServerOptions` struct is discarded for now: the other in-flight changes edit the same signature, and a struct in this change makes each of them conflict. |
+| `at` is the build time of the successful try, not the time of the append. `commit` is never null on the write path. | minor | Fixed by a statement in "Implementation notes". The value is for information only, so the code does not change. |
+| No test covers the late open with `Writes::Local`, the D7 read error of `get_node`, or the D10 bad state directory. | minor | Fixed. `tests/mcp.rs` `late_open_keeps_local_writes` starts `giraph mcp` before `giraph init` and records a finding. A mutation to `Writes::default()` in `open_late` makes it fail. `tests/serve.rs` `bad_state_directory_is_a_findings_error` checks a symbolic link and mode 0755. |
+| `two_servers_append_at_the_same_time` parses each line as any JSON value. | minor | Fixed. The test parses each line as `Finding`, checks `v` 1 and the node id, and checks 400 non-empty lines. |

@@ -8,6 +8,8 @@ rust-version.workspace = true
 [dependencies]
 gg-extract.workspace = true
 blake3.workspace = true
+# The line struct of findings.jsonl (add-work-memory D3).
+serde.workspace = true
 serde_json.workspace = true
 # Embedding model (add-embedding-store D14). Optional: `ort` downloads ONNX
 # Runtime at build time, so the default build stays offline. Pinned: its

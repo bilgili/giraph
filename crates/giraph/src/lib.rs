@@ -42,6 +42,7 @@
 pub mod backfill;
 pub mod embed;
 pub mod export;
+pub mod findings;
 pub mod graph;
 pub mod history;
 pub mod hook;

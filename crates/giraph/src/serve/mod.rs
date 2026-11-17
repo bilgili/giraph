@@ -15,15 +15,17 @@ pub mod protocol;
 pub mod semantic;
 pub mod tools;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value, json};
 
+use crate::findings::{self, Finding, Outcome};
 use crate::graph::build::fingerprint;
 use crate::graph::cache::FoldCache;
-use crate::graph::model::{Records, hex16};
+use crate::graph::model::{NodeId, Records, hex16};
 use crate::query::overlay::Overlay;
 use crate::read::{Error as ReadError, GraphRead};
 use crate::repo::GraphRepo;
@@ -37,8 +39,36 @@ pub const INDEX_URL_KEY: &str = "giraph.indexUrl";
 /// The environment variable of the index store URL (D6).
 const INDEX_URL_ENV: &str = "GIRAPH_INDEX_URL";
 
+/// Which local writes a transport allows (add-work-memory D8). The only
+/// local write is the append of `record_finding` to `findings.jsonl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Writes {
+    /// No local write: `record_finding` is not listed, so a call of it is
+    /// an unknown tool. The default, for a transport of another user.
+    #[default]
+    No,
+    /// The transport of the local user: `giraph mcp` on standard input and
+    /// output.
+    Local,
+}
+
+/// The tools of `tools::list` that `writes` allows, in list order. The one
+/// owner of the D8 rule.
+fn listed(writes: Writes) -> Vec<(&'static str, &'static str, Value)> {
+    let mut v = tools::list();
+    if writes == Writes::No {
+        v.retain(|(n, _, _)| *n != tools::RECORD_FINDING);
+    }
+    v
+}
+
 pub struct Server {
     repo: Arc<GraphRepo>,
+    writes: Writes,
+    /// Test seam: the first `record_finding` try fails as a corrupt store
+    /// after the finding is built (add-work-memory D11).
+    #[cfg(feature = "test-seams")]
+    corrupt_once: AtomicBool,
     store: AnyStore,
     /// Why the selected store did not open, when the server fell back to
     /// `memory:` (D14).
@@ -159,8 +189,8 @@ impl Server {
     /// Opens the server for the source worktree of `repo`. `flag` is the
     /// `--store` option. A store that does not open makes the server use
     /// `memory:` for the session, with the reason logged (D14).
-    pub async fn open(repo: GraphRepo, flag: Option<&str>) -> Result<Server, String> {
-        Server::open_flags(repo, flag, None, None).await
+    pub async fn open(repo: GraphRepo, flag: Option<&str>, writes: Writes) -> Result<Server, String> {
+        Server::open_with(repo, flag, Some((None, None)), writes).await
     }
 
     /// [`Server::open`] with the `--vectors` and `--model` options of
@@ -170,8 +200,9 @@ impl Server {
         flag: Option<&str>,
         vectors: Option<&str>,
         model: Option<&str>,
+        writes: Writes,
     ) -> Result<Server, String> {
-        Server::open_with(repo, flag, Some((vectors, model))).await
+        Server::open_with(repo, flag, Some((vectors, model)), writes).await
     }
 
     /// The open. `embed` is `None` for a late open (mcp-serve-without-graph
@@ -180,6 +211,7 @@ impl Server {
         repo: GraphRepo,
         flag: Option<&str>,
         embed: Option<(Option<&str>, Option<&str>)>,
+        writes: Writes,
     ) -> Result<Server, String> {
         // The git children (config, host name) run on the blocking pool, so
         // a late open does not stop the request thread (D2 step 3).
@@ -229,6 +261,9 @@ impl Server {
         let _ = embed;
         let server = Server {
             repo,
+            writes,
+            #[cfg(feature = "test-seams")]
+            corrupt_once: AtomicBool::new(std::env::var_os("GIRAPH_MCP_CORRUPT_FINDING").is_some()),
             store,
             fallback,
             slot,
@@ -247,7 +282,7 @@ impl Server {
     /// The tools of this server, in list order.
     pub fn tools(&self) -> Vec<(&'static str, &'static str, Value)> {
         #[allow(unused_mut)]
-        let mut v = tools::list();
+        let mut v = listed(self.writes);
         #[cfg(feature = "embed")]
         if self.semantic.is_some() {
             v.push(semantic::schema());
@@ -346,13 +381,91 @@ impl Server {
             tools::BRANCH_IMPACT => return self.branch_impact(args).await,
             _ => {}
         }
-        match self.call_once(name, args).await {
+        let out = match self.call_once(name, args).await {
             Err(e) if e.0.contains(crate::store::CORRUPT) => {
                 log(format_args!("{}; rebuilding slot {}", e.0, self.slot.worktree));
                 self.store.mark_corrupt(&self.slot).await;
                 self.call_once(name, args).await
             }
             other => other,
+        }?;
+        // add-work-memory D4: the append runs once, after the retry, so no
+        // store error runs it twice. It runs on the blocking pool and
+        // outlives a deadline or a cancel: the append is at least once.
+        if name == tools::RECORD_FINDING {
+            let f: Finding = serde_json::from_value(out["finding"].clone()).map_err(blocking_err)?;
+            let top = self.repo.source.clone();
+            tokio::task::spawn_blocking(move || findings::append(&top, &f))
+                .await
+                .map_err(blocking_err)?
+                .map_err(blocking_err)?;
+        }
+        Ok(out)
+    }
+
+    /// `findings.jsonl` of the source worktree, read on the blocking pool (D5).
+    async fn read_findings(&self) -> Result<Vec<Finding>, ToolError> {
+        let top = self.repo.source.clone();
+        tokio::task::spawn_blocking(move || findings::read(&top))
+            .await
+            .map_err(blocking_err)?
+            .map_err(|e| ToolError(format!("{}: {e}", findings::FILE)))
+    }
+
+    /// `findings` (D6): newest first, the stale rule against the view `r`.
+    async fn findings<R: GraphRead>(&self, r: &mut R, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        let (node, limit) = tools::findings_args(args)?;
+        let node = node.map(|n| n.to_string());
+        let mut page: Vec<Finding> = self
+            .read_findings()
+            .await?
+            .into_iter()
+            .rev()
+            .filter(|f| node.as_ref().is_none_or(|n| f.node_ids.contains(n)))
+            .collect();
+        let truncated = page.len() > limit;
+        page.truncate(limit);
+        let ids: BTreeSet<NodeId> = page
+            .iter()
+            .flat_map(|f| &f.node_ids)
+            .filter_map(|s| NodeId::parse(s))
+            .collect();
+        let ids: Vec<NodeId> = ids.into_iter().collect();
+        let present: BTreeSet<String> = r.nodes(&ids).await?.into_iter().map(|n| n.id.to_string()).collect();
+        Ok(tools::findings_json(
+            &page,
+            |f| f.node_ids.iter().any(|id| !present.contains(id)),
+            truncated,
+        ))
+    }
+
+    /// The `findings` field of each `get_node` item (D7). A read error of
+    /// the file is logged and adds no field.
+    async fn add_finding_counts(&self, out: &mut Value) {
+        if out["items"].as_array().is_none_or(Vec::is_empty) {
+            return;
+        }
+        let all = match self.read_findings().await {
+            Ok(v) => v,
+            Err(e) => return log(format_args!("get_node without findings: {}", e.0)),
+        };
+        for item in out["items"].as_array_mut().into_iter().flatten() {
+            let Some(id) = item["node"]["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let counts: Map<String, Value> = Outcome::ALL
+                .into_iter()
+                .filter_map(|o| {
+                    let n = all
+                        .iter()
+                        .filter(|f| f.outcome == o && f.node_ids.contains(&id))
+                        .count();
+                    (n > 0).then(|| (o.as_str().to_owned(), json!(n)))
+                })
+                .collect();
+            if !counts.is_empty() {
+                item["findings"] = Value::Object(counts);
+            }
         }
     }
 
@@ -463,7 +576,11 @@ impl Server {
                 Overlay::new(&mut txn, Records::default()).await?
             }
         };
-        let mut out = if name == "graph_status" {
+        let mut out = if name == tools::RECORD_FINDING {
+            record_finding(&mut overlay, args, &base).await?
+        } else if name == tools::FINDINGS {
+            self.findings(&mut overlay, args).await?
+        } else if name == "graph_status" {
             let c = overlay.counts().await?;
             let mut v = json!({
                 "counts": {"nodes": c.nodes, "edges": c.edges, "deps": c.deps},
@@ -518,10 +635,41 @@ impl Server {
                 None => tools::call(&mut overlay, name, args).await?,
             }
         };
+        if name == "get_node" {
+            self.add_finding_counts(&mut out).await;
+        }
         out["view"] = self.view_block(&base, &working, fold_fp, name == "graph_status");
         tools::cap(&mut out, tools::MAX_RESULT);
+        #[cfg(feature = "test-seams")]
+        if name == tools::RECORD_FINDING && self.corrupt_once.swap(false, Ordering::Relaxed) {
+            return Err(ToolError(format!("{}test seam", crate::store::CORRUPT)));
+        }
         Ok(out)
     }
+}
+
+/// `record_finding` up to the append (D6 steps 1 to 4): the arguments, the
+/// node ids against the view `r`, and the line size. It never appends;
+/// `Server::call` does, after the retry (D4).
+async fn record_finding<R: GraphRead>(r: &mut R, args: &Map<String, Value>, base: &Base) -> Result<Value, ToolError> {
+    let (question, ids, outcome, note) = tools::finding_args(args)?;
+    let found: BTreeSet<NodeId> = r.nodes(&ids).await?.into_iter().map(|n| n.id).collect();
+    if let Some(id) = ids.iter().find(|id| !found.contains(id)) {
+        return Err(ToolError(format!("unknown node {id}")));
+    }
+    let f = Finding {
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        commit: Some(base.source_head.clone()),
+        node_ids: ids.iter().map(NodeId::to_string).collect(),
+        note,
+        outcome,
+        question,
+        v: 1,
+    };
+    findings::record(&f).map_err(blocking_err)?;
+    Ok(json!({"finding": f}))
 }
 
 /// Strict tool arguments (query-answer-economy D1): every key of `args` is a
@@ -548,18 +696,22 @@ pub struct Session {
     cwd: PathBuf,
     /// The `--store` option, checked at the start, for a late open.
     flag: Option<String>,
+    /// The local writes of the transport (add-work-memory D8).
+    writes: Writes,
     server: Arc<tokio::sync::OnceCell<Arc<Server>>>,
 }
 
 impl Session {
     /// The session of `giraph mcp` in `cwd` (D1, D4). A bad `--store`,
     /// `GIRAPH_INDEX_URL`, or `--vectors` value ends the start; each error
-    /// of the marker read gives a closed session.
+    /// of the marker read gives a closed session. `writes` is the rule of
+    /// the transport (add-work-memory D8).
     pub async fn start(
         cwd: &Path,
         flag: Option<&str>,
         vectors: Option<&str>,
         model: Option<&str>,
+        writes: Writes,
     ) -> Result<Session, String> {
         if let Some(s) = flag.map(str::to_owned).or_else(|| std::env::var(INDEX_URL_ENV).ok()) {
             StoreUrl::parse(&s)?;
@@ -571,7 +723,7 @@ impl Session {
         match crate::repo::marker::open(cwd) {
             Ok(Some(repo)) => {
                 log(format_args!("serving {}", repo.source.display()));
-                let server = Server::open_flags(repo, flag, vectors, model).await?;
+                let server = Server::open_flags(repo, flag, vectors, model, writes).await?;
                 log_opened(&server);
                 Ok(Session::opened(server))
             }
@@ -583,6 +735,7 @@ impl Session {
                 Ok(Session {
                     cwd: cwd.to_path_buf(),
                     flag: flag.map(str::to_owned),
+                    writes,
                     server: Arc::default(),
                 })
             }
@@ -593,6 +746,7 @@ impl Session {
         Session {
             cwd: server.repo.source.clone(),
             flag: None,
+            writes: server.writes,
             server: Arc::new(tokio::sync::OnceCell::new_with(Some(Arc::new(server)))),
         }
     }
@@ -600,7 +754,7 @@ impl Session {
     /// The tools in list order; while closed, the tools that need no vector
     /// store (D3).
     pub fn tools(&self) -> Vec<(&'static str, &'static str, Value)> {
-        self.server.get().map_or_else(tools::list, |s| s.tools())
+        self.server.get().map_or_else(|| listed(self.writes), |s| s.tools())
     }
 
     /// [`Server::call`] on the open server. While closed, each call tries the
@@ -618,12 +772,12 @@ impl Session {
     /// at a time, and a waiter reads the cell again when it gets the lock, so
     /// it never opens a second time. A failed open leaves the cell empty.
     async fn open(&self) -> Result<Arc<Server>, ToolError> {
-        let (cell, cwd, flag) = (self.server.clone(), self.cwd.clone(), self.flag.clone());
+        let (cell, cwd, flag, writes) = (self.server.clone(), self.cwd.clone(), self.flag.clone(), self.writes);
         tokio::spawn(async move {
             let mut installed = false;
             let s = cell
                 .get_or_try_init(|| async {
-                    let r = open_late(cwd, flag).await;
+                    let r = open_late(cwd, flag, writes).await;
                     installed = r.is_ok();
                     r
                 })
@@ -653,7 +807,7 @@ impl Session {
 
 /// A late open (D2 steps 3, 5, 9): the marker read on the blocking pool, then
 /// the server with no vector store (D3). The error is the tool error text.
-async fn open_late(cwd: PathBuf, flag: Option<String>) -> Result<Arc<Server>, String> {
+async fn open_late(cwd: PathBuf, flag: Option<String>, writes: Writes) -> Result<Arc<Server>, String> {
     let dir = cwd.clone();
     let repo = tokio::task::spawn_blocking(move || {
         // Test seam (D5, D2 step 9): inside the blocking closure, so a test
@@ -679,7 +833,7 @@ async fn open_late(cwd: PathBuf, flag: Option<String>) -> Result<Arc<Server>, St
         )
     })?;
     let path = repo.path.clone();
-    Server::open_with(repo, flag.as_deref(), None)
+    Server::open_with(repo, flag.as_deref(), None, writes)
         .await
         .map(Arc::new)
         .map_err(|e| {
@@ -701,10 +855,16 @@ fn log_opened(s: &Server) {
     log(format_args!("opened {}", s.repo.path.display()));
 }
 
-/// An open session for the source worktree at `source`.
+/// An open session for the source worktree at `source`, with no local
+/// writes (add-work-memory D8).
 pub async fn open(source: &Path, flag: Option<&str>) -> Result<Session, String> {
+    open_writes(source, flag, Writes::No).await
+}
+
+/// [`open`] with the local writes `writes`.
+pub async fn open_writes(source: &Path, flag: Option<&str>, writes: Writes) -> Result<Session, String> {
     let repo = crate::repo::marker::open(source)
         .map_err(|e| e.to_string())?
         .ok_or("no graph repository: run giraph init")?;
-    Server::open(repo, flag).await.map(Session::opened)
+    Server::open(repo, flag, writes).await.map(Session::opened)
 }

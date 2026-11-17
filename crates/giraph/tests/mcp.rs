@@ -163,7 +163,9 @@ fn handshake_tools_and_line_rules() {
             "commit_changes",
             "history",
             "query",
-            "branch_impact"
+            "branch_impact",
+            "findings",
+            "record_finding"
         ]
     );
 
@@ -601,4 +603,110 @@ fn bad_store_url_ends_the_process_at_the_start() {
     assert!(!out.status.success(), "a bad GIRAPH_INDEX_URL ends the start");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("bogus:"), "{err}");
+}
+
+/// The id of the function `f` of [`source`].
+fn f_id(m: &mut Mcp, id: i64) -> String {
+    let r = m.call(
+        id,
+        "search_nodes",
+        json!({"query": "f", "field": "name", "mode": "exact"}),
+    );
+    r["result"]["structuredContent"]["items"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_owned()
+}
+
+fn finding_lines(src: &Path) -> Vec<String> {
+    std::fs::read_to_string(src.join(".git/giraph/findings.jsonl"))
+        .unwrap_or_default()
+        .split('\n')
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// add-work-memory spec scenario "Retry after a corrupt store": the seam
+/// fails the first try after the finding is built; the file gets one line.
+#[test]
+fn record_finding_appends_once_after_a_corrupt_retry() {
+    let e = Env::new();
+    let src = source(&e);
+    let seam = [("GIRAPH_MCP_CORRUPT_FINDING", "1")];
+    let (mut m, log) = started(&e, &src, &["--store", "memory:"], &seam);
+    let f = f_id(&mut m, 1);
+    let r = m.call(
+        2,
+        "record_finding",
+        json!({"question": "q", "node_ids": [f], "outcome": "useful"}),
+    );
+    assert_eq!(r["result"]["isError"], json!(false), "{r}");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("test seam; rebuilding slot"), "the seam fired: {text}");
+    assert_eq!(finding_lines(&src).len(), 1);
+}
+
+/// add-work-memory D8 on the late open: `giraph mcp` starts before
+/// `giraph init`, so the server opens in `open_late`, and it keeps the
+/// `Writes::Local` rule of the stdio transport.
+#[test]
+fn late_open_keeps_local_writes() {
+    let e = Env::new();
+    let src = uninitialized(&e);
+    let (mut m, _log) = started(&e, &src, &["--store", "memory:"], &[]);
+    let names = |r: &Value| -> Vec<String> {
+        let tools = r["result"]["tools"].as_array().unwrap_or_else(|| panic!("{r}"));
+        tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    };
+    m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    assert!(names(&m.response(1)).iter().any(|n| n == "record_finding"), "closed");
+    e.init(&src);
+    let f = f_id(&mut m, 2);
+    m.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}));
+    assert!(names(&m.response(3)).iter().any(|n| n == "record_finding"), "open");
+    let r = m.call(
+        4,
+        "record_finding",
+        json!({"question": "q", "node_ids": [f], "outcome": "useful"}),
+    );
+    assert_eq!(r["result"]["isError"], json!(false), "{r}");
+    assert_eq!(finding_lines(&src).len(), 1);
+}
+
+/// Spec scenario "Two servers append": two `giraph mcp` processes on one
+/// worktree each record 200 findings at the same time.
+#[test]
+fn two_servers_append_at_the_same_time() {
+    let e = Env::new();
+    let src = source(&e);
+    let mut servers = [Mcp::start(&e, &src, &[]), Mcp::start(&e, &src, &[])];
+    let mut f = String::new();
+    for m in &mut servers {
+        m.handshake();
+        f = f_id(m, 1);
+    }
+    let ids: Vec<i64> = (10..210).collect();
+    for &id in &ids {
+        for m in &mut servers {
+            m.send(
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "record_finding",
+                "arguments": {"question": format!("q{id}"), "node_ids": [f], "outcome": "dead_end"}}}),
+            );
+        }
+    }
+    for m in &mut servers {
+        for (id, r) in m.responses(&ids) {
+            assert_eq!(r["result"]["isError"], json!(false), "{id}: {r}");
+        }
+    }
+    let got = servers[0].call(300, "findings", json!({"limit": 500}));
+    let items = got["result"]["structuredContent"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 400, "{got}");
+    let lines = finding_lines(&src);
+    assert_eq!(lines.len(), 400);
+    for line in lines {
+        let got: giraph::findings::Finding = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+        assert_eq!((got.v, got.node_ids), (1, vec![f.clone()]), "{line}");
+    }
 }

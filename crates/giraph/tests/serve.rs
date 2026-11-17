@@ -10,7 +10,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use common::{Daemon, Env, WAIT, alive, wait_until, write};
-use giraph::serve::{self, Session};
+use giraph::serve::{self, Session, Writes};
 use serde_json::{Map, Value, json};
 
 fn rt() -> tokio::runtime::Runtime {
@@ -171,10 +171,17 @@ fn tools_change_nothing_in_the_graph_repository() {
     let (src, graph) = source(&e);
     let before = graph_state(&e, &graph, &src);
     rt().block_on(async {
-        let s = serve::open(&src, Some(&stores(&e)[1])).await.unwrap();
+        let s = serve::open_writes(&src, Some(&stores(&e)[1]), Writes::Local)
+            .await
+            .unwrap();
         let f = id_of(&s, "f").await.unwrap();
         for (tool, args) in [
             ("graph_status", json!({})),
+            (
+                "record_finding",
+                json!({"question": "q", "node_ids": [f], "outcome": "useful"}),
+            ),
+            ("findings", json!({})),
             ("search_nodes", json!({"query": "a"})),
             ("get_node", json!({"id": f})),
             ("callers", json!({"id": f, "include_unproven": true})),
@@ -1919,4 +1926,214 @@ fn branch_impact_tool() {
     let err = giraph::history::compare(&repo, &mut cache, r, None, 50, &stop).unwrap_err();
     assert_eq!(err.to_string(), "stopped");
     assert!(cache.get(&p).is_none() && cache.get(&c).is_none(), "no fold");
+}
+
+fn findings_file(src: &Path) -> PathBuf {
+    src.join(".git/giraph/findings.jsonl")
+}
+
+fn lines(src: &Path) -> usize {
+    std::fs::read_to_string(findings_file(src))
+        .unwrap_or_default()
+        .split('\n')
+        .filter(|l| !l.is_empty())
+        .count()
+}
+
+/// add-work-memory spec scenarios "Record and read", "Unknown node", and
+/// "Deleted file"; the `findings` field of `get_node` (D7); argument errors
+/// (D10).
+#[test]
+fn record_and_read_findings() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    let head = e.git(&src, &["rev-parse", "HEAD"]);
+    rt().block_on(async {
+        let s = serve::open_writes(&src, Some("memory:"), Writes::Local).await.unwrap();
+        let f = id_of(&s, "f").await.unwrap();
+        let m = id_of(&s, "m").await.unwrap();
+        assert_eq!(call(&s, "findings", json!({})).await["items"], json!([]), "no file");
+        let r = call(
+            &s,
+            "record_finding",
+            json!({"question": "who calls f?", "node_ids": [f], "outcome": "dead_end", "note": "n"}),
+        )
+        .await;
+        assert_eq!(r["finding"]["outcome"], json!("dead_end"), "{r}");
+        assert_eq!(r["finding"]["commit"], json!(head), "{r}");
+        assert!(r["view"].is_object(), "{r}");
+        call(
+            &s,
+            "record_finding",
+            json!({"question": "q2", "node_ids": [f, m], "outcome": "useful"}),
+        )
+        .await;
+        assert_eq!(lines(&src), 2);
+
+        let got = call(&s, "findings", json!({"node": f})).await;
+        let items = got["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "{got}");
+        assert_eq!(items[0]["question"], json!("q2"), "newest first: {got}");
+        assert_eq!(items[1]["outcome"], json!("dead_end"));
+        assert_eq!(items[1]["note"], json!("n"));
+        assert!(items[0].get("stale").is_none(), "{got}");
+        assert_eq!(got["truncated"], json!(false));
+        let page = call(&s, "findings", json!({"limit": 1})).await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["truncated"], json!(true));
+        let only_m = call(&s, "findings", json!({"node": m})).await;
+        assert_eq!(only_m["items"].as_array().unwrap().len(), 1, "{only_m}");
+
+        let node = call(&s, "get_node", json!({"id": f})).await;
+        assert_eq!(
+            node["items"][0]["findings"],
+            json!({"dead_end": 1, "useful": 1}),
+            "{node}"
+        );
+        let g = call(
+            &s,
+            "search_nodes",
+            json!({"query": "C", "field": "name", "mode": "exact"}),
+        )
+        .await;
+        let c = g["items"][0]["id"].as_str().unwrap().to_owned();
+        let node = call(&s, "get_node", json!({"id": c})).await;
+        assert!(node["items"][0].get("findings").is_none(), "{node}");
+
+        for (args, want) in [
+            (
+                json!({"question": "q", "node_ids": ["ee".repeat(16)], "outcome": "useful"}),
+                "unknown node",
+            ),
+            (json!({"question": "q", "node_ids": [f], "outcome": "maybe"}), "outcome"),
+            (
+                json!({"question": "q", "node_ids": [], "outcome": "useful"}),
+                "node_ids",
+            ),
+            (
+                json!({"question": "q", "node_ids": [f, f], "outcome": "useful"}),
+                "repeated",
+            ),
+            (
+                json!({"question": "q", "node_ids": ["xyz"], "outcome": "useful"}),
+                "node_ids",
+            ),
+            (json!({"node_ids": [f], "outcome": "useful"}), "question"),
+            (
+                json!({"question": "x".repeat(5000), "node_ids": [f], "outcome": "useful"}),
+                "finding too large",
+            ),
+        ] {
+            let err = s.call("record_finding", &obj(args.clone())).await.unwrap_err();
+            assert!(err.0.contains(want), "{args}: {}", err.0);
+        }
+        assert_eq!(lines(&src), 2, "a refused finding adds no line");
+
+        std::fs::remove_file(findings_file(&src)).unwrap();
+        assert_eq!(call(&s, "findings", json!({})).await["items"], json!([]));
+        let node = call(&s, "get_node", json!({"id": f})).await;
+        assert!(node["items"][0].get("findings").is_none(), "{node}");
+        s.close().await;
+    });
+}
+
+/// Spec scenario "Stale finding": a later commit removes the node.
+#[test]
+fn finding_of_a_removed_node_is_stale() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    write(&src, "b.py", "def g():\n    pass\n");
+    e.commit(&src, "two");
+    rt().block_on(async {
+        let s = serve::open_writes(&src, Some("memory:"), Writes::Local).await.unwrap();
+        let g = id_of(&s, "g").await.unwrap();
+        let f = id_of(&s, "f").await.unwrap();
+        call(
+            &s,
+            "record_finding",
+            json!({"question": "q", "node_ids": [g], "outcome": "corrected"}),
+        )
+        .await;
+        call(
+            &s,
+            "record_finding",
+            json!({"question": "q", "node_ids": [f], "outcome": "useful"}),
+        )
+        .await;
+        std::fs::remove_file(src.join("b.py")).unwrap();
+        e.commit(&src, "three");
+        let got = call(&s, "findings", json!({})).await;
+        let items = got["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "{got}");
+        assert!(items[0].get("stale").is_none(), "{got}");
+        assert_eq!(items[1]["stale"], json!(true), "{got}");
+        assert_eq!(
+            call(&s, "findings", json!({"node": g})).await["items"][0]["stale"],
+            json!(true)
+        );
+        s.close().await;
+    });
+}
+
+/// add-work-memory D7 and D10: a state directory that others can open, or a
+/// symbolic link in its place, is a tool error of `findings` and
+/// `record_finding`; `get_node` logs it and answers with no `findings` field.
+#[test]
+fn bad_state_directory_is_a_findings_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    let dir = src.join(".git/giraph");
+    rt().block_on(async {
+        let s = serve::open_writes(&src, Some("memory:"), Writes::Local).await.unwrap();
+        let f = id_of(&s, "f").await.unwrap();
+        let rec = json!({"question": "q", "node_ids": [f], "outcome": "useful"});
+        call(&s, "record_finding", rec.clone()).await;
+        let real = src.join("real-giraph");
+        std::fs::rename(&dir, &real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&real, &dir).unwrap();
+        for bad in ["link", "mode"] {
+            if bad == "mode" {
+                std::fs::remove_file(&dir).unwrap();
+                std::fs::rename(&real, &dir).unwrap();
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let err = s.call("findings", &Map::new()).await.unwrap_err();
+            assert!(err.0.contains("findings.jsonl"), "{bad}: {}", err.0);
+            assert!(s.call("record_finding", &obj(rec.clone())).await.is_err(), "{bad}");
+            let node = call(&s, "get_node", json!({"id": f})).await;
+            assert!(node["items"][0]["node"].is_object(), "{bad}: {node}");
+            assert!(node["items"][0].get("findings").is_none(), "{bad}: {node}");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(lines(&src), 1, "a refused finding adds no line");
+        s.close().await;
+    });
+}
+
+/// add-work-memory D8: the default `Writes::No` lists `findings` only.
+#[test]
+fn record_finding_needs_local_writes() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let names: Vec<&str> = s.tools().iter().map(|t| t.0).collect();
+        assert!(
+            names.contains(&"findings") && !names.contains(&"record_finding"),
+            "{names:?}"
+        );
+        let f = id_of(&s, "f").await.unwrap();
+        let err = s
+            .call(
+                "record_finding",
+                &obj(json!({"question": "q", "node_ids": [f], "outcome": "useful"})),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, "unknown tool record_finding");
+        assert!(!findings_file(&src).exists());
+        s.close().await;
+    });
 }

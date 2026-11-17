@@ -295,12 +295,16 @@ pub(crate) fn extract_decorators(ctx: &ExtractCtx, node: Node) -> Vec<String> {
     out
 }
 
-/// `class_label_for_kind` (extract_defs.c:4861).
+/// `class_label_for_kind` (extract_defs.c:4861). `interface_specifier` is the
+/// Slang `interface` (`slang-first-class` D2); no other row lists it.
 pub(crate) fn class_label_for_kind(kind: &str) -> &'static str {
     match kind {
-        "interface_declaration" | "interface_type" | "trait_item" | "trait_definition" | "protocol_declaration" => {
-            "Interface"
-        }
+        "interface_declaration"
+        | "interface_type"
+        | "trait_item"
+        | "trait_definition"
+        | "protocol_declaration"
+        | "interface_specifier" => "Interface",
         "enum_specifier" | "enum_declaration" | "enum_item" => "Enum",
         "type_alias_declaration" | "type_item" | "type_alias" | "type_definition" => "Type",
         _ => "Class",

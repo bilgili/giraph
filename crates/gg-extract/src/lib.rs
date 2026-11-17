@@ -56,6 +56,8 @@ mod py_resolve;
 pub mod resolve;
 mod rows;
 mod rows_first_party;
+#[cfg(feature = "lang-slang")]
+mod slang_resolve;
 pub mod spec;
 mod ts_resolve;
 mod type_refs;
@@ -73,7 +75,7 @@ pub use plugin::{
 };
 pub use resolve::{ModuleView, Resolution, Resolved, Resolver};
 pub use rows::ALL_ROWS;
-pub use rows_first_party::FIRST_PARTY_ROWS;
+pub use rows_first_party::{FIRST_PARTY_ROWS, PATCHED_ROWS, data_rows};
 pub use spec::{EmbeddedLangSpec, LangHooks, LangSpec};
 
 /// Qualified-name context (design D2, G8). Production passes the empty

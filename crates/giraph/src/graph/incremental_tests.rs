@@ -454,6 +454,84 @@ fn adding_a_file_at_an_absent_probe_reresolves_the_importer() {
     assert!(has(&f.graph, EdgeKind::Calls, "a.py:a.main", "c.py:c.f"));
 }
 
+/// `slang-first-class` scenario "Slang nearer module wins": the nearer module
+/// wins, and a delete of it (or an add, the reverse step) re-resolves the
+/// importer; `fold_step` checks fold = full index at each commit.
+#[test]
+fn slang_nearer_module_wins_and_its_delete_reresolves_the_importer() {
+    let near = tree(&[
+        ("s/cam/p.slang", "import common;\nfloat main() { return f(); }\n"),
+        ("s/cam/common.slang", "float f() { return 1.0; }\n"),
+        ("s/common.slang", "float f() { return 2.0; }\n"),
+    ]);
+    let main = "s/cam/p.slang:s.cam.p.main";
+    let g = build(&MemTree(near.clone())).unwrap();
+    assert!(
+        has(
+            &g,
+            EdgeKind::Imports,
+            "s/cam/p.slang:s.cam.p",
+            "s/cam/common.slang:s.cam.common"
+        ),
+        "{:?}",
+        edges(&g)
+    );
+    assert!(has(&g, EdgeKind::Calls, main, "s/cam/common.slang:s.cam.common.f"));
+    let mut far = near.clone();
+    far.remove("s/cam/common.slang");
+    let f = fold_step(&near, &far);
+    assert!(has(
+        &f.graph,
+        EdgeKind::Imports,
+        "s/cam/p.slang:s.cam.p",
+        "s/common.slang:s.common"
+    ));
+    assert!(has(&f.graph, EdgeKind::Calls, main, "s/common.slang:s.common.f"));
+    let f = fold_step(&far, &near);
+    assert!(has(
+        &f.graph,
+        EdgeKind::Calls,
+        main,
+        "s/cam/common.slang:s.cam.common.f"
+    ));
+}
+
+/// `slang-member-lookup` task 3.3 (design D7): a call in a method proves an
+/// imported free function; a new nearer module for an import of the file of
+/// a base adds a base member of the same name, so the call gives USAGE. The
+/// base file `s/b.slang` is in another directory than the caller (task 5.7),
+/// so the new path `s/c.slang` is a probe of the base file's directory only;
+/// the importer is re-resolved through it. `fold_step` checks fold = full
+/// index at each commit.
+#[test]
+fn slang_nearer_module_of_a_base_file_reresolves_the_method_call() {
+    let old = tree(&[
+        (
+            "s/cam/p.slang",
+            "import b;\nimport h;\nstruct S : B { float eval() { return helper(); } };\n",
+        ),
+        ("s/b.slang", "import c;\nstruct B : C {};\n"),
+        ("c.slang", "struct C {};\n"),
+        ("s/cam/h.slang", "float helper() { return 1.0; }\n"),
+    ]);
+    let eval = "s/cam/p.slang:s.cam.p.S.eval";
+    let helper = "s/cam/h.slang:s.cam.h.helper";
+    let g = build(&MemTree(old.clone())).unwrap();
+    assert!(has(&g, EdgeKind::Calls, eval, helper), "{:?}", edges(&g));
+    assert!(dep(&g, "s/cam/p.slang", "s/c.slang"), "the absent nearer probe of b");
+    assert!(!dep(&g, "s/cam/p.slang", "s/cam/c.slang"), "p itself does not import c");
+    let mut new = old.clone();
+    new.insert(
+        "s/c.slang".into(),
+        b"struct C { float helper() { return 2.0; } };\n".to_vec(),
+    );
+    let f = fold_step(&old, &new);
+    assert!(has(&f.graph, EdgeKind::Usage, eval, "name:helper"));
+    assert!(!has(&f.graph, EdgeKind::Calls, eval, helper));
+    let f = fold_step(&new, &old);
+    assert!(has(&f.graph, EdgeKind::Calls, eval, helper));
+}
+
 #[test]
 fn ac16_rename_in_dependency_replaces_calls_with_usage() {
     let old = tree(&[

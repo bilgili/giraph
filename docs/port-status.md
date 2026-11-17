@@ -151,7 +151,7 @@ Port batches B1 to B10 set the `port status` column of their rows; the wave 2 co
 | scala | scala | B2 | crate tree-sitter-scala 0.25.0 | MATCH | 14 | 4 | - | done |
 | scheme | scheme | B5 | crate tree-sitter-scheme 0.24.7 | MATCH | 7 | 1 | - | done |
 | scss | scss | B8 | vendored | - | 9 | 3 | - | done: 6 ported, 3 dropped (D4) |
-| slang | slang | B10 | crate tree-sitter-slang 0.3.1 | MATCH | 3 | 1 | - | done: 3 ported |
+| slang | slang | B10 | crate tree-sitter-slang 0.3.1 | MATCH | 3 | 1 | - | done: 3 ported; patched row and first-party rules (slang-first-class) |
 | smali | smali | B2 | vendored | - | 6 | 1 | - | done |
 | smithy | smithy | B9 | vendored | - | 3 | 1 | - | done: 3 ported |
 | solidity | solidity | B6 | crate tree-sitter-solidity 1.2.13 | MATCH | 1 | 2 | - | done (1 ported; 0 out of scope, see PORTING.md "Batch B6") |
@@ -193,6 +193,8 @@ Port batches B1 to B10 set the `port status` column of their rows; the wave 2 co
 ## First-party languages
 
 A first-party language is not an upstream row. Its row is in `crates/gg-extract/src/rows_first_party.rs`, and its grammar is a first-party grammar of giraph-grammars. These rows are not in the counts of the `US-006 summary`.
+
+A patched row is an upstream row with first-party data changes. It is in `PATCHED_ROWS` in the same file, and it replaces the upstream row of the same name. The `slang` row is a patched row: it adds the extension `slangh` and the class node type `interface_specifier`.
 
 | language | grammar | batch | linkage | special-case refs | port status |
 |---|---|---|---|---|---|

@@ -1,5 +1,6 @@
 //! Resolver contract (design D5, D6) and the name-resolution core shared by
-//! the Python and TypeScript resolvers (slice 5).
+//! the Python and TypeScript resolvers (slice 5) and the Slang resolver
+//! (`slang-first-class`, which overrides the `Lang::lexical` step).
 //!
 //! # Design note
 //!
@@ -19,10 +20,12 @@
 //! which would repeat the enclosing-node rule of `build` in a second owner.
 //!
 //! Proof rule (D6): a name gives a target only when its binding chain ends
-//! at exactly one `NodeKey`. Bindings: the enclosing function scopes of the
-//! call site, innermost first (`Lang::scope_binding`: a nested definition or
-//! an import gives its target; any other binding, or two, stops the walk
-//! with no proof), then the module scope (`Lang::scope`), then one member
+//! at exactly one `NodeKey`. Bindings: the lexical scopes of the call site
+//! (`Lang::lexical`; default: the enclosing function scopes, innermost
+//! first, through `Lang::scope_binding`: a nested definition or an import
+//! gives its target; any other binding, or two, stops the walk with no
+//! proof; Slang overrides the whole step), then the module scope
+//! (`Lang::scope`), then one member
 //! step for each further dotted segment (`Lang::member_module` for a module,
 //! or a definition nested in a class or namespace). A chain that ends at a
 //! module gives the value of a call of that module (`Lang::call_module`,
@@ -131,6 +134,15 @@ pub(crate) trait Lang {
     fn attr(&mut self, m: &Mod, name: &str, depth: u32) -> Option<Val>;
     /// File of the module that import fact `i` of `file` names.
     fn import_file(&mut self, file: &FileFacts, i: &Import) -> Option<String>;
+    /// `head` in the scopes that enclose `site`, before the module scope
+    /// (`slang-first-class` D5). `Unbound` falls back to `scope`. Default:
+    /// the enclosing function scopes, through `scope_binding`.
+    fn lexical(&mut self, file: &FileFacts, site: Site, head: &str) -> Lookup
+    where
+        Self: Sized,
+    {
+        enclosing(self, file, site, head)
+    }
     /// `name` in the function or class scope `scope` of `file`: `Unbound`
     /// when the scope does not bind it, else its value (`None` when the
     /// binding proves nothing). `at` selects the scope node of the site, so
@@ -217,7 +229,7 @@ pub(crate) fn top_qn(facts: &FileFacts, name: &str) -> String {
     }
 }
 
-fn top_scope(facts: &FileFacts) -> &str {
+pub(crate) fn top_scope(facts: &FileFacts) -> &str {
     crate::plugin::def_scope(&facts.path, &facts.module_qn)
 }
 
@@ -290,8 +302,8 @@ fn member<L: Lang>(cx: &mut L, v: Val, seg: &str) -> Option<Val> {
 /// inside its scope node (`None`: any), and the class-first flag. One rule
 /// for a call, a read, and a base (branch review M1).
 #[derive(Clone, Copy)]
-struct Site<'a> {
-    scope: &'a str,
+pub(crate) struct Site<'a> {
+    pub scope: &'a str,
     line: Option<u32>,
     class_first: bool,
     /// The line of a class-first site.
@@ -307,17 +319,29 @@ impl<'a> Site<'a> {
             pos: class_first.then_some(site_line),
         }
     }
+
+    /// A site in `scope` with no line: every scope node of the QN counts.
+    /// The Slang base walk uses it (`slang-member-lookup` D2 step 3).
+    pub(crate) fn scope(scope: &'a str) -> Site<'a> {
+        Site {
+            scope,
+            line: None,
+            class_first: false,
+            pos: None,
+        }
+    }
 }
 
-/// The definition a dotted name proves at a site.
-fn value<L: Lang>(cx: &mut L, file: &FileFacts, site: Site, dotted: &str) -> Option<Resolved> {
+/// The definition a dotted name proves at a site. The Slang base walk
+/// resolves a base in another file with it (`slang-member-lookup` D2 step 3).
+pub(crate) fn value<L: Lang>(cx: &mut L, file: &FileFacts, site: Site, dotted: &str) -> Option<Resolved> {
     // D5 rule 1: call text is no name; no lookup, no probe.
     if dotted.contains(|c: char| c.is_whitespace() || "()[]{}<>,=\"'`".contains(c)) {
         return None;
     }
     let mut segs = dotted.split('.');
     let head = segs.next().filter(|h| !h.is_empty())?;
-    let bound = match enclosing(cx, file, site, head) {
+    let bound = match cx.lexical(file, site, head) {
         Lookup::Unbound => cx.scope(&file.path, head, 0),
         b => b,
     };

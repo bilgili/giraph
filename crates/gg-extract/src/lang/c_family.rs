@@ -5,15 +5,19 @@
 //!
 //! # Design note
 //!
-//! Owner: this module. The six rows (`lang/{c,cpp,cuda,objc,ispc,dlang}.rs`)
-//! only pick hooks from here; upstream gates each branch on `ctx->language`,
-//! so the port branches on [`Lang::of`] (the row name) in the same places.
+//! Owner: this module. The C-family rows (`lang/{c,cpp,cuda,objc,ispc,dlang}.rs`
+//! and, from batch B10, `lang/{glsl,hlsl,slang}.rs`) only pick hooks from
+//! here; upstream gates each branch on `ctx->language`, so the port branches
+//! on [`Lang::of`] (the row name) in the same places. Slang diverges from
+//! upstream on purpose (`slang-first-class` D1, D3): it takes the C++
+//! declarator rules (`c_params`, `cpp_scopes`), and its `extension` branch
+//! gives Methods of the extended type.
 //!
 //! Seams into the generic core:
 //! - `def` (walk_defs per node): the whole C-family definition walk branch —
-//!   functions, classes, typedefs, enums, fields, methods, ERROR-head recovery.
-//!   A namespace returns `Flow::Generic`: the core namespace path
-//!   (`namespace_kinds`) already matches upstream.
+//!   functions, classes, typedefs, enums, fields, methods, ERROR-head recovery,
+//!   the Slang `extension`. A namespace returns `Flow::Generic`: the core
+//!   namespace path (`namespace_kinds`) already matches upstream.
 //! - `defs_done` (new, B1): `drop_c_typedefs_shadowed_by_tags` after the walk.
 //! - `func_scope_qn` / `class_scope_qn` (new, B1): the C-family name rules of
 //!   `compute_func_qn` / `compute_class_qn` (extract_unified.c:935/1137), so a
@@ -77,6 +81,12 @@ impl Lang {
     fn cpp(self) -> bool {
         matches!(self, Lang::Cpp | Lang::Cuda)
     }
+    /// The C++ namespace scope of a free function: C++, CUDA, and Slang,
+    /// whose grammar extends the C++ grammar (`slang-first-class` D1). Not
+    /// upstream.
+    fn cpp_scopes(self) -> bool {
+        matches!(self, Lang::Cpp | Lang::Cuda | Lang::Slang)
+    }
     /// `is_c_declarator_lang` (extract_defs.c:5576), `c_declarator_lang` (helpers.c:1153).
     fn declarator(self) -> bool {
         self != Lang::D
@@ -96,9 +106,11 @@ impl Lang {
         matches!(self, Lang::C | Lang::Cpp | Lang::Cuda | Lang::Objc)
     }
     /// `find_function_params` C branch (extract_defs.c:5510) and
-    /// `resolve_method_name` C branch (extract_defs.c:8621).
+    /// `resolve_method_name` C branch (extract_defs.c:8621). Slang is a
+    /// first-party addition (`slang-first-class` D1): its methods and
+    /// signatures take the C++ declarator rules.
     fn c_params(self) -> bool {
-        matches!(self, Lang::C | Lang::Cpp | Lang::Cuda | Lang::Glsl)
+        matches!(self, Lang::C | Lang::Cpp | Lang::Cuda | Lang::Glsl | Lang::Slang)
     }
     /// `extract_vars_mainstream` C case (extract_defs.c:9801).
     fn c_vars(self) -> bool {
@@ -585,6 +597,23 @@ pub(crate) fn def_hook<'t>(ctx: &mut ExtractCtx<'t>, s: &mut DefWalk<'t>, node: 
         }
         return Flow::Handled;
     }
+    // A Slang `extension S { .. }` gives no def; its functions are Methods of
+    // the extended type, as in a Rust `impl S` block (`slang-first-class`
+    // D3). It is also a namespace kind, so the unified walk opens the call
+    // scope `S` and a call scope QN equals the def QN. Its bases, its
+    // members without a def and its qualified bases are resolver facts
+    // (`slang-member-lookup` D3, D8).
+    if lang == Lang::Slang
+        && kind == "extension_specifier"
+        && let Some(class_qn) = compute_class_qn(ctx, node, &ctx.enclosing_class_qn)
+    {
+        let bases = base_classes(ctx, lang, node);
+        ctx.facts.slang_extensions.push((class_qn.clone(), bases));
+        slang_type_facts(ctx, node, &class_qn);
+        extract_class_methods(ctx, node, &class_qn);
+        push_class_body_children(ctx, s, node, &Some(class_qn));
+        return Flow::Handled;
+    }
     if spec.hooks.namespace_kinds.contains(&kind) {
         return Flow::Generic;
     }
@@ -693,9 +722,9 @@ fn extract_func_def(ctx: &mut ExtractCtx, node: Node) {
         name = g;
     }
     let func = unwrap_template(lang, node);
-    // A free function in a C++ namespace is qualified by it (6952).
+    // A free function in a C++ (or Slang) namespace is qualified by it (6952).
     let qn = match &ctx.enclosing_class_qn {
-        Some(enc) if lang.cpp() => format!("{enc}.{name}"),
+        Some(enc) if lang.cpp_scopes() => format!("{enc}.{name}"),
         _ => fqn_compute(ctx.qn, ctx.path, Some(&name)),
     };
     let mut def = new_def(ctx, node, "Function", &name, qn);
@@ -712,6 +741,9 @@ fn extract_func_def(ctx: &mut ExtractCtx, node: Node) {
         def.qn = format!("{class_qn}.{name}");
         def.label = "Method".to_owned();
         def.parent = Some(class_qn);
+    }
+    if lang == Lang::Slang {
+        slang_generics(ctx, func, &def.qn);
     }
     ctx.facts.defs.push(def);
 }
@@ -799,6 +831,9 @@ fn emit_class_def(ctx: &mut ExtractCtx, node: Node, kind: &str, name: &str) {
     if label == "Enum" {
         extract_enum_members(ctx, node, Some(&class_qn));
     }
+    if lang == Lang::Slang {
+        slang_type_facts(ctx, node, &class_qn);
+    }
     let methods_from = ctx.facts.defs.len();
     extract_class_methods(ctx, node, &class_qn);
     let fields_from = ctx.facts.defs.len();
@@ -864,6 +899,106 @@ fn base_classes(ctx: &ExtractCtx, lang: Lang, node: Node) -> Vec<String> {
         }
     }
     out
+}
+
+/// Slang (`slang-member-lookup` D3): the members of a type or `extension`
+/// body that give no def go to `FileFacts::slang_members`: a bodiless
+/// function declaration, a `property`, an `associatedtype`, a `typealias`
+/// (it parses as a field of the type `typealias`).
+fn slang_members(ctx: &mut ExtractCtx, node: Node, qn: &str) {
+    let Some(body) = find_class_body(Lang::Slang, node) else {
+        return;
+    };
+    let func = |m: Node| {
+        let mut d = m.child_by_field_name("declarator");
+        while let Some(n) = d {
+            if n.kind() == "function_declarator" {
+                return true;
+            }
+            d = n.child_by_field_name("declarator");
+        }
+        false
+    };
+    for m in members(body, Lang::Slang, true) {
+        let names: Vec<Node> = match m.kind() {
+            "field_declaration"
+                if m.child_by_field_name("type")
+                    .is_some_and(|t| text(ctx, t) == "typealias") =>
+            {
+                m.child_by_field_name("declarator").into_iter().collect()
+            }
+            "field_declaration" if func(m) => c_declarator_name(m).into_iter().collect(),
+            // D8: a field is a name of the type (a callable field hides a
+            // free function); each data declarator, `static` included.
+            "field_declaration" => {
+                let mut c = m.walk();
+                m.children_by_field_name("declarator", &mut c)
+                    .filter_map(member_declarator_name)
+                    .collect()
+            }
+            "property_declaration" => find_child_by_kind(m, "identifier").into_iter().collect(),
+            "associatedtype_declaration" => find_child_by_kind(m, "type_identifier").into_iter().collect(),
+            _ => Vec::new(),
+        };
+        for n in names {
+            ctx.facts.slang_members.push((qn.to_owned(), text(ctx, n)));
+        }
+    }
+}
+
+/// Slang (`slang-member-lookup` D3, D8): the resolver facts of a type or
+/// `extension` body: its members without a def, its generic parameters, and
+/// whether a base text is qualified (`N::S`).
+fn slang_type_facts(ctx: &mut ExtractCtx, node: Node, qn: &str) {
+    slang_members(ctx, node, qn);
+    slang_generics(ctx, node, qn);
+    let mut c = node.walk();
+    let qualified = node
+        .children(&mut c)
+        .find(|k| k.kind() == "base_class_clause")
+        .is_some_and(|clause| {
+            let mut c = clause.walk();
+            clause
+                .named_children(&mut c)
+                .any(|k| matches!(k.kind(), "qualified_identifier" | "scoped_identifier"))
+        });
+    if qualified {
+        ctx.facts.slang_qualified_bases.push(qn.to_owned());
+    }
+}
+
+/// Slang (`slang-member-lookup` D8): the parameter names of a generic type
+/// (`struct G<T, let N : int>`, a `template_type` name) or of a generic
+/// function or method (a `template_function` or `template_method`
+/// declarator) go to `FileFacts::slang_generics`.
+fn slang_generics(ctx: &mut ExtractCtx, node: Node, qn: &str) {
+    let mut g = node.child_by_field_name("name").filter(|n| n.kind() == "template_type");
+    let mut d = node.child_by_field_name("declarator");
+    while g.is_none()
+        && let Some(n) = d
+    {
+        if matches!(n.kind(), "template_function" | "template_method") {
+            g = Some(n);
+        }
+        d = n.child_by_field_name("declarator");
+    }
+    let Some(args) = g.and_then(|g| g.child_by_field_name("arguments")) else {
+        return;
+    };
+    let mut c = args.walk();
+    let names: Vec<String> = args
+        .named_children(&mut c)
+        .filter_map(|k| match k.kind() {
+            "type_descriptor" => k.child_by_field_name("type"),
+            // `let N : int`
+            "identifier" => Some(k),
+            _ => None,
+        })
+        .map(|n| text(ctx, n))
+        .collect();
+    if !names.is_empty() {
+        ctx.facts.slang_generics.push((qn.to_owned(), names));
+    }
 }
 
 /// `find_class_body` (extract_defs.c:8466), B1 branches.
@@ -1118,6 +1253,9 @@ fn push_method_def(ctx: &mut ExtractCtx, child: Node, class_qn: &str, name_node:
         def.signature = text(ctx, p);
     }
     def.return_type = return_type(ctx, lang, child);
+    if lang == Lang::Slang {
+        slang_generics(ctx, child, &def.qn);
+    }
     ctx.facts.defs.push(def);
 }
 

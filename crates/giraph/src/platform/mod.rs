@@ -22,6 +22,7 @@
 //!   directory and the index store directory (D7).
 //! - [`file_id`], [`file_id_nofollow`], [`rename_noreplace`], [`unlink`],
 //!   [`set_executable`], [`canonical`], and `peak_rss` (feature `embed`).
+//! - [`write_atomic`]: a file write that a crash cannot leave half done.
 
 #[cfg(all(windows, feature = "embed"))]
 compile_error!("the feature `embed` does not build for Windows (add-windows-target, non-goal F-18)");
@@ -36,9 +37,40 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-use std::io;
+use std::io::{self, Write as _};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Replaces the bytes of the file at `path` with `bytes`, so a crash leaves
+/// the old bytes or the new bytes (add-agent-install D6 steps 1 and 4,
+/// add-graph-exports D6, add-uninstall-command D4). A symbolic link resolves
+/// to its target, so the link stays a link. The new file gets the permission
+/// bits of the old file. It is written as `<file>.giraph-tmp` in the same
+/// directory and renamed over the file. The parent directory must exist.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = match std::fs::canonicalize(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e),
+    };
+    let mut tmp = target.clone().into_os_string();
+    tmp.push(".giraph-tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let res = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        if let Ok(m) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&tmp, m.permissions())?;
+        }
+        std::fs::rename(&tmp, &target)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
 
 /// Time between the first and the last end signal to a worker tree (Unix:
 /// SIGTERM, then SIGKILL; Codex M2). Windows has no grace (D2, F-03).
@@ -67,5 +99,32 @@ fn serve_stop(
                 std::thread::sleep(backoff);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod write_atomic_tests {
+    use super::write_atomic;
+
+    #[test]
+    fn replaces_the_bytes_keeps_the_mode_and_the_link() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("f");
+        write_atomic(&file, b"one\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"one\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o751)).unwrap();
+            let link = d.path().join("l");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            write_atomic(&link, b"two\n").unwrap();
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o751);
+        }
+        #[cfg(not(unix))]
+        write_atomic(&file, b"two\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"two\n");
+        assert!(!d.path().join("f.giraph-tmp").exists());
     }
 }

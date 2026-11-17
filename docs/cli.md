@@ -12,6 +12,7 @@ For an overview, read `README.md`. For the MCP (Model Context Protocol) server, 
   - [index](#index)
   - [init](#init)
   - [install](#install)
+  - [uninstall](#uninstall)
   - [backfill](#backfill)
   - [watch](#watch)
   - [fetch](#fetch)
@@ -37,6 +38,7 @@ giraph --version | -V
 giraph index <path> [--rev <rev>] [-o <file>]
 giraph init [--graph-repo <path>]
 giraph install [--force]
+giraph uninstall [--delete-graph] [--delete-notes] [--force]
 giraph backfill [--since <rev> | --all]
 giraph watch [-d | --stop]
 giraph fetch [<remote>]
@@ -57,7 +59,7 @@ The usage text that giraph prints omits the options `--model` and `--vectors` of
 
 **Terms.** The source repository is the git repository that holds your code. The graph repository is the second git repository that holds the graph. A source commit is a commit of the source repository. A graph commit is a commit of the graph repository. The state directory of a source worktree is `<git dir>/giraph`. The working delta is the file `deltas/WORKING.jsonl` of a graph worktree.
 
-**Where to run.** Run each command except `index`, `init`, `install`, and `--version` in a source worktree that has a graph repository. The commands `init` and `install` need a git repository only. Without a graph repository, the other commands fail with the message ``no graph repository; run `giraph init` ``. The command `mcp` starts and gives a tool error for each tool call (see [mcp](#mcp)).
+**Where to run.** Run each command except `index`, `init`, `install`, `uninstall`, and `--version` in a source worktree that has a graph repository. The commands `init`, `install`, and `uninstall` need a git repository only. Without a graph repository, the other commands fail with the message ``no graph repository; run `giraph init` ``. The command `mcp` starts and gives a tool error for each tool call (see [mcp](#mcp)).
 
 **Exit status.**
 
@@ -221,6 +223,96 @@ cat .git/hooks/post-commit
 ```
 #!/bin/sh
 GG='/usr/local/bin/giraph'; [ -x "$GG" ] || GG=giraph; command -v "$GG" >/dev/null 2>&1 && "$GG" hook post-commit "$@" || true
+```
+
+**Record.** `install` writes the path of each hook file that it creates into `<common git dir>/giraph/installed-hooks`. It does not record a hook file that existed before. `uninstall` deletes only a recorded hook file.
+
+### uninstall
+
+Reverses `init` and `install`. The command removes only what giraph wrote.
+
+```
+giraph uninstall [--delete-graph] [--delete-notes] [--force]
+```
+
+| Option | Meaning |
+|---|---|
+| `--delete-graph` | Also deletes the graph repository directory and its graph worktrees `<graph path>.worktrees/`. This deletes the index store and the document store in the graph repository too. |
+| `--delete-notes` | Also deletes `refs/notes/codegraph` and each `refs/notes/remotes/<remote>/codegraph` of the source repository. |
+| `--force` | Allows a `core.hooksPath` that has global or system scope. Such a directory serves other repositories. |
+
+Any other argument is a usage error with status 2.
+
+**Reads.** The git config keys `giraph.graphRepo` and `core.hooksPath`, the worktree list of the source repository, and the files `installed-hooks` and `uninstall-pending`. The command needs a git repository but no graph repository.
+
+**Plan.** The command checks every step before the first change. A refusal changes nothing. The command refuses in these cases:
+
+1. A `core.hooksPath` has global or system scope, and you gave no `--force`.
+2. A watcher runs, and its graph repository does not open.
+3. You gave `--delete-graph`, and the graph check fails. The message names the failed check.
+
+The graph check passes only when all of these are true:
+
+1. The directory is a graph repository with the giraph marker.
+2. Each ref is `refs/tags/src/<sha>` or `refs/giraph/remotes/<remote>/src/<sha>`.
+3. The tree of `HEAD` holds only the directory `deltas`.
+4. No graph worktree has a file outside git other than `deltas/WORKING.jsonl` and `deltas/WORKING.jsonl.tmp`.
+5. Each linked graph worktree is in `<graph path>.worktrees/`, and that directory holds only graph worktrees.
+
+**Steps.** The command does the steps in this order:
+
+1. It stops the watcher of each worktree, as `watch --stop` does.
+2. It takes the graph lock, when the graph repository opens.
+3. It removes the giraph hook line from the four hook files of the hook directory of each worktree. It also looks at each hook file of `installed-hooks`. The command keeps every other line. It deletes a hook file that holds only `#!/bin/sh` only when `installed-hooks` names it. A write replaces the file in one step, so a crash leaves the old content or the new content.
+4. With `--delete-notes`, it deletes the notes refs.
+5. With `--delete-graph`, it does the graph check again. Then it writes the paths to delete into `<common git dir>/giraph/uninstall-pending`.
+6. It unsets `giraph.graphRepo` in `<common git dir>/config`.
+7. It releases the graph lock.
+8. With `--delete-graph`, it renames the graph repository to `<graph path>.giraph-deleting` and `<graph path>.worktrees` to `<graph path>.worktrees.giraph-deleting`. Then it deletes the two renamed directories and `uninstall-pending`.
+
+A hook worker that waits for the graph lock during the command writes nothing after the command. It reads `giraph.graphRepo` again under the lock and finds no key.
+
+A line that names `giraph` and ` hook <name>` but does not have the shape of the hook line stays in the file. You wrote it by hand. The command prints a warning for it.
+
+When step 8 fails, the next `giraph uninstall` finishes the delete first, also without `--delete-graph`. On Windows, a running `giraph mcp` holds a file open in the graph repository, and the rename fails. Stop `giraph mcp` and run the command again.
+
+**Not removed.** The command does not remove these items:
+
+- The state directories `<git dir>/giraph/`. git ignores them. They hold the logs, the locks, and the embed queue. Delete them by hand.
+- Config keys that you set, such as `giraph.indexUrl`.
+- Refs and notes on a remote.
+
+**Output.** One line for each item that the command changes:
+
+| Line | When |
+|---|---|
+| `watcher <worktree>: stopped (pid <n>)` | The watcher of that worktree stopped. |
+| `<hook path>: removed the giraph line` | The hook file keeps its other lines. |
+| `<hook path>: deleted` | `install` created the hook file, and no other line stays. |
+| `kept <hook path>: no record that giraph created it` | The hook file holds only `#!/bin/sh`, but `installed-hooks` does not name it. |
+| `<hook path>:<line>: kept a line that names giraph hook; remove it by hand` | A hand-written line. |
+| `notes: deleted <n> refs` or `notes: none` | `--delete-notes`. |
+| `graph repository <path>: deleted (with its document store and index)` | `--delete-graph`. |
+| `graph repository <path>: kept (delete it with --delete-graph)` | No `--delete-graph`. The key is gone after the run, so this line keeps the path. |
+| `graph repository: unknown (giraph.graphRepo is not set)` | `--delete-graph`, and the key is not set. |
+| `giraph.graphRepo: unset` or `giraph.graphRepo: not set` | Always. |
+| `nothing left to uninstall` | The run changed nothing. |
+
+**Exit status.** 0 on success, also for a second run. 1 on a refusal or a failed step. The earlier output lines name the done steps. 2 on a usage error.
+
+**Example.**
+
+```sh
+giraph uninstall
+```
+
+```
+/work/app/.git/hooks/post-commit: deleted
+/work/app/.git/hooks/post-merge: deleted
+/work/app/.git/hooks/post-rewrite: deleted
+/work/app/.git/hooks/post-checkout: deleted
+giraph.graphRepo: unset
+graph repository /work/app-graph: kept (delete it with --delete-graph)
 ```
 
 ### backfill
@@ -682,7 +774,8 @@ The hook command works as follows:
 2. It runs the work in a worker process with the deadline `GIRAPH_DEADLINE_SECS` (20 seconds). A worker that is inside a git write gets three times that time.
 3. It writes failures to `hook.log` in the state directory. It prints one output line to standard error: `giraph: <name> failed, see <path>`.
 4. The target commits depend on the hook. `post-commit` uses `HEAD`. `post-merge` uses `HEAD`, unless the first argument is `1` (a squash merge). `post-rewrite` reads the new commits from standard input. `post-checkout` uses the new `HEAD` after a branch checkout, and nothing after a file checkout.
-5. After the work, it appends the new graph commits to the embed queue as queue entries and runs `git gc --auto`.
+5. Under the graph lock, it reads `giraph.graphRepo` again. When the key is gone or names another path, it writes nothing. `uninstall` unsets the key under the same lock.
+6. After the work, it appends the new graph commits to the embed queue as queue entries and runs `git gc --auto`.
 
 ## Environment variables
 
@@ -724,6 +817,7 @@ These variables are test seams. A build has them only with the cargo feature `te
 |---|---|
 | `GIRAPH_CRASH_AT` | Ends the process at a named write point (`object`, `tag`, `note`, `adopt`, or `panic` in a hook worker). |
 | `GIRAPH_WATCH_PAUSE_BEFORE_LOCK_MS` | Pauses a watcher cycle before it takes the graph lock. |
+| `GIRAPH_SYNC_PAUSE_BEFORE_LOCK_MS` | Pauses the hook step (a hook worker, a watcher cycle, `backfill`, `fetch`) before it takes the graph lock. |
 | `GIRAPH_WATCH_PAUSE_STARTUP_MS` | Pauses the watcher after it takes its instance lock. |
 | `GIRAPH_PAUSE_IN_WRITE_MS` | Pauses inside a write section. |
 | `GIRAPH_EMBED_PAUSE_MS` | Pauses `embed --queue` at the start. |
@@ -737,7 +831,7 @@ giraph reads these keys from the config file of the source repository (`<common 
 
 | Git config key | Written by | Read by | Meaning |
 |---|---|---|---|
-| `giraph.graphRepo` | `init` | every command except `index`, `install`, and `--version` | The absolute path of the graph repository. |
+| `giraph.graphRepo` | `init` | every command except `index`, `install`, and `--version` | The absolute path of the graph repository. `uninstall` removes it. |
 | `giraph.indexUrl` | you | `mcp` | The index store URL. No password allowed. |
 | `giraph.vectorUrl` | you | `embed`, `search`, `mcp`, hooks, `watch` | The vector store URL. No password allowed. A hook also uses its presence as the switch for the embed queue. |
 | `giraph.embedModel` | you | `embed`, `search`, `mcp` | The model name. |
@@ -778,6 +872,8 @@ Rules:
 | The four hook files | `init`, `install` | One hook line in each file. The directory is `core.hooksPath` or `<common git dir>/hooks`. |
 | `refs/notes/codegraph` | `init`, hooks, `watch`, `backfill`, `fetch` | One git note for each source commit. The git note holds the graph commit and the source commit. It mirrors the tag. Read it with `git notes --ref codegraph show <rev>`. |
 | `refs/notes/remotes/<remote>/codegraph` | `fetch` | The git notes of a remote. |
+| `<common git dir>/giraph/installed-hooks` | `init`, `install` | The hook files that `install` created. One absolute path on each line, sorted. `uninstall` deletes only these hook files, and deletes the file when no path stays. |
+| `<common git dir>/giraph/uninstall-pending` | `uninstall --delete-graph` | The paths of a graph delete that did not finish, and their renamed paths. The next `uninstall` finishes the delete and deletes the file. |
 | `<git dir>/giraph/` | see below | The state directory. One for each source worktree. Mode 0700. giraph refuses it when it is a symbolic link, belongs to another user, or others can open it. |
 
 These commands create the state directory when it does not exist:
@@ -787,6 +883,7 @@ These commands create the state directory when it does not exist:
 - `mcp` and `search`, only when a working delta file exists. They then probe the watcher.
 - A hook or a watcher cycle that queues an entry for the embed queue.
 - A hook that logs a failure.
+- `init` and `install`, when they create a hook file. They create `<common git dir>/giraph/`, which is the state directory of the main worktree.
 
 Other commands do not create it.
 

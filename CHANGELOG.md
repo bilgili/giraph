@@ -8,6 +8,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add the command `giraph uninstall [--delete-graph] [--delete-notes] [--force]`. It stops the watcher of each worktree, removes the giraph line from the hook files, and unsets `giraph.graphRepo`. It keeps every other hook line. It deletes a hook file only when `giraph install` created it. `--delete-graph` deletes the graph repository and its graph worktrees after a check that the directory holds only giraph content. `--delete-notes` deletes the notes refs. A second run prints `nothing left to uninstall` and exits with status 0. See `docs/cli.md`, section "uninstall".
+- `giraph install` records each hook file that it creates in `<common git dir>/giraph/installed-hooks`. A hook file from an older version has no record, so `giraph uninstall` keeps it with only its shebang line.
 - Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.
@@ -24,6 +26,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A hook worker, a watcher cycle, `backfill`, and `fetch` read `giraph.graphRepo` again under the graph lock. When the key is gone or names another path, they write nothing.
 - A Python call in a parameter default, a decorator, or a class base resolves in the scope around the definition. Before, a nested function of the same name could take the call.
 - A Python call directly in a class body looks up the class first: `y = f()` in `class C` calls `C.f`. A lambda body or a comprehension in a class body does not see the class, except in the first iterable of the comprehension. A lambda default sees the class, as a method default does.
 - A Python class binding counts only when it starts on a line before the call or the read. Before it, Python reads the module name, so `y = q()` before `def q()` in a class body calls the module `q`.

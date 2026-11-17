@@ -9,7 +9,7 @@ use giraph::graph::{build, codec, model::Delta};
 use giraph::repo::resolve_commit;
 use giraph::repo::tree::GitTree;
 
-const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8]>";
+const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | uninstall [--delete-graph] [--delete-notes] [--force] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8]>";
 
 fn index(args: &[String]) -> Result<(), String> {
     let (mut path, mut rev, mut out): (Option<PathBuf>, String, Option<PathBuf>) = (None, "HEAD".into(), None);
@@ -60,6 +60,19 @@ fn init(cwd: &Path, exe: &Path, args: &[String]) -> Result<(), String> {
         r.head
     );
     Ok(())
+}
+
+fn uninstall(cwd: &Path, args: &[String]) -> Result<(), String> {
+    let mut f = giraph::uninstall::Flags::default();
+    for a in args {
+        match a.as_str() {
+            "--delete-graph" => f.delete_graph = true,
+            "--delete-notes" => f.delete_notes = true,
+            "--force" => f.force = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    giraph::uninstall::run(cwd, f, &mut |l| println!("{l}")).map_err(|e| e.to_string())
 }
 
 fn backfill(cwd: &Path, args: &[String]) -> Result<(), String> {
@@ -164,6 +177,7 @@ fn main() -> ExitCode {
         Some("install") => giraph::install::install(&cwd, &exe, force)
             .map(print_lines)
             .map_err(|e| e.to_string()),
+        Some("uninstall") => uninstall(&cwd, &args[1..]),
         Some("init") => init(&cwd, &exe, &args[1..]),
         Some("backfill") => backfill(&cwd, &args[1..]),
         // One supervised watcher cycle (D12); its exit status is the result.
@@ -195,7 +209,8 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("giraph: {e}");
-            ExitCode::from(if e == USAGE { 2 } else { 1 })
+            // The `usage: ` rule (add-graph-exports D6): every usage error gives status 2.
+            ExitCode::from(if e.starts_with("usage: ") { 2 } else { 1 })
         }
     }
 }

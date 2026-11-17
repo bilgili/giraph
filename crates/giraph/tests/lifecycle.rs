@@ -246,7 +246,9 @@ fn state_files_refuse_symbolic_links() {
     assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
 
     fs::remove_file(dir.join("watch.log")).unwrap();
-    fs::remove_dir(&dir).unwrap();
+    // The main worktree's state directory also holds `installed-hooks`
+    // (add-uninstall-command D4).
+    fs::remove_dir_all(&dir).unwrap();
     let elsewhere = e.root().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
     fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).unwrap();

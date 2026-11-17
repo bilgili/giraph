@@ -360,6 +360,27 @@ One graph repository serves all worktrees of a source repository. Each source wo
 
 ## Remove giraph
 
+Run this command in a worktree of the source repository:
+
+```sh
+giraph uninstall
+```
+
+The command does these steps, in this order:
+
+1. It stops the watcher of each worktree.
+2. It removes the giraph line from the four hook files. It deletes a hook file only when `giraph install` created it and no other line stays.
+3. It unsets the git config key `giraph.graphRepo`.
+
+The command keeps the graph repository and the notes, and prints the path of the graph repository. Add options to delete them too:
+
+- `--delete-graph` deletes the graph repository directory and its graph worktrees. The command first checks that the directory holds only giraph content. Else it refuses and changes nothing.
+- `--delete-notes` deletes `refs/notes/codegraph` and the notes refs of the remotes.
+
+A second run prints `nothing left to uninstall` and exits with status 0. The command does not remove the state directories `<git dir>/giraph/`. git ignores them. Delete them by hand. `docs/cli.md`, section "uninstall", gives the full rules.
+
+If you cannot run the command, do these steps by hand:
+
 1. Stop the watcher: `giraph watch --stop`.
 2. Delete the lines that name `giraph` from the four hook files (`post-commit`, `post-merge`, `post-rewrite`, `post-checkout`).
 3. Remove the config key: `git config --unset giraph.graphRepo`.

@@ -254,7 +254,21 @@ pub fn move_graph_head(repo: &GraphRepo, commit: &str) -> repo::Result<()> {
 /// queue append (D6).
 pub fn run(repo: &GraphRepo, targets: &[String], checkout: bool, created: &mut Vec<String>) -> Result<()> {
     let source: &Path = &repo.source;
+    // Test seam (feature `test-seams`): a hook worker in flight during
+    // `giraph uninstall` (add-uninstall-command D12).
+    if cfg!(feature = "test-seams")
+        && let Some(ms) = std::env::var("GIRAPH_SYNC_PAUSE_BEFORE_LOCK_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
     let lock = repo.lock(LOCK_TIMEOUT)?;
+    // add-uninstall-command D5: `uninstall` unsets the key under the lock, so
+    // a run that waited for the lock writes nothing after the unset.
+    if !repo::marker::still_named(repo)? {
+        return Ok(());
+    }
     // Step 2 (F1): the first step under the lock, before any slow or
     // crash-prone step.
     delete_stale_working(repo, source_head(source)?.as_deref())?;

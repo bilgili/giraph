@@ -55,6 +55,7 @@ pub mod state;
 pub mod store;
 pub mod supervise;
 pub mod sync;
+pub mod uninstall;
 pub mod view;
 pub mod watch;
 

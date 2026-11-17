@@ -277,3 +277,25 @@ Cross-change findings:
 | Later hook-time writers inherit the in-flight worker race | D5 states the key rule for every hook-time writer under the graph lock. The document worker of `add-document-ingest` is outside this change directory. That change must read the key again under the lock. |
 | The status-2 rule needs one owner | D8 uses the `usage: ` rule of `add-graph-exports` D6. |
 | Atomic file writes | Fixed. D4 rewrites a hook file through `platform::write_atomic`, shared with `add-agent-install` D6 and `add-graph-exports` D6. The record files use `platform::open_private`. |
+
+## Implementation notes
+
+The implementation follows D1 to D12. This section records the small deviations and the reason for each.
+
+| Item | Design | Implementation | Reason |
+|---|---|---|---|
+| Watcher probe | `daemon::running(top) -> Result<bool>` | `daemon::running(state dir) -> Result<Option<pid>>` | The plan already has the path of `watch.lock` from `git rev-parse --git-path`. The refusal text needs the pid. The probe creates no file. |
+| Key unset | `git config --unset` | `git config --unset-all` | `--unset` fails on a key with more than one value. Exit status 5 still means "no key". |
+| Key re-read | `sync::run` reads the key | `repo::marker::still_named(repo)`, called by `sync::run` under the lock | `marker` owns the key read. `marker::graph_repo_key` is the one reader; `marker::open` uses it too. |
+| Hook rewrite | The plan computes the content | `install::remove_hooks` reads each file again and stops when the bytes changed after the plan | A user edit between the plan and the write is never lost. This is the rule of add-agent-install D6 step 3. |
+| Warning line | `<path>:<line>` | The line number counts the lines of the new content | The user edits the file after the run. |
+| Kept shebang file | `kept <path>: no record that giraph created it` | The run prints `<path>: removed the giraph line` and the `kept` line | The first line tells that the file changed. |
+| Pending record | Two pairs | One `<path>\t<tombstone>` line for each pair | A read refuses a line whose tombstone is not the path with the suffix `.giraph-deleting`. A write refuses a path with a tab or a line break. A damaged record thus never names another path to delete. |
+| Key without a graph repository | Not stated | `graph repository <path>: does not open (<error>)` | The key is gone after the run, so the line keeps the path. |
+| Worktree list | `git worktree list --porcelain -z` | `git worktree list --porcelain`, one line for each attribute | git 2.31, the oldest version that giraph supports, has no `-z` for this command. A worktree path with a line break is not supported. |
+| README | Starts with `giraph agent uninstall` (D9) | No such line | The command `giraph agent uninstall` does not exist in this base. `add-agent-install` adds the line when it lands. |
+| Test seam | "a test variable" (D12) | `GIRAPH_SYNC_PAUSE_BEFORE_LOCK_MS` in `sync::run`, feature `test-seams` only | `docs/cli.md` lists it with the other test-only variables. |
+
+Shared helpers. This change adds `platform::write_atomic` (add-agent-install D6 steps 1 and 4) and the `usage: ` rule for status 2 in `main.rs` (add-graph-exports D6). The later changes reuse them.
+
+No TLA+ model change. The code follows the order of `design_late.cfg`: lock from the hook step to the unset, the record before the unset, and the rename after the release.

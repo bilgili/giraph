@@ -98,8 +98,11 @@ impl Strength {
             EdgeKind::Calls | EdgeKind::Reads => Some(Strength::Proven),
             EdgeKind::Usage => Some(Strength::Unproven),
             // No `_` arm (add-graph-exports D3): a new kind must choose here.
+            // `add-schema-and-package-nodes` D-strength: no strength, as `IMPORTS`.
             EdgeKind::Contains
             | EdgeKind::Defines
+            | EdgeKind::DependsOn
+            | EdgeKind::References
             | EdgeKind::Implements
             | EdgeKind::Imports
             | EdgeKind::Inherits

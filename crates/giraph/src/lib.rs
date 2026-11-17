@@ -51,6 +51,7 @@ pub mod init;
 pub mod install;
 pub mod platform;
 pub mod query;
+pub mod queue;
 pub mod read;
 pub mod repo;
 pub mod serve;

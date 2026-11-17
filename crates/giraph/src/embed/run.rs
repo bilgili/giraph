@@ -18,11 +18,11 @@ use tokio::runtime::Runtime;
 use super::config::{NO_URL, VectorUrl, vector_url};
 use super::key::{EMBEDDABLE, emb_key};
 use super::model::{self, TextEmbed, embed_text};
-use super::queue::{self, Drained, EmbedCommit, LineError};
 use crate::graph::build::{Blob, TreeView};
 use crate::graph::cache::FoldCache;
 use crate::graph::model::{Node, Records};
 use crate::query::overlay::Overlay;
+use crate::queue::{self, Drained, LineError, Step};
 use crate::query::semantic::{Coverage, Semantic, Space, semantic_search};
 use crate::repo::marker::SOURCE_ROOT_KEY;
 use crate::repo::tree::GitTree;
@@ -322,8 +322,8 @@ struct Drainer<'r> {
     ctx: Option<Ctx>,
 }
 
-impl EmbedCommit for Drainer<'_> {
-    fn embed(&mut self, g: &str) -> Result<(), LineError> {
+impl Step for Drainer<'_> {
+    fn run(&mut self, g: &str) -> Result<(), LineError> {
         if self.ctx.is_none() {
             self.ctx = Some(Ctx::open(self.repo, None, model::Flags::default())?);
         }
@@ -350,17 +350,17 @@ fn drain(cwd: &Path) -> Result<(), String> {
     {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
-    if !queue::pending(&dir) {
+    if !queue::pending(&queue::EMBED, &dir) {
         return Ok(());
     }
     let repo = repo::marker::open(cwd)
         .map_err(|e| e.to_string())?
         .ok_or("no graph repository; run `giraph init`")?;
     let mut step = Drainer { repo: &repo, ctx: None };
-    match queue::drain(&dir, &mut step).map_err(|e| e.to_string())? {
+    match queue::drain(&queue::EMBED, &dir, &mut step).map_err(|e| e.to_string())? {
         Drained::Busy => println!("another drain runs"),
-        Drained::Done { embedded, skipped } if embedded + skipped > 0 => {
-            println!("drained {embedded} commits, skipped {skipped}");
+        Drained::Done { done, skipped } if done + skipped > 0 => {
+            println!("drained {done} commits, skipped {skipped}");
         }
         Drained::Done { .. } => {}
     }

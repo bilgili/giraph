@@ -5,8 +5,8 @@
 //! - `key`: pure. `emb_key(&Node)` and the embeddable kinds (D1, D2, D10).
 //! - `model`: the model resolver (D12), `model_fp` (D9), the embed text
 //!   (D10), and, with the feature `embed`, the `fastembed` loader (D14).
-//! - `queue`: the queue files, the append, the drain protocol, and `pending`
-//!   (D6, D7). Standard library and [`crate::platform`] only.
+//! - [`crate::queue`]: the queue files, the append, the drain protocol, and
+//!   `pending` (D6, D7), instance [`crate::queue::EMBED`].
 //! - `config`: the vector store URL resolver (D12).
 //! - `run` (feature `embed`): the embed step and `giraph embed`.
 //!
@@ -14,20 +14,19 @@
 //! the hook worker and the watcher cycle call [`enqueue`] (the D6 gate), then
 //! `gc --auto` → `embed.queue` → the watcher drain loop starts
 //! `giraph embed --queue` (`run::main`) → `queue::drain` →
-//! [`queue::EmbedCommit`] for each line → the embed step. The hook and cycle
+//! [`crate::queue::Step`] for each line → the embed step. The hook and cycle
 //! paths import nothing from `model`, `run`, or `store::vector`.
 
 pub mod config;
 pub mod key;
 pub mod model;
-pub mod queue;
 #[cfg(feature = "embed")]
 pub mod run;
 
 use std::path::Path;
 
 use crate::repo::{self, GraphRepo, common_dir, git, run_opt};
-use crate::state;
+use crate::{queue, state};
 
 pub const URL_ENV: &str = "GIRAPH_VECTOR_URL";
 pub const URL_KEY: &str = "giraph.vectorUrl";
@@ -67,6 +66,6 @@ pub fn enqueue(repo: &GraphRepo, top: &Path, created: &[String]) -> Vec<String> 
     };
     created
         .iter()
-        .filter_map(|c| queue::append(&dir, c).err().map(|e| format!("embed queue: {e}")))
+        .filter_map(|c| queue::append(&queue::EMBED, &dir, c).err().map(|e| format!("embed queue: {e}")))
         .collect()
 }

@@ -22,11 +22,14 @@
 //!   a readiness link ([`platform::Link::ready`]). Only `--child` reads it.
 //!   The child writes `ready` after the stop channel is bound, or
 //!   `error <why>`. On a start timeout `watch -d` ends the child's tree.
-//! - With the feature `embed`, a second thread runs the drain loop
-//!   (add-embedding-store D8): it polls `embed::queue::pending` and runs
-//!   `giraph embed --queue` as a supervised child. It shares only the stop
-//!   flag with the cycle loop. Every wait checks the flag every 100 ms, and
-//!   the daemon joins the thread before it replies to `--stop`.
+//! - A drain thread per queue runs the drain loop (add-embedding-store D8,
+//!   add-document-ingest D10): the document queue in every build, the embed
+//!   queue only with the feature `embed`. It polls `queue::pending` and runs
+//!   `giraph docs --queue` or `giraph embed --queue` as a supervised child.
+//!   Each thread runs at most one child, so the two drains can run at the
+//!   same time. A thread shares only the stop flag with the cycle loop.
+//!   Every wait checks the flag every 100 ms, and the daemon joins each
+//!   thread before it replies to `--stop`.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -38,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use super::{delete_working, log, worktree_top};
 use crate::platform::{self, Link, StopClient, StopServer, VerifiedPeer};
+use crate::queue::{self, Files};
 use crate::repo::GraphRepo;
 use crate::repo::lock::LOCK_TIMEOUT;
 use crate::state;
@@ -57,7 +61,8 @@ const DRAIN_POLL: Duration = Duration::from_secs(5);
 /// Wait after a failed drain, doubling up to `DRAIN_BACKOFF_MAX` (D8 step 3).
 const DRAIN_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const DRAIN_BACKOFF_MAX: Duration = Duration::from_secs(300);
-/// Default deadline of one drain child; `GIRAPH_EMBED_DEADLINE_SECS`.
+/// Default deadline of one drain child; `GIRAPH_EMBED_DEADLINE_SECS` and
+/// `GIRAPH_DOCS_DEADLINE_SECS`.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(1800);
 /// The longest step of a drain loop wait between two stop checks.
 const STOP_CHECK: Duration = Duration::from_millis(100);
@@ -149,18 +154,25 @@ fn serve_ready(repo: &GraphRepo, exe: &Path, ready: &mut Ready) -> Result<()> {
     };
     // Declared after `f`, so it drops first on every path (D5).
     let server = StopServer::bind(&dir, on_peer)?;
-    let drain = if cfg!(feature = "embed") {
-        let (top, exe) = (worktree_top(repo)?, exe.to_owned());
-        Some(std::thread::spawn(move || drain_loop(&top, &dir, &exe, stop)))
-    } else {
-        None
-    };
+    let top = worktree_top(repo)?;
+    let mut drains = Vec::new();
+    for (files, args, deadline) in [
+        (&queue::DOCS, ["docs", "--queue"], "GIRAPH_DOCS_DEADLINE_SECS"),
+        (&queue::EMBED, ["embed", "--queue"], "GIRAPH_EMBED_DEADLINE_SECS"),
+    ] {
+        if files == &queue::EMBED && !cfg!(feature = "embed") {
+            continue;
+        }
+        let (top, dir, exe) = (top.clone(), dir.clone(), exe.to_owned());
+        let d = Drain { files, args, deadline };
+        drains.push(std::thread::spawn(move || drain_loop(&d, &top, &dir, &exe, stop)));
+    }
     ready.send("ready");
     let res = super::run(repo, exe, stop);
     // The cycle loop can also end on an error: stop the drain loop too, and
     // wait for its child to end before the reply (D8, finding E3).
     stop.store(true, Ordering::SeqCst);
-    if let Some(t) = drain {
+    for t in drains {
         let _ = t.join();
     }
     if let Err(e) = &res {
@@ -195,37 +207,48 @@ fn wait(d: Duration, stop: &AtomicBool) -> bool {
     false
 }
 
-fn drain_deadline() -> Duration {
-    std::env::var("GIRAPH_EMBED_DEADLINE_SECS")
+/// One drain loop: the queue files, the child arguments, and the name of
+/// the deadline variable (add-document-ingest D10).
+struct Drain {
+    files: &'static Files,
+    args: [&'static str; 2],
+    deadline: &'static str,
+}
+
+fn drain_deadline(var: &str) -> Duration {
+    std::env::var(var)
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|s| *s > 0)
         .map_or(DRAIN_DEADLINE, Duration::from_secs)
 }
 
-/// The drain loop (D8): while a queue file holds a byte, one
-/// `giraph embed --queue` child at a time under the supervisor, in the
-/// worktree top with stdin closed. The child resolves the URL and the model;
-/// a failure waits with a backoff. Returns when `stop` is set.
-fn drain_loop(top: &Path, dir: &Path, exe: &Path, stop: &AtomicBool) {
+/// The drain loop (D8): while a queue file of `d` holds a byte, one drain
+/// child (`giraph embed --queue` or `giraph docs --queue`) at a time under
+/// the supervisor, in the worktree top with stdin closed. The child resolves
+/// its configuration; a failure waits with a backoff. Returns when `stop`
+/// is set.
+fn drain_loop(d: &Drain, top: &Path, dir: &Path, exe: &Path, stop: &AtomicBool) {
     let mut backoff = DRAIN_BACKOFF_MIN;
+    let name = d.files.name;
     loop {
-        if crate::embed::queue::pending(dir) {
+        if queue::pending(d.files, dir) {
             let mut cmd = Command::new(exe);
-            cmd.args(["embed", "--queue"]).current_dir(top).stdin(Stdio::null());
-            let why = match supervise::run(cmd, drain_deadline(), stop) {
+            cmd.args(d.args).current_dir(top).stdin(Stdio::null());
+            let deadline = drain_deadline(d.deadline);
+            let why = match supervise::run(cmd, deadline, stop) {
                 Ok(Outcome::Exited(s)) if s.success() => {
                     backoff = DRAIN_BACKOFF_MIN;
                     String::new()
                 }
                 Ok(Outcome::Cancelled) => return,
-                Ok(Outcome::Exited(s)) => format!("drain ended: {s}"),
+                Ok(Outcome::Exited(s)) => format!("{name} drain ended: {s}"),
                 Ok(Outcome::TimedOut) => format!(
-                    "drain passed the deadline of {} s; killed it",
-                    drain_deadline().as_secs()
+                    "{name} drain passed the deadline of {} s; killed it",
+                    deadline.as_secs()
                 ),
-                Ok(Outcome::WriteTimedOut) => "drain passed the write deadline; killed it".into(),
-                Err(e) => format!("cannot start the drain: {e}"),
+                Ok(Outcome::WriteTimedOut) => format!("{name} drain passed the write deadline; killed it"),
+                Err(e) => format!("cannot start the {name} drain: {e}"),
             };
             if !why.is_empty() {
                 log(&format!("{why}; retry in {} s", backoff.as_secs()));

@@ -319,7 +319,7 @@ fn q(cwd: &Path, args: &[String]) -> ExitCode {
         }
     };
     let code = rt.block_on(async {
-        let session = match giraph::serve::Session::start(cwd, None, None, None).await {
+        let session = match giraph::serve::Session::start(cwd, None, None, None, giraph::serve::Writes::Local).await {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("giraph q: {e}");

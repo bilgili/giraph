@@ -9,6 +9,7 @@
 //! the blocking pool, so no git child stops the runtime thread.
 
 pub mod advance;
+pub mod docs;
 pub mod frame;
 pub mod http;
 pub mod protocol;
@@ -100,6 +101,8 @@ pub struct Server {
     /// Test seam: the count of `detect` runs (add-community-detection test plan).
     #[cfg(feature = "test-seams")]
     detects: Arc<std::sync::atomic::AtomicU64>,
+    /// The document tools (add-document-ingest D9): always present.
+    docs: Arc<docs::Tool>,
     /// The tool `semantic_search`, when a vector URL resolves
     /// (add-embedding-store D12).
     #[cfg(feature = "embed")]
@@ -266,9 +269,10 @@ impl Server {
         // The git children (config, host name) run on the blocking pool, so
         // a late open does not stop the request thread (D2 step 3).
         let owned = flag.map(str::to_owned);
-        let (repo, url, opts, default_dir, slot) = tokio::task::spawn_blocking(move || {
+        let (repo, url, opts, default_dir, slot, docs_dir) = tokio::task::spawn_blocking(move || {
             let (url, opts, default_dir, slot) = store_args(&repo, owned.as_deref())?;
-            Ok::<_, String>((repo, url, opts, default_dir, slot))
+            let docs_dir = docs::store_dir(&repo.path)?;
+            Ok::<_, String>((repo, url, opts, default_dir, slot, docs_dir))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -327,6 +331,7 @@ impl Server {
             gate: Arc::default(),
             #[cfg(feature = "test-seams")]
             detects: Arc::default(),
+            docs: Arc::new(docs::Tool::new(&docs_dir)),
             #[cfg(feature = "embed")]
             semantic,
         };
@@ -479,6 +484,7 @@ impl Server {
             tools::COMMIT_CHANGES => return self.commit_changes(args).await,
             tools::HISTORY => return self.history(args).await,
             tools::BRANCH_IMPACT => return self.branch_impact(args).await,
+            docs::DOC_SEARCH => return self.doc_search(args).await,
             _ => {}
         }
         let out = match self.call_once(name, args).await {
@@ -679,6 +685,29 @@ impl Server {
         tools::text_result(&n, file_hash, blob, max_chars)
     }
 
+    /// The document side of D9 steps 1 to 4 for the view `base`, on the
+    /// blocking pool, before any index read transaction.
+    /// `concept` is the concept key of `doc_links`: its entry is read there too.
+    async fn doc_snapshot(&self, base: &Base, concept: Option<String>) -> Result<docs::Snapshot, ToolError> {
+        let (repo, head) = (self.repo.clone(), base.source_head.clone());
+        let tool = self.docs.clone();
+        tokio::task::spawn_blocking(move || tool.snapshot(&repo.source, &head, concept.as_deref()))
+            .await
+            .map_err(blocking_err)?
+    }
+
+    /// `doc_search` (D9): the view and the document side only. It opens
+    /// no read transaction and no overlay, so it works while the index is
+    /// busy.
+    async fn doc_search(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        let base = self.base().await?;
+        let snap = self.doc_snapshot(&base, None).await?;
+        let mut out = docs::search(&snap, args)?;
+        out["view"] = json!({"source_head": base.source_head});
+        tools::cap(&mut out, tools::MAX_RESULT);
+        Ok(out)
+    }
+
     async fn call_once(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
         // Test seam (cancel, deadline, and ping-during-call tests): live
         // only in builds with the `test-seams` feature.
@@ -702,6 +731,18 @@ impl Server {
         let known = match committed {
             true => Some(self.memo_or_gate(&base.graph_rev).await),
             false => None,
+        };
+        // add-document-ingest D9: the document side before the read transaction.
+        let doc_snap = match name {
+            docs::DOC_LINKS => {
+                let (arg, limit) = docs::links_args(args)?;
+                let key = match &arg {
+                    docs::LinksArg::Concept(k) => Some(k.clone()),
+                    docs::LinksArg::Node(_) => None,
+                };
+                Some((self.doc_snapshot(&base, key).await?, arg, limit))
+            }
+            _ => None,
         };
         let mut txn = advance::read_at(
             &self.store,
@@ -754,7 +795,9 @@ impl Server {
                 Overlay::new(&mut txn, Records::default()).await?
             }
         };
-        let mut out = if name == tools::RECORD_FINDING {
+        let mut out = if let Some((s, arg, limit)) = doc_snap {
+            docs::links(&mut overlay, &s, arg, limit).await?
+        } else if name == tools::RECORD_FINDING {
             record_finding(&mut overlay, args, &base).await?
         } else if let Some(known) = known {
             let c = match known {

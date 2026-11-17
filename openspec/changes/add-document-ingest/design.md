@@ -151,7 +151,7 @@ Concept limits (`docs::entry::validate`): at most 1,000 concepts; `name` non-emp
 The extractor tree has one owner, `platform`. The drain child and `giraph docs` must end the extractor tree when they end:
 
 - On Unix, the extractor leads its own process group, so a kill of the drain group does not reach it. `spawn_extractor` stores the extractor group id in a static atomic, and the end of the tree clears it.
-- `worker_init` installs a handler for `SIGTERM` and `SIGINT`. The handler calls `kill(-pgid, SIGKILL)` when the atomic is not 0, and then `_exit`. Both calls are async-signal-safe. `giraph docs` installs the same handler.
+- `giraph docs` installs a handler for `SIGTERM`, `SIGINT`, `SIGHUP`, and `SIGQUIT`. `SIGHUP` covers a closed terminal of a foreground run, because the terminal does not reach the extractor group. The handler calls `kill(-pgid, SIGKILL)` when the atomic is not 0, and then `_exit`. Both calls are async-signal-safe. Both forms of `giraph docs` install it (I2).
 - `watch_supervisor` sends the same kill before it kills its own group.
 - No grace applies, because an extractor holds no git lock.
 - On Windows, `spawn` sets no `CREATE_BREAKAWAY_FROM_JOB`, so the extractor stays in the job of the drain child. No change applies.
@@ -246,6 +246,7 @@ Every later line of the same child is `Ok` at once. The drain reads `HEAD` after
 | The version request fails | `Transient`: the drain stops, the sealed file stays, the watcher backs off. |
 | An extract answer has a `version` that differs from the probe | `Transient`: no entry, the line stays, the next child probes again. |
 | One document fails | One log line and a failure marker. The work goes on. |
+| The blob of one document cannot be read (a missing object of a partial clone, a corrupt object) | The same as a failed document: one log line and a failure marker. |
 | One document is skipped (D2) | One log line, no marker. The work goes on. |
 | A store write fails (disk full, permission) | `Transient` |
 | Every document was tried | `Ok` |
@@ -280,7 +281,7 @@ The rule has no language filter, because a document has no language family.
 `serve::docs::Tool` is always present in `Server`. It holds its caches behind one `Mutex`:
 
 - `tree`: `(source_head, Arc<Vec<Doc>>)` for the newest `source_head`. A new head replaces it.
-- `entries`: `BTreeMap<(fp, blob), Arc<Entry>>`. An entry is immutable, so a cached entry is never stale.
+- `entries`: `BTreeMap<(fp, blob), (stamp, Arc<Entry>)>`. The stamp is the modification time and the size of the entry file. An entry is immutable, but a user can delete the store at any time. A new `giraph docs` run with the same fingerprint can then write other concepts at the same key. So each cache hit compares the stamp with the file, and a mismatch or a missing file reloads or drops the entry.
 - `logged`: the `(fp, blob)` pairs of invalid entries that the tool logged. The tool logs each pair once per process.
 
 The tool keeps in `entries` and `logged` only the fingerprints of `current` and the blobs of `tree`. It drops other keys when `current` or the head changes. So a long-lived server has bounded caches.
@@ -290,7 +291,7 @@ The tool keeps in `entries` and `logged` only the fingerprints of `current` and 
 1. Resolve the view and get `base.source_head`.
 2. On the blocking pool: read `current`. No file gives `reason: "no document entries; run giraph docs"`.
 3. On the blocking pool: get the document list of `source_head` (`GitTree::open`, then `documents`) from the cache, or build it.
-4. On the blocking pool: `read_dir` of each listed `docs/v1/<fp>/` once. Load each blob of the view that is not in `entries`. For each blob, take the first listed fingerprint that has an entry.
+4. On the blocking pool: `read_dir` of each listed `docs/v1/<fp>/` once. Load each blob of the view that is not in `entries`. For each blob, take the first listed fingerprint that has an entry. For `doc_links` with `concept`, resolve the concept key to its entry in the same blocking task, so no cache lock and no file read runs on an async worker.
 5. `doc_search` filters the entries. It opens no read transaction and no overlay.
 6. `doc_links` opens the read transaction and the overlay, and matches (D8) through the overlay.
 7. Sort, cut at `limit`, add `coverage: {documents, extracted, stale, failed}`, and add `reason` when `extracted` is 0.
@@ -578,3 +579,39 @@ The design review ran on 2026-11-17. TLA+ result: `openspec/changes/add-document
 | C5 | cross-change | The other changes have only text edits in `serve/tools.rs` and `main.rs`. | No change needed. |
 
 No finding is dismissed except the `Package` part of C3.
+
+## Implementation notes
+
+The implementation follows the decisions above. These points differ from the text, or add a decision that the text left open.
+
+| # | Point | Decision | Reason |
+|---|---|---|---|
+| I1 | Store writes and the graph lock (D12) | Each store write (`current`, an entry, a failure marker, the `tmp/` sweep) takes the graph lock through `GraphRepo::lock_named` and reads `giraph.graphRepo` again. A gone key writes nothing: `giraph docs` exits with status 1, and the drain skips the line. The lock covers the file write only, never an extractor run. A busy lock is not a store failure: the writer logs one line per 30-second wait and waits again. So a paid extractor answer stays in memory until the lock is free, the drain deadline, or a signal. Only a gone key drops an answer. | `add-uninstall-command` merged after this design. Its rule "Hook worker key check" binds every writer of the graph repository after `init`, and the store is inside the graph repository. The short span keeps D12: no store lock serializes the LLM calls. |
+| I2 | The `SIGTERM`, `SIGINT`, `SIGHUP`, and `SIGQUIT` handler (D3) | `giraph docs` installs it in both forms (`--rev` and `--queue`) through `platform::end_extractor_on_signals`. `worker_init` does not install it. | The hook worker and the embed drain also call `worker_init`. They keep the default signal action, so their behavior does not change. The drain child is `giraph docs --queue`, so it has the handler. |
+| I3 | The hook-time document append | `hook::worker` calls `docs::enqueue` only after `sync::run` returned, and `Synced::KeyGone` returns before it. So the append follows the key rule of `add-uninstall-command`. | The rule "Hook worker key check". |
+| I4 | `giraph.docExtractor` and `giraph uninstall` | `uninstall` keeps the key. The docs list the document queue files as state files to delete by hand. `--delete-graph` deletes the store with the graph repository. | It is a key of the user, as `giraph.indexUrl` is. |
+| I5 | `repo::read::blob` | `repo::read::blob(cat, oid, max_bytes) -> Limited` takes a `CatFile`. `GitTree::blob_limited(oid, max_bytes)` calls it with the batch of the tree. `Limited::Over(size)` holds no byte of the body. Over the limit, `read::blob` reads no byte of the body: it ends the batch, and the next read starts a new one. So an 8 MiB limit also bounds the bytes that one run reads for an oversized document. `read::blob` owns the batch slot, so the "end the batch" rule has one owner. | The batch of the tree serves many documents with one `cat-file` child. `add-rationale-and-section-nodes` reads through `GitTree::blob` and does not need this function. |
+| I6 | The exclude predicate | `docs::tree_documents(source, sha)` is the one place that applies `domain::documents` to a commit. `giraph docs`, the drain, and `serve::docs` call it. `add-index-exclude-file` adds the `Exclude` parameter of `documents` there. | One owner of the domain at merge time. |
+| I7 | Link kinds (D8) | `Table` and `View` are link targets. | `add-schema-and-package-nodes` merged first. |
+| I8 | The view block of the document tools | A `doc_search` result has `view: {source_head}` only. A `doc_links` result goes through `call_once` and has the full view block (`graph_rev` and the fold fingerprint). | `doc_search` opens no read transaction, so it has no fold fingerprint for the full block. `doc_links` reads the fold, so the full block is correct for it. |
+| I11 | The "extractor configured" rule (D7, D12) | `docs::extractor_line` is the one owner: a missing or blank `giraph.docExtractor` is no extractor. `docs::enqueue`, `giraph docs`, and the drain call it. | Two rules let a blank key queue a line from each hook that each drain child then skipped. |
+| I9 | Test seam | `GIRAPH_DOCS_TIMEOUT_MS` (feature `test-seams` only) replaces the 120-second limit. | The livelock, hang, and orphan tests then run in seconds. |
+| I10 | The queue tests | The protocol tests run once per instance through a macro. A test drain retries a `Busy` answer for 2 seconds. | A child that another test forks holds a copy of the lock file until its `exec`. |
+
+Test plan items with no test: the supervisor-death kill in `watch_supervisor` (the code is the same call as the handler), `doc_search` while the index store reports busy (the tool has no read transaction by construction), the byte-identical result on the `memory` and `sqlite` stores, and the Windows extractor path (`raw_arg` and the job). The Windows code has no local test run. `cargo xwin clippy --target x86_64-pc-windows-msvc` compiles it on macOS, and the Windows CI job runs its tests.
+
+## Pre-merge review
+
+The pre-merge review ran on 2026-11-18 over `git diff main...gf/add-document-ingest`.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | major | A blob read error was a store failure (`Transient`). The drain stopped at the same blob in each child, so the sealed file never drained (outside `design.tla`, breaks L1 `Drained`). | Fixed: a read error is a document failure with a marker (D7 table). Test `an_unreadable_blob_gets_a_marker_and_the_drain_goes_on` deletes the loose object of one blob. It failed before the fix. |
+| 2 | minor | A 30-second lock timeout dropped a paid extractor answer. | Fixed: `Work::locked` waits again on `LockTimeout` and drops an answer only on a gone key (I1). No test: a test must hold the graph lock for more than 30 seconds. |
+| 3 | minor | Two owners of "extractor configured": a blank key queued lines that each drain then skipped. | Fixed: `docs::extractor_line` is the one owner (I11). The hook test checks a blank key. It failed before the fix. |
+| 4 | minor | `doc_links` with `concept` took the cache `Mutex` and read a file on an async worker. | Fixed: `Tool::snapshot` resolves the concept key in its blocking task (D9 step 4). `links` gets the resolved entry from the snapshot. |
+| 5 | minor | After a store delete and a new run, the server cache served the old concepts. The model has no store deletion. | Fixed: each cache hit compares the stamp (modification time and size) of the entry file (D9). Unit test `a_cached_entry_is_reloaded_after_the_store_is_deleted_and_written_again`. S1 `CacheExact` holds again for a store with deletion, because a deleted or replaced file never gives a cache hit. |
+| 6 | minor | Spec scenarios and test plan items had no test or a weak test. | Fixed: (1) the rebase test installs only `post-rewrite` and checks one line, and a comment names the lines of the other hooks; (2) `the_watcher_queues_a_head_that_no_hook_reports` (`reset --hard`); (3) `a_deleted_store_is_extracted_again`; (4) `the_drain_skips_lines_without_the_key_and_keeps_them_when_the_version_request_fails`; (5) unit test `doc_search_puts_name_hits_first`; (6) unit test `nodes_of_cuts_at_the_limit_and_sets_truncated`; (7) the kill test runs a second drain and checks the entries and the extract count. |
+| 7 | minor | An oversized blob was streamed in full through `cat-file` on each run. | Fixed: `read::blob` owns the batch slot and ends the batch over the limit, with no read of the body (I5). The existing skip test reads a document after the 9 MiB blob, so it checks the new batch. Discarded: `ls-tree -l`, because it adds an object lookup per blob to every graph build. Discarded: `--batch-command`, because it needs git 2.36 and giraph supports git 2.31. |
+| 8 | minor | `SIGHUP` of a closed terminal left the extractor with no owner. | Fixed: the handler also covers `SIGHUP` and `SIGQUIT` (D3, I2). |
+| 9 | minor | I8 was wrong for `doc_links`; task 5.1 was open; the Windows code was not compiled. | Fixed: I8 corrected, I11 added for the gate. Task 5.1 is ticked: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, and `cargo test --workspace` pass on macOS. `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets -D warnings` passes for the Windows code. |

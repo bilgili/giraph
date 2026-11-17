@@ -22,4 +22,6 @@ Ask the graph before you read files or run Grep. Each line names a tool and the 
 - `branch_impact`: what does this branch change, and what else can break?
 - `findings`: which leads did agents record as useful, dead ends, or corrected?
 - `record_finding`: how do I record the outcome of a lead for later sessions? (Not over HTTP.)
+- `doc_search`: which document explains X? (Needs `giraph docs`; the concept text is not checked.)
+- `doc_links`: which code does this document describe, and which documents mention this symbol?
 - `semantic_search`: which code is near this text in meaning? (Only with `--vectors`.)

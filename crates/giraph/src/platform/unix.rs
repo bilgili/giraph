@@ -11,7 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 /// Names the supervisor pid in the environment of its worker.
@@ -54,6 +54,39 @@ impl WorkerTree {
     pub fn spawn(mut cmd: Command) -> io::Result<WorkerTree> {
         cmd.process_group(0).env(SUPERVISOR_PID, std::process::id().to_string());
         WorkerTree::adopt(cmd.spawn()?)
+    }
+
+    /// Spawns the document extractor `cmd` in a new process group
+    /// (add-document-ingest D3). Not a supervised worker: the environment
+    /// has no link variable, so a giraph inside the extractor does not
+    /// watch this process. The group id goes to the extractor slot, so the
+    /// signal handler of [`end_extractor_on_signals`] and
+    /// [`watch_supervisor`] can end the group when this process ends.
+    pub fn spawn_extractor(mut cmd: Command) -> io::Result<WorkerTree> {
+        for v in LINK_ENV {
+            cmd.env_remove(v);
+        }
+        cmd.process_group(0);
+        // ponytail: a signal between the spawn and the store leaves the
+        // extractor without an owner; block signals around the spawn if that
+        // window shows up.
+        let tree = WorkerTree::adopt(cmd.spawn()?)?;
+        EXTRACTOR.store(tree.pgid, Ordering::SeqCst);
+        Ok(tree)
+    }
+
+    /// The pipes of the leader that the spawn made (`Stdio::piped`).
+    pub fn take_pipes(
+        &mut self,
+    ) -> (
+        Option<std::process::ChildStdin>,
+        Option<std::process::ChildStdout>,
+        Option<std::process::ChildStderr>,
+    ) {
+        match self.child.as_mut() {
+            Some(c) => (c.stdin.take(), c.stdout.take(), c.stderr.take()),
+            None => (None, None, None),
+        }
     }
 
     /// Takes ownership of a child that leads its own group already.
@@ -130,6 +163,7 @@ impl WorkerTree {
         }
         // SAFETY: as above; the leader is still unreaped.
         unsafe { libc::kill(-self.pgid, libc::SIGKILL) };
+        let _ = EXTRACTOR.compare_exchange(self.pgid, 0, Ordering::SeqCst, Ordering::SeqCst);
         child.wait().map(Some)
     }
 }
@@ -167,9 +201,54 @@ pub fn watch_supervisor() {
         while unsafe { libc::getppid() } == sup {
             std::thread::sleep(PARENT_POLL);
         }
+        // The extractor leads a group of its own (add-document-ingest D3).
+        kill_extractor();
         // SAFETY: plain syscall on this process's own group.
         unsafe { libc::kill(0, libc::SIGKILL) };
     });
+}
+
+/// The group id of the running document extractor of this process, or 0
+/// (add-document-ingest D3). [`WorkerTree::spawn_extractor`] sets it, and
+/// the end of that tree clears it.
+static EXTRACTOR: AtomicI32 = AtomicI32::new(0);
+
+/// SIGKILL to the extractor group, when one runs. Async-signal-safe.
+fn kill_extractor() {
+    let g = EXTRACTOR.load(Ordering::SeqCst);
+    if g > 0 {
+        // SAFETY: plain syscall; `g` is the group of a tree of this process.
+        unsafe { libc::kill(-g, libc::SIGKILL) };
+    }
+}
+
+extern "C" fn on_end_signal(sig: libc::c_int) {
+    kill_extractor();
+    // SAFETY: `_exit` is async-signal-safe.
+    unsafe { libc::_exit(128 + sig) };
+}
+
+/// Installs the SIGTERM, SIGINT, SIGHUP, and SIGQUIT handler of a process
+/// that runs the document extractor (`giraph docs`, add-document-ingest
+/// D3): it kills the extractor group, then exits. No grace: an extractor
+/// holds no git lock. SIGHUP covers a closed terminal: the extractor leads
+/// its own group, so the terminal does not reach it.
+pub fn end_extractor_on_signals() {
+    // SAFETY: the handler calls only `kill` and `_exit`, both async-signal-safe.
+    unsafe {
+        let h = on_end_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+            libc::signal(s, h);
+        }
+    }
+}
+
+/// The command that runs the shell line `line`, as git runs `core.editor`
+/// (add-document-ingest D3).
+pub fn shell(line: &str) -> Command {
+    let mut c = Command::new("/bin/sh");
+    c.arg("-c").arg(line);
+    c
 }
 
 static CANCEL: AtomicBool = AtomicBool::new(false);

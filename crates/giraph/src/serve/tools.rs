@@ -49,7 +49,7 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         v
     };
     let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required, "additionalProperties": false});
-    vec![
+    let mut v = vec![
         (
             "graph_status",
             "The view (source HEAD, graph commit, working delta state), node, edge and dep counts, and the engine fingerprints.",
@@ -223,7 +223,10 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
                 &["question", "node_ids", "outcome"],
             ),
         ),
-    ]
+    ];
+    // add-document-ingest D9: always listed.
+    v.extend(super::docs::schemas(&limit));
+    v
 }
 
 /// The default `limit` of `hubs` and `cycles` (add-hub-and-cycle-analysis D6).
@@ -705,7 +708,7 @@ fn arg<'a>(args: &'a Map<String, Value>, k: &str) -> Option<&'a Value> {
     args.get(k).filter(|v| !v.is_null())
 }
 
-fn str_arg(args: &Map<String, Value>, k: &str) -> Result<Option<String>> {
+pub(crate) fn str_arg(args: &Map<String, Value>, k: &str) -> Result<Option<String>> {
     match arg(args, k) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -725,7 +728,7 @@ fn bool_arg(args: &Map<String, Value>, k: &str, default: bool) -> Result<bool> {
     }
 }
 
-fn usize_arg(args: &Map<String, Value>, k: &str) -> Result<Option<usize>> {
+pub(crate) fn usize_arg(args: &Map<String, Value>, k: &str) -> Result<Option<usize>> {
     match arg(args, k) {
         None => Ok(None),
         Some(v) => v

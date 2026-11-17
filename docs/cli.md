@@ -22,6 +22,7 @@ For an overview, read `README.md`. For the MCP (Model Context Protocol) server, 
   - [q](#q)
   - [embed](#embed)
   - [embed --queue](#embed---queue)
+  - [docs](#docs)
   - [search](#search)
   - [export](#export)
   - [--version and -V](#--version-and--v)
@@ -55,6 +56,8 @@ giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
 giraph embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>]
              [--max-tokens <n>] [--precision fp32|fp16|int8]
 giraph embed --queue
+giraph docs [--rev <rev>]
+giraph docs --queue
 giraph search <text> [--rev <rev>] [--k <n>] [--model <name>] [--vectors <url>]
              [--max-tokens <n>] [--precision fp32|fp16|int8]
 giraph export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>]
@@ -288,8 +291,8 @@ When step 8 fails, the next `giraph uninstall` finishes the delete first, also w
 
 **Not removed.** The command does not remove these items:
 
-- The state directories `<git dir>/giraph/`. git ignores them. They hold the logs, the locks, and the embed queue. Delete them by hand.
-- Config keys that you set, such as `giraph.indexUrl`.
+- The state directories `<git dir>/giraph/`. git ignores them. They hold the logs, the locks, the embed queue, and the document queue files `docs.queue`, `docs.queue.draining`, and `docs.lock`. Delete them by hand.
+- Config keys that you set, such as `giraph.indexUrl` and `giraph.docExtractor`.
 - Refs and notes on a remote.
 - The entry of a hook file in `<common git dir>/giraph/installed-hooks` when the command keeps that file. `install` created the file, but it holds lines that you added. The record then names only the kept files.
 
@@ -450,7 +453,7 @@ giraph watch [-d | --stop]
 3. A cycle runs as a child process, `watch --cycle`, under the deadline `GIRAPH_DEADLINE_SECS` (20 seconds by default). At the deadline giraph kills the cycle and its git child processes.
 4. A cycle repairs the tag of `HEAD`, then writes `deltas/WORKING.jsonl`. It deletes the file when the delta is empty.
 5. After a failed cycle, the watcher retries after 5 seconds. The wait doubles up to 60 seconds.
-6. With the feature `embed`, a second thread checks the embed queue every 5 seconds. When the queue has data, it runs `giraph embed --queue` as a child process with the deadline `GIRAPH_EMBED_DEADLINE_SECS` (1800 seconds by default). After a failure it waits 1 second, doubling up to 300 seconds.
+6. A document thread checks the document queue every 5 seconds, in every build. When the queue has data, it runs `giraph docs --queue` as a child process with the deadline `GIRAPH_DOCS_DEADLINE_SECS` (1800 seconds by default). At the deadline, the entries that the child wrote stay, and the queue line stays. With the feature `embed`, a second thread checks the embed queue every 5 seconds. When the queue has data, it runs `giraph embed --queue` as a child process with the deadline `GIRAPH_EMBED_DEADLINE_SECS` (1800 seconds by default). After a failure it waits 1 second, doubling up to 300 seconds.
 7. A commit removes the working delta.
 
 **Foreground.** The watcher logs output lines of the form `<unix seconds>.<milliseconds> giraph watch: <message>` to standard error, for example `1794047889.929 giraph watch: idle`. The watcher stops on the signals SIGINT, SIGTERM, or SIGHUP. On Windows, the watcher stops on Ctrl+C, Ctrl+Break, or a console close. It deletes `WORKING.jsonl` and exits with status 0.
@@ -780,6 +783,58 @@ a24f447…: embedded 2 nodes
 drained 1 commits, skipped 0
 ```
 
+### docs
+
+Extracts the concepts of the committed documents of a source commit through the extractor command. See `docs/document-ingest.md`.
+
+```
+giraph docs [--rev <rev>]
+giraph docs --queue
+```
+
+| Option | Meaning |
+|---|---|
+| `--rev <rev>` | The source commit. Default `HEAD`. The commit needs no graph commit. |
+| `--queue` | Drains the document queue. It must be the only argument. The watcher runs this form for you. |
+
+**Reads.** The git config keys `giraph.graphRepo` and `giraph.docExtractor` of the common config of the source repository. The document store.
+
+**Behavior of `giraph docs [--rev <rev>]`.**
+
+1. The command opens the graph repository. Without `giraph.docExtractor`, it prints `no document extractor: set git config giraph.docExtractor` and exits with status 1.
+2. It sends the version request to the extractor, and puts the extractor fingerprint first in the file `current` of the document store. When the fingerprint was not first, it prints `new extractor fingerprint: N documents to extract`.
+3. It lists the documents of the commit. It drops the documents that have an entry under the fingerprint.
+4. It extracts the other documents one at a time, in path order. It writes an entry, or a failure marker when the run fails. It ignores the old failure markers.
+5. It prints `extracted N, cached C, skipped S, failed F`.
+
+**Behavior of `giraph docs --queue`.**
+
+1. If neither queue file has data, the command exits with status 0.
+2. The command takes an exclusive lock on `docs.lock` without waiting. If another drain holds it, the command prints `another drain runs` and exits with status 0.
+3. The command seals `docs.queue` by renaming it to `docs.queue.draining`.
+4. The first line of the sealed file starts the work: the version request, then the documents of the worktree `HEAD`. The drain skips the documents with an entry and the documents with a failure marker less than 24 hours old. Each later line is done at once.
+5. Without `giraph.docExtractor`, the drain skips each line with one log line.
+6. A failed version request, a version change in an extract answer, or a failed store write stops the drain with status 1. The sealed file stays.
+7. When all lines are done, the command deletes the sealed file and checks the queue again.
+
+Each store write takes the graph lock and reads `giraph.graphRepo` again. After `giraph uninstall` unsets the key, the command writes nothing.
+
+**Exit status.** 0 on success. 1 when a document failed, when the extractor version changed during the run, or on an error. 2 on a usage error.
+
+**Side effects.** Writes `<graph common dir>/giraph/docs/v1/`. Creates `docs.lock`. Renames and deletes the document queue files. Runs the extractor command, one process per request.
+
+**Example.**
+
+```sh
+git config giraph.docExtractor "my-extractor"
+giraph docs
+```
+
+```
+new extractor fingerprint: 2 documents to extract
+extracted 2, cached 0, skipped 0, failed 0
+```
+
 ### search
 
 Prints the nodes nearest in meaning to a text. Build feature `embed`.
@@ -930,6 +985,7 @@ The hook command works as follows:
 | `GIRAPH_EMBED_MAX_TOKENS` | `embed`, `search`, `mcp` | The token limit. |
 | `GIRAPH_EMBED_MAX_MEMORY` | `embed`, `search` | The memory budget, for example `8g`. |
 | `GIRAPH_EMBED_DEADLINE_SECS` | `watch` | The deadline in seconds of one drain child. Default 1800. Build feature `embed`. |
+| `GIRAPH_DOCS_DEADLINE_SECS` | `watch` | The deadline in seconds of one document drain child. Default 1800. |
 
 Each process reads the environment that it inherits. A hook reads the environment of the shell that runs `git`. A detached watcher and its children read the environment of the shell that ran `giraph watch -d`. Set a git config key when you need the same value in every process.
 
@@ -959,6 +1015,7 @@ These variables are test seams. A build has them only with the cargo feature `te
 | `GIRAPH_PAUSE_IN_WRITE_MS` | Pauses inside a write section. |
 | `GIRAPH_EMBED_PAUSE_MS` | Pauses `embed --queue` at the start. |
 | `GIRAPH_MCP_PAUSE_MS` | Pauses each MCP tool call. |
+| `GIRAPH_DOCS_TIMEOUT_MS` | Replaces the 120-second limit of one extractor run. |
 
 ## Configuration
 
@@ -975,6 +1032,7 @@ giraph reads these keys from the config file of the source repository (`<common 
 | `giraph.embedPrecision` | you | `embed`, `search`, `mcp` | `fp32`, `fp16`, or `int8`. |
 | `giraph.embedMaxTokens` | you | `embed`, `search`, `mcp` | The token limit. |
 | `giraph.embedMaxMemory` | you | `embed`, `search` | The memory budget. |
+| `giraph.docExtractor` | you | `docs`, hooks, `watch` | The command line of the document extractor. A hook also uses its presence as the switch for the document queue. `uninstall` keeps it. |
 
 `install` also reads `core.hooksPath` through the normal git config rules.
 
@@ -1051,6 +1109,7 @@ These commands create the state directory when it does not exist:
 - `embed --queue`.
 - `mcp` and `search`, only when a working delta file exists. They then probe the watcher.
 - A hook or a watcher cycle that queues an entry for the embed queue.
+- `docs --queue`, and a hook or a watcher cycle that appends a document trigger line.
 - A hook that logs a failure.
 - `init` and `install`, when they create a hook file. They create `<common git dir>/giraph/`, which is the state directory of the main worktree.
 
@@ -1069,6 +1128,9 @@ The state directory holds these files:
 | `embed.queue` | The graph commits that wait for embedding. One queue entry on each line: a 40-character graph commit id. |
 | `embed.queue.draining` | The sealed queue that `embed --queue` works on. |
 | `embed.lock` | The lock of the drain. giraph never deletes the file. |
+| `docs.queue` | The document triggers. One line for each hook run: the 40-character source commit id of `HEAD`. |
+| `docs.queue.draining` | The sealed queue that `docs --queue` works on. |
+| `docs.lock` | The lock of the document drain. giraph never deletes the file. |
 
 ### In the graph repository
 
@@ -1084,6 +1146,7 @@ The state directory holds these files:
 | `.git/giraph-empty-hooks/` | An empty directory. `core.hooksPath` of the graph repository points to it, so no hook runs there. |
 | `.git/giraph/index/` | The index store files of `mcp`. A cache. |
 | `.git/giraph/vectors.sqlite` | The default vector store. A cache. Build feature `embed`. |
+| `.git/giraph/docs/v1/` | The document store of `docs`. A cache. See `docs/document-ingest.md`. |
 | `<graph path>.worktrees/<id>/` | The graph worktree of a linked source worktree. giraph removes it when the source worktree is gone. |
 
 The main source worktree uses the graph repository itself as its graph worktree.
@@ -1110,6 +1173,6 @@ Without `embed`, the commands `embed` and `search` fail with `giraph: embedding 
 
 ## The MCP server tools
 
-`giraph mcp` lists these tools: `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, `history`, and `branch_impact`. With the feature `embed` and a vector store URL, it also lists `semantic_search`.
+`giraph mcp` lists these tools: `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, `history`, `branch_impact`, `doc_search`, and `doc_links`. With the feature `embed` and a vector store URL, it also lists `semantic_search`.
 
 `docs/mcp-server.md` describes the parameters, the limits, the `view` block, and the index store of each tool. `docs/embedding-store.md` describes `semantic_search`.

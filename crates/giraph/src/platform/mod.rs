@@ -20,6 +20,9 @@
 //!   git runner.
 //! - [`private_dir`], [`open_private`], [`check_owned_file`]: the state
 //!   directory and the index store directory (D7).
+//! - [`WorkerTree::spawn_extractor`], [`end_extractor_on_signals`], and
+//!   [`shell`]: the document extractor tree (add-document-ingest D3).
+//! - [`create_private`]: a new private file, never an existing one.
 //! - [`write_atomic`]: a file write that a reader never sees half done
 //!   (add-graph-exports D6, add-agent-install D6).
 //! - [`file_id`], [`file_id_nofollow`], [`rename_noreplace`], [`unlink`],
@@ -70,6 +73,13 @@ fn serve_stop(
             }
         }
     }
+}
+
+/// Creates the new file `path` with [`open_private`] and `create_new`
+/// (add-document-ingest D1): it fails with `AlreadyExists` when any file,
+/// or a link, is at `path`, so the file has one writer.
+pub fn create_private(path: &std::path::Path) -> io::Result<std::fs::File> {
+    open_private(path, std::fs::OpenOptions::new().write(true).create_new(true))
 }
 
 /// The file that [`write_atomic`] writes for `dest`: the target of a link,

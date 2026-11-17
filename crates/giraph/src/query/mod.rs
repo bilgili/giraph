@@ -165,7 +165,14 @@ async fn with_nodes<R: GraphRead>(
 /// Whether the name target `to` matches the node name `name` (D13): equal,
 /// or ends with `.` + `name`.
 pub(crate) fn name_hit(to: &Target, name: &str) -> bool {
-    matches!(to, Target::Name(n) if n == name || n.strip_suffix(name).is_some_and(|p| p.ends_with('.')))
+    matches!(to, Target::Name(n) if name_matches(n, name))
+}
+
+/// The D13 name rule over text: `text` equals `name`, or ends with `.` +
+/// `name`. The one owner; document mentions use it too
+/// (add-document-ingest D8).
+pub(crate) fn name_matches(text: &str, name: &str) -> bool {
+    text == name || text.strip_suffix(name).is_some_and(|p| p.ends_with('.'))
 }
 
 /// The language set of a [`LastName`].

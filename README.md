@@ -16,7 +16,7 @@ An MCP (Model Context Protocol) server gives programs and agents queries over th
 - **More than 150 languages.** Tree-sitter grammars parse them. `docs/port-status.md` lists each language.
 - **Calls that an import or a definition proves.** This works for Python, TypeScript, and JavaScript only. A call with no proof is a separate edge kind, so you can tell facts from guesses.
 - **Deterministic output.** The same source commit and the same giraph version give the same bytes. The fold of all deltas equals a full index.
-- **An MCP server with twenty tools.** They give search, callers, callees, impact, the shortest path between two nodes, hubs and dependency cycles, the communities of the code and the edges between them, the graph of one file, the source text of one node, the changes of one commit, the history of one symbol, a small subgraph for a question in plain words, the impact of a branch, and the findings that agents record. A build with the feature `embed` adds the tool `semantic_search`. Over HTTP, the server lists no tool that writes, so `record_finding` is absent there.
+- **An MCP server with twenty-two tools.** They give search, callers, callees, impact, the shortest path between two nodes, hubs and dependency cycles, the communities of the code and the edges between them, the graph of one file, the source text of one node, the changes of one commit, the history of one symbol, a small subgraph for a question in plain words, the impact of a branch, the findings that agents record, and the concepts of the documents. A build with the feature `embed` adds the tool `semantic_search`. Over HTTP, the server lists no tool that writes, so `record_finding` is absent there.
 - **Search by meaning.** An optional embedding store finds the nodes nearest to a text. It uses SQLite or Postgres. The release packages have default features only, so they lack the commands `embed` and `search`. Build from source with the feature `embed` to get them.
 - **Sharing.** `giraph push` and `giraph fetch` move a graph between clones. Each fetched tag passes a check first.
 - **Hooks and linked worktrees.** Four git hooks keep the graph current. Each linked worktree has its own state.
@@ -213,6 +213,8 @@ This section is a short overview. `docs/cli.md` describes every command, option,
 | `giraph q <tool> [<key>=<value>]... [--format json\|text]` | Runs one tool of the MCP server and prints the result. Exit status 3 means no match. |
 | `giraph embed [--rev <rev>] [--model <name>] [--vectors <url>]` | Embeds the nodes of a graph. Needs the feature `embed`. |
 | `giraph embed --queue` | Embeds the commits that the hooks queued. Needs the feature `embed`. |
+| `giraph docs [--rev <rev>]` | Extracts the concepts of the committed documents through the command of `giraph.docExtractor`. See `docs/document-ingest.md`. |
+| `giraph docs --queue` | Extracts the documents of `HEAD` when the hooks queued a trigger. The watcher runs it. |
 | `giraph search <text> [--rev <rev>] [--k <n>]` | Prints the nodes nearest in meaning to `<text>`. Needs the feature `embed`. |
 | `giraph export <format> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]` | Writes the graph of a commit as `json`, `graphml`, `cypher`, `mermaid`, or an offline `html` page. See `docs/cli.md`. |
 | `giraph hook <name>` | Runs one hook. Git calls it. You do not run it. |
@@ -331,6 +333,8 @@ The server has these tools:
 | `branch_impact` | What a branch changes, from the merge base of `base` (default `main`) and `head` (default `HEAD`), and the files or symbols of `base` that call or read what it changed or removed. |
 | `findings` | The findings that agents recorded with `record_finding` in this source worktree, newest first. `node` keeps only the findings of one node. |
 | `record_finding` | Records the outcome of a lead (`useful`, `dead_end`, or `corrected`) with the question and the node ids, for later sessions. Not over HTTP. |
+| `doc_search` | The concepts of the committed documents whose name or summary contains a text. Needs `giraph docs`. The concept text comes from an external extractor and is not checked. |
+| `doc_links` | The concepts that mention a node, or the nodes that the mentions of a concept name. Each link is `unproven`. |
 | `semantic_search` | The nodes nearest in meaning to a text. Needs the feature `embed`. |
 
 `callers`, `callees`, and `impact` take one node reference. The reference is a node `id`, or a `qn` with the optional `file`, `kind`, and `line`. It can also be a `file` with `kind: "Module"` (the module of the file) or `kind: "File"` (the File node). A `qn` also matches as a suffix after a `.`, so the import path of a symbol works. `search_nodes`, `callers`, `callees`, and `impact` accept `shape: "brief"`. This gives the hits grouped by file, each hit as the name inside the file and its first line, with no ids. To ask about a hit, give its name as `qn`, its group as `file`, and its line as `line`. A tool call with an unknown argument name is an error.
@@ -389,6 +393,7 @@ giraph reads these settings. For a setting with more than one source, the first 
 | Embedding model | `--model`, `GIRAPH_EMBED_MODEL`, git config `giraph.embedModel` |
 | Embedding precision | `--precision`, `GIRAPH_EMBED_PRECISION`, git config `giraph.embedPrecision`, the default `fp16` for the default model, else `fp32` |
 | Embedding token limit | `--max-tokens`, `GIRAPH_EMBED_MAX_TOKENS`, git config `giraph.embedMaxTokens`, the default `1536` |
+| Document extractor command | git config `giraph.docExtractor` |
 | Embedding memory budget | `--max-memory`, `GIRAPH_EMBED_MAX_MEMORY`, git config `giraph.embedMaxMemory`, the default `8g` |
 
 | Environment variable | Use |
@@ -397,6 +402,7 @@ giraph reads these settings. For a setting with more than one source, the first 
 | `GIRAPH_MCP_DEADLINE_SECS` | The time limit of one MCP tool call. The default is 60. |
 | `GIRAPH_INDEX_NAMESPACE` | The namespace of the slots in a shared index store. |
 | `GIRAPH_EMBED_DEADLINE_SECS` | The time limit of one embed run that the watcher starts. The default is 1800. |
+| `GIRAPH_DOCS_DEADLINE_SECS` | The time limit of one document drain that the watcher starts. The default is 1800. |
 
 Do not put a password in a git config key or in `.giraph.toml`. giraph refuses such a URL. A Postgres store reads its password from `PGPASSWORD` or `~/.pgpass`.
 
@@ -449,6 +455,7 @@ If you cannot run the command, do these steps by hand:
 | `CHANGELOG.md` | The changes of each release and the steps to move from 0.x. |
 | `docs/mcp-server.md` | The MCP tools, the view block, and the index store. |
 | `docs/embedding-store.md` | Embeddings, models, vector stores, and the queue. |
+| `docs/document-ingest.md` | Document concepts, the extractor protocol, the document store, and the cost and trust warnings. |
 | `docs/release.md` | The release packages and how to publish them. |
 | `docs/port-status.md` | The languages and their state. |
 | `THIRD_PARTY_NOTICES` | Licenses of ported code and grammars. |

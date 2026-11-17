@@ -8,6 +8,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add the MCP tools `record_finding` and `findings` (OpenSpec change `add-work-memory`). An agent records the outcome of a lead (`useful`, `dead_end`, or `corrected`) for one to 20 node ids. A later session reads the findings, newest first, with `stale: true` for a node id that the view does not have. `get_node` adds the field `findings` with the count per outcome. The server appends one JSON line per finding to `<git dir>/giraph/findings.jsonl` of the source worktree. The file is local, and `giraph push` does not send it. Only `giraph mcp` on standard input and output lists `record_finding`. This is the only write of the server beside its index store. See `docs/mcp-server.md`, section "Findings".
 - Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.

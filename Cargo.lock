@@ -1345,6 +1345,7 @@ dependencies = [
  "ort",
  "proptest",
  "rmcp",
+ "serde",
  "serde_json",
  "sqlite-vec",
  "sqlx",

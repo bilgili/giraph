@@ -134,7 +134,9 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
     rt.block_on(async {
         // mcp-serve-without-graph D1: a bad option ends the start; a missing
         // graph repository gives a closed session.
-        let session = giraph::serve::Session::start(cwd, flag, vectors, model).await?;
+        // add-work-memory D8: standard input and output is the transport of
+        // the local user, so it may append findings.
+        let session = giraph::serve::Session::start(cwd, flag, vectors, model, giraph::serve::Writes::Local).await?;
         let deadline = giraph::serve::protocol::deadline_from_env();
         giraph::serve::protocol::run(session, tokio::io::stdin(), tokio::io::stdout(), deadline)
             .await

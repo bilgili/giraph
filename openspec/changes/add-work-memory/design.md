@@ -218,3 +218,16 @@ Cross-change outcomes:
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 3.1 adds the lines of `findings` and `record_finding` there.
 - Merge order: no change must merge before this change. Gate 0.1 blocks the implementation.
 
+
+## Implementation notes
+
+The implementation follows D1 to D11. These points differ from the text above or add to it:
+
+- D4 step order: `findings::append` opens the file before the size check, and reads the size from the open file. Thus the check and the write use the same file, also when another process replaces the path. The behaviour is the same as steps 2 and 3.
+- D8 seam: `Session::start` takes a `Writes` value, so the transport decides. `giraph mcp` passes `Writes::Local`. `serve::open` keeps the default `Writes::No`. The new `serve::open_writes` takes the value. `Server::tools` and a closed `Session::tools` both call one function, `listed(writes)`, which owns the rule.
+- D8 and add-cli-queries: this base has no `giraph q`. The change that adds it must pass `Writes::Local`.
+- D3: the `Finding` struct uses `serde` with the feature `derive`. The workspace now has `serde` as a direct dependency. The lock file already had `serde` and `serde_derive`.
+- D11 seam: with the feature `test-seams`, the environment variable `GIRAPH_MCP_CORRUPT_FINDING` makes the first `record_finding` try of a server fail as a corrupt store. The seam fires at the end of `call_once`, after the `Finding` is built. The test also checks the log line of the rebuild.
+- `findings` takes `limit` as the other tools do: 50 by default, clamped to 1 to 500.
+- add-http-mcp-transport `assets/tools.md`: this base has no such file, so this change adds no line there. The change that creates the file adds the lines of `findings` and `record_finding`.
+- The README section "Remove giraph" names `findings.jsonl` as an optional step.

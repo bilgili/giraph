@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use gg_extract::Kind;
 use serde_json::{Map, Value, json};
 
+use crate::findings;
 use crate::graph::changes::Status;
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
 use crate::history::{self, CommitChanges};
@@ -130,7 +131,73 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
                 &[],
             ),
         ),
+        (
+            FINDINGS,
+            "Findings that agents recorded with record_finding in this source worktree: {at, commit, node_ids, note?, outcome, question, v} per item, newest first. node: only the findings that name this node id. stale: true when a node id of the finding names no node of the view now (for example after a rename). A local file; giraph push never sends it.",
+            obj(json!({"node": id, "limit": limit}), &[]),
+        ),
+        (
+            RECORD_FINDING,
+            "Record the outcome of a lead for later sessions: useful, dead_end, or corrected, with the question and 1 to 20 distinct node ids of the view. get_node then shows the counts per outcome, and findings lists them. The append is at least once: after a timeout or an error, call findings before you record again.",
+            obj(
+                json!({"question": {"type": "string"},
+                       "node_ids": {"type": "array", "items": id, "minItems": 1, "maxItems": findings::MAX_IDS},
+                       "outcome": {"enum": findings::Outcome::ALL.map(findings::Outcome::as_str)},
+                       "note": {"type": "string"}}),
+                &["question", "node_ids", "outcome"],
+            ),
+        ),
     ]
+}
+
+/// The read tool of add-work-memory D6.
+pub const FINDINGS: &str = "findings";
+
+/// The one tool that writes (add-work-memory D6, D8). `Server::tools` lists
+/// it only with `Writes::Local`.
+pub const RECORD_FINDING: &str = "record_finding";
+
+/// The arguments of `record_finding` (D6 step 1): the question, 1 to 20
+/// distinct node ids, the outcome, and the note.
+pub fn finding_args(args: &Map<String, Value>) -> Result<(String, Vec<NodeId>, findings::Outcome, Option<String>)> {
+    let question = need(args, "question")?;
+    let ids =
+        list_arg(args, "node_ids", NodeId::parse)?.ok_or_else(|| ToolError("missing argument node_ids".into()))?;
+    if !(1..=findings::MAX_IDS).contains(&ids.len()) {
+        return Err(ToolError(format!("node_ids must have 1 to {} ids", findings::MAX_IDS)));
+    }
+    if let Some((_, id)) = ids.iter().enumerate().find(|(i, id)| ids[..*i].contains(id)) {
+        return Err(ToolError(format!("repeated node id {id} in node_ids")));
+    }
+    let o = need(args, "outcome")?;
+    let outcome = findings::Outcome::parse(&o)
+        .ok_or_else(|| ToolError(format!("outcome must be useful, dead_end, or corrected: {o}")))?;
+    Ok((question, ids, outcome, str_arg(args, "note")?))
+}
+
+/// The arguments of `findings` (D6): the optional node and the clamped limit.
+pub fn findings_args(args: &Map<String, Value>) -> Result<(Option<NodeId>, usize)> {
+    let node = match str_arg(args, "node")? {
+        None => None,
+        Some(s) => Some(NodeId::parse(&s).ok_or_else(|| ToolError(format!("node must be 32 lowercase hex: {s}")))?),
+    };
+    Ok((node, query::clamp_limit(usize_arg(args, "limit")?)))
+}
+
+/// The page of `findings`: each finding as its line object, with
+/// `stale: true` when `stale` says so.
+pub fn findings_json(page: &[findings::Finding], stale: impl Fn(&findings::Finding) -> bool, truncated: bool) -> Value {
+    let items: Vec<Value> = page
+        .iter()
+        .map(|f| {
+            let mut v = json!(f);
+            if stale(f) {
+                v["stale"] = json!(true);
+            }
+            v
+        })
+        .collect();
+    json!({"items": items, "truncated": truncated})
 }
 
 /// The history tool (add-commit-changes-tool). It reads the graph repository

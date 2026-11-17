@@ -71,6 +71,8 @@ For each successful open, also the open at the start, it writes `giraph mcp: ope
 | `commit_changes` | What one commit changed, by name, grouped by file. `rev` is any revision, such as a short sha. The base is the nearest first-parent ancestor with a graph commit; for a merge commit it is the first parent, so the answer holds what the merged branch brought in. Each file entry has `added`, `changed`, and `removed` lists of `{name, kind, qn?, sig?}`, a `moved` count, and `status` (`added` or `removed`) for a new or deleted file. `qn` is the name inside the file (for example `Server.call`), present only when it differs from `name`; `sig` is present only to tell overloads apart. A node whose only change is its line span counts in `moved` and is in no list. `path` keeps only the files whose path starts with it; `limit` caps the number of file entries. The result has `commit`, `parents`, `base`, and `engine_changed: true` when the base and the commit were indexed by different engines. It has no `view` block, reads no index store, and ignores uncommitted edits. A commit with no graph commit is an error that names `giraph backfill`. |
 | `history` | The commits that changed a symbol or a file, by the rules of `commit_changes`, over every commit that `rev` (default `HEAD`) reaches. Merge commits give no items; the commits of a merged branch do. With `name`, each item is `{commit, change, file, kind, qn?}` for a node of that name; a node that goes to another file in one commit is one item with `change: moved` and `from`. Without `name`, each item is `{commit, change, file}` for a file under `path`; a rename is one item with `change: renamed` and `from`. `change` keeps only `added`, `changed`, `removed`, `moved`, or `renamed`. `order` is `newest` (default) or `oldest`. The result is `{changes: {items, truncated}, untagged, commits}`. `commits` maps the full sha of each commit of the items to `{subject, date}`: the first line of the commit message, cut at 72 characters, and the committer date as `YYYY-MM-DD`. An item does not repeat them. An item whose base is not the first parent carries `base`; an item of a commit whose two folds come from different engines carries `engine_changed: true`; `sig` tells overloads apart. `untagged` counts the commits with no graph commit or no tagged first-parent ancestor. The tool reads no index store and has no `view` block. |
 | `semantic_search` | Only with the feature `embed` and a vector store URL: the nodes nearest in meaning to a text query. See `docs/embedding-store.md`. |
+| `findings` | The findings that agents recorded in this source worktree, newest first (see "Findings"). `node` keeps the findings that name that node id. `limit` and `truncated` work as in the other tools. An item is `{at, commit, node_ids, note?, outcome, question, v}`, plus `stale: true` when a node id of the finding names no node of the view. |
+| `record_finding` | Records the outcome of a lead: `question`, `node_ids` (1 to 20 distinct node ids of the view), `outcome` (`useful`, `dead_end`, or `corrected`), and an optional `note`. The result is `{finding}` with the `view` block. Only `giraph mcp` on standard input and output lists this tool (see "Findings"). |
 
 ## Tool arguments
 
@@ -148,6 +150,26 @@ Each result except a `commit_changes` or `history` result has a `view` object. I
 | `working` | `applied` when the uncommitted edits are part of the answer. Else `absent`, `no_watcher`, `probe_error`, `stale_base`, or `invalid`. |
 | `engine_match` | `false` when the graph was made by another engine version. The graph is still correct for that engine. |
 | `store`, `slot` | The index store backend and the slot of this worktree. Only in `graph_status`. |
+
+## Findings
+
+An agent can record the outcome of a lead with `record_finding`. A later session sees it with `findings`, and `get_node` adds a `findings` field to each node that has findings, for example `"findings": {"dead_end": 2}`. The field has one count per outcome and leaves out an outcome with no findings.
+
+The server writes each finding as one JSON (JavaScript Object Notation) line to `<git dir>/giraph/findings.jsonl`. This is the state directory of the source worktree, so each source worktree has its own file. The line has the fields of the `findings` item and `v: 1`. `at` is the time in Unix seconds. `commit` is the `source_head` of the view.
+
+Rules:
+
+- The file is local. `giraph push` does not send it, and no graph commit holds it. The findings never change a graph answer.
+- The server writes `findings.jsonl` and its index store, and nothing else. `record_finding` changes no ref, no object, no note, and no file of a graph worktree.
+- Only `giraph mcp` on standard input and output lists and accepts `record_finding`. Another transport lists `findings` only. A call of `record_finding` there gives the error `unknown tool record_finding`.
+- An id that names no node of the view gives the error `unknown node <id>`. The file then gets no line.
+- One line is 4,096 bytes at most. A longer finding gives the error `finding too large: <n> bytes; the limit is 4096`.
+- When the file is 8 MiB or larger, `record_finding` gives the error `findings.jsonl is full; delete it or move it`.
+- Each append is one write call, so two servers can append at the same time. A line that does not parse is skipped.
+- The append is at least once. After the error `timed out`, after a cancel, or after a write error, the finding can still be in the file. Call `findings` before you record the finding again.
+- A rename, a move to another file, or a signature change gives a node a new id. The old findings then carry `stale: true`.
+
+To remove all findings, delete `findings.jsonl`. `findings` then gives an empty list.
 
 ## Index store
 

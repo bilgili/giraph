@@ -313,25 +313,19 @@ pub async fn community_call<R: GraphRead>(
         }
         BRIDGES => {
             let page = &c.bridges[..c.bridges.len().min(limit)];
-            let ids: Vec<NodeId> = page
-                .iter()
-                .flat_map(|b| match b.edge.to {
-                    Target::Node(t) => vec![b.edge.from, t],
-                    Target::Name(_) => vec![b.edge.from],
-                })
-                .collect();
+            // `Bridge::to` is the node end of `Bridge::edge` (D2 inputs are
+            // node-to-node links).
+            let ids: Vec<NodeId> = page.iter().flat_map(|b| [b.edge.from, b.to()]).collect();
             let nodes = rows(r, ids).await?;
             let end = |id: &NodeId| nodes.get(id).map_or(Value::Null, member_json);
             let items: Vec<Value> = page
                 .iter()
                 .map(|b| {
                     let mut v = json!({"kind": b.edge.kind.as_str(), "from": end(&b.edge.from),
+                                       "to": end(&b.to()),
                                        "from_community": b.from_community.to_string(),
                                        "to_community": b.to_community.to_string(),
                                        "pair_edges": b.pair_edges, "score": b.score});
-                    if let Target::Node(t) = &b.edge.to {
-                        v["to"] = end(t);
-                    }
                     if let Some(s) = Strength::of(b.edge.kind) {
                         v["strength"] = json!(s.as_str());
                     }

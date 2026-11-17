@@ -21,8 +21,23 @@ pub const COMMUNITY_KINDS: [EdgeKind; 4] = [
     EdgeKind::Reads,
 ];
 
-/// The run stops after this many levels (D3).
+/// A pass stops after this many levels (D3).
 const LEVELS_MAX: usize = 32;
+
+/// The run stops after this many passes (D3).
+const PASSES_MAX: u64 = 16;
+
+/// The pass budget in input links times passes (D3, D9): one pass costs
+/// about one second per 600,000 links in a release build.
+const PASS_WORK_MAX: u64 = 1_200_000;
+
+/// D3: the pass cap for `links` input links, from 1 to `PASSES_MAX`.
+// ponytail: a graph above PASS_WORK_MAX / 2 links gets one or two passes and
+// can keep an improving move; a cheaper later pass (only the communities
+// that changed) lifts the ceiling if large repositories need it.
+fn passes_max(links: u64) -> u64 {
+    (PASS_WORK_MAX / links.max(1)).clamp(1, PASSES_MAX)
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Communities {
@@ -56,6 +71,17 @@ pub struct Bridge {
     pub score: u64,
 }
 
+impl Bridge {
+    /// The `to` node of `edge`: an input link joins two nodes (D2), so
+    /// `finish` builds every bridge edge with `Target::Node`.
+    pub fn to(&self) -> NodeId {
+        match self.edge.to {
+            Target::Node(t) => t,
+            Target::Name(_) => unreachable!("a bridge joins two nodes"),
+        }
+    }
+}
+
 impl Communities {
     /// The community with id `id`.
     pub fn get(&self, id: &NodeId) -> Option<&Community> {
@@ -65,6 +91,7 @@ impl Communities {
 
 /// One level of the run: an undirected weighted graph without self-loops.
 /// The self-loop weight of an aggregate counts in `deg` only (D3).
+#[derive(Clone)]
 struct Level {
     /// Sorted by neighbour, no duplicate, no self-loop.
     adj: Vec<Vec<(u32, u64)>>,
@@ -112,13 +139,38 @@ pub fn detect(p: &Projection) -> Communities {
     finish(p, &input, &verts, &comm)
 }
 
-/// D3: the levels of the run. Returns the community label of each vertex.
-fn leiden(mut g: Level) -> Vec<u32> {
+/// D3: the passes of the run. Each pass starts at level 0 from the
+/// partition of the last pass, relabelled in vertex order, until the
+/// partition stops changing. Returns the community label of each vertex.
+fn leiden(g: Level) -> Vec<u32> {
+    let mut part: Vec<u32> = (0..g.adj.len() as u32).collect();
+    let links = g.deg.iter().sum::<u64>() / 2;
+    for _ in 0..passes_max(links) {
+        let next = relabel(&pass(g.clone(), part.clone()));
+        if next == part {
+            break;
+        }
+        part = next;
+    }
+    part
+}
+
+/// Labels `0..k` in the order of the lowest vertex of each community.
+fn relabel(comm: &[u32]) -> Vec<u32> {
+    let mut to: BTreeMap<u32, u32> = BTreeMap::new();
+    comm.iter()
+        .map(|&c| {
+            let next = to.len() as u32;
+            *to.entry(c).or_insert(next)
+        })
+        .collect()
+}
+
+/// D3: one pass, the levels from the start partition `comm` of level 0.
+fn pass(mut g: Level, mut comm: Vec<u32>) -> Vec<u32> {
     let m2: i128 = g.deg.iter().map(|&d| d as i128).sum();
-    let n0 = g.adj.len();
     // The vertex of the current level of each vertex of level 0.
-    let mut of: Vec<u32> = (0..n0 as u32).collect();
-    let mut comm: Vec<u32> = of.clone();
+    let mut of: Vec<u32> = (0..g.adj.len() as u32).collect();
     for level in 0..LEVELS_MAX {
         local_moving(&g, &mut comm, m2);
         if comm.iter().collect::<BTreeSet<_>>().len() == g.adj.len() {

@@ -139,19 +139,130 @@ fn equal_labels_get_the_name_suffix() {
     );
 }
 
-/// A level-2 graph: vertex 0 stands for an aggregate with a self-loop of
-/// weight 3, so its degree is 1 + 2 * 3. The self-loop is not in `adj`, so
-/// it never counts in `k_i,C`. Hand-computed with `2m = 10`: vertex 0 stays
-/// (gain -4), vertex 1 joins vertex 2 (gain 8 over 0), and nothing moves after.
+/// A level-0 graph of unit-weight undirected links.
+fn level(n: usize, links: &[(u32, u32)]) -> Level {
+    let mut rows: Vec<BTreeMap<u32, u64>> = vec![BTreeMap::new(); n];
+    let mut deg = vec![0u64; n];
+    for &(a, b) in links {
+        for (x, y) in [(a, b), (b, a)] {
+            *rows[x as usize].entry(y).or_default() += 1;
+            deg[x as usize] += 1;
+        }
+    }
+    let adj = rows.into_iter().map(|r| r.into_iter().collect()).collect();
+    Level { adj, deg }
+}
+
+/// A level-2 graph from `aggregate`: the triangle {0, 1, 2} becomes vertex
+/// A with a self-loop of weight 3 (degree 7), and vertex 3 becomes B
+/// (degree 1). `2m = 8`. Hand-computed: A moves to B (gain 8 * 1 - 7 * 1 =
+/// 1 over 0), B stays (1 over 0), so `[1, 1]`. If the self-loop counted in
+/// `k_i,C`, A would stay (8 * 3 = 24 over 1) and B would move: `[0, 0]`.
+/// Refinement then merges A into B (A: 8 * 1 >= 7 * 1; B: 8 * 1 >= 1 * 7).
 #[test]
 fn self_loops_count_in_the_degree_only() {
-    let g = Level {
-        adj: vec![vec![(1, 1)], vec![(0, 1), (2, 1)], vec![(1, 1)]],
-        deg: vec![7, 2, 1],
+    let g0 = level(4, &[(0, 1), (0, 2), (1, 2), (2, 3)]);
+    let comm0 = [0, 0, 0, 3];
+    let (g, map, start) = aggregate(&g0, &comm0, &comm0);
+    assert_eq!(map, [0, 0, 0, 1]);
+    assert_eq!(start, [0, 1]);
+    assert_eq!(g.adj, [vec![(1, 1)], vec![(0, 1)]], "no self-loop entry");
+    assert_eq!(g.deg, [7, 1], "the member degree sum");
+    let mut comm = start;
+    local_moving(&g, &mut comm, 8);
+    assert_eq!(comm, [1, 1]);
+    assert_eq!(refine(&g, &comm, 8), [1, 1]);
+}
+
+/// The `(v, c)` of a vertex whose single move raises modularity, if any.
+fn improving_move(g: &Level, comm: &[u32]) -> Option<(usize, u32)> {
+    let m2: i128 = g.deg.iter().map(|&d| d as i128).sum();
+    let n = g.adj.len();
+    let mut tot = vec![0i128; n];
+    let mut size = vec![0usize; n];
+    for v in 0..n {
+        tot[comm[v] as usize] += g.deg[v] as i128;
+        size[comm[v] as usize] += 1;
+    }
+    for v in 0..n {
+        let (cur, kv) = (comm[v], g.deg[v] as i128);
+        let mut w: BTreeMap<u32, i128> = BTreeMap::new();
+        for &(u, x) in &g.adj[v] {
+            *w.entry(comm[u as usize]).or_default() += x as i128;
+        }
+        let stay = m2 * w.get(&cur).copied().unwrap_or(0) - kv * (tot[cur as usize] - kv);
+        if size[cur as usize] > 1 && stay < 0 {
+            return Some((v, u32::MAX));
+        }
+        for (&c, &wc) in &w {
+            if c != cur && m2 * wc - kv * tot[c as usize] > stay {
+                return Some((v, c));
+            }
+        }
+    }
+    None
+}
+
+/// Each community is connected inside the level-0 graph.
+fn connected(g: &Level, comm: &[u32]) -> bool {
+    let mut seen = vec![false; comm.len()];
+    let mut roots = BTreeSet::new();
+    for s in 0..comm.len() {
+        if seen[s] {
+            continue;
+        }
+        if !roots.insert(comm[s]) {
+            return false;
+        }
+        let mut stack = vec![s];
+        seen[s] = true;
+        while let Some(v) = stack.pop() {
+            for &(u, _) in &g.adj[v] {
+                let u = u as usize;
+                if !seen[u] && comm[u] == comm[v] {
+                    seen[u] = true;
+                    stack.push(u);
+                }
+            }
+        }
+    }
+    true
+}
+
+/// D3: the iterated run ends node-optimal. Random planted partitions from a
+/// fixed LCG (no crate, same graphs on each target): no single move of a
+/// level-0 vertex raises modularity, and each community stays connected.
+#[test]
+fn iterated_run_is_node_optimal() {
+    let mut s: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rnd = |m: u64| {
+        s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (s >> 33) % m
     };
-    let mut comm = vec![0, 1, 2];
-    local_moving(&g, &mut comm, 10);
-    assert_eq!(comm, [0, 2, 2]);
+    for case in 0..300 {
+        let n = 20 + rnd(60) as usize;
+        let k = 2 + rnd(6);
+        let (p_in, p_out) = (20 + rnd(60), 1 + rnd(10));
+        let mut links = Vec::new();
+        for a in 0..n as u32 {
+            for b in a + 1..n as u32 {
+                let p = if a as u64 % k == b as u64 % k { p_in } else { p_out };
+                if rnd(100) < p {
+                    links.push((a, b));
+                }
+            }
+        }
+        let g = level(n, &links);
+        // isolated vertices are no vertex of `detect` (D2)
+        if g.deg.contains(&0) {
+            continue;
+        }
+        let comm = leiden(g.clone());
+        assert_eq!(improving_move(&g, &comm), None, "case {case}");
+        assert!(connected(&g, &comm), "case {case}");
+    }
 }
 
 #[test]
@@ -291,22 +402,20 @@ fn golden_and_twice_equal() {
 }
 
 const GOLDEN: &str = "\
-query.f5 f5 0.144 13 [graph.f3 graph.f7 graph.f4 graph.f1 graph.f6 graph.f0 graph.f5 graph.f8 graph.f2 query.f5]
-sync.f8 f7 0.144 13 [sync.f6 sync.f7 sync.f1 sync.f3 sync.f0 sync.f4 sync.f8 sync.f5 sync.f2 serve.f2]
+query.f5 query 0.167 12 [query.f0 query.f6 query.f1 query.f4 query.f3 query.f7 query.f5 query.f2 query.f8]
+serve.f7 serve 0.167 12 [serve.f7 serve.f1 serve.f3 serve.f6 serve.f4 serve.f0 serve.f5 serve.f8 serve.f2]
 store.f2 store 0.167 12 [store.f1 store.f3 store.f6 store.f0 store.f7 store.f4 store.f2 store.f5 store.f8]
 watch.f1 watch 0.167 12 [watch.f1 watch.f4 watch.f0 watch.f6 watch.f3 watch.f7 watch.f8 watch.f2 watch.f5]
-serve.f7 serve 0.179 10 [serve.f7 serve.f6 serve.f4 serve.f0 serve.f1 serve.f3 serve.f5 serve.f8]
-query.f0 query 0.179 10 [query.f0 query.f1 query.f3 query.f7 query.f6 query.f2 query.f4 query.f8]
+sync.f8 sync 0.167 12 [sync.f7 sync.f1 sync.f3 sync.f0 sync.f6 sync.f4 sync.f8 sync.f5 sync.f2]
+graph.f7 graph 0.167 12 [graph.f7 graph.f4 graph.f1 graph.f6 graph.f3 graph.f0 graph.f5 graph.f8 graph.f2]
 model.Base model 0.2 4 [model.Base model.K0 model.K2 model.K1 model.LIMIT]
-CALLS store.f2->graph.f4 store.f2|query.f5 1 90
-CALLS watch.f5->sync.f7 watch.f1|sync.f8 1 90
-CALLS serve.f1->query.f5 serve.f7|query.f5 1 80
-CALLS serve.f1->store.f3 serve.f7|store.f2 1 72
-READS graph.f0->model.LIMIT query.f5|model.Base 1 50
-CALLS query.f5->query.f6 query.f5|query.f0 2 80
-CALLS serve.f1->serve.f2 serve.f7|sync.f8 2 80
-CALLS query.f4->query.f5 query.f0|query.f5 2 80
-CALLS serve.f2->serve.f3 sync.f8|serve.f7 2 80
+CALLS store.f2->graph.f4 store.f2|graph.f7 1 81
+CALLS serve.f1->query.f5 serve.f7|query.f5 1 81
+CALLS serve.f1->store.f3 serve.f7|store.f2 1 81
+CALLS graph.f3->query.f5 graph.f7|query.f5 1 81
+CALLS watch.f5->sync.f7 watch.f1|sync.f8 1 81
+CALLS sync.f6->serve.f2 sync.f8|serve.f7 1 81
+READS graph.f0->model.LIMIT graph.f7|model.Base 1 45
 ";
 
 /// D9 measurement, not a gate: `cargo test --release -p giraph --lib

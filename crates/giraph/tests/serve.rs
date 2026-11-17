@@ -2221,7 +2221,9 @@ fn community_tools() {
     }
     assert_eq!(seen[0], seen[1], "memory and sqlite give the same bytes");
 
-    // A working delta that adds b1 -> a1: hubs sees it, communities do not.
+    // A working delta that adds b1 -> a1, a second bridge if it applied.
+    // Each tool runs first on a fresh server, so its memo is cold: the
+    // result comes from the committed graph, not from an earlier memo fill.
     let head = e.git(&src, &["rev-parse", "HEAD"]);
     let g = e.tag(&graph, &head).unwrap();
     let _w = FakeWatcher::start(&src);
@@ -2229,7 +2231,6 @@ fn community_tools() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     rt().block_on(async {
         let s = serve::open(&src, Some("memory:")).await.unwrap();
-        let before = call(&s, "communities", json!({})).await;
         let id = |n: &'static str| {
             let s = &s;
             async move { NodeId::parse(&id_of(s, n).await.unwrap()).unwrap() }
@@ -2240,14 +2241,22 @@ fn community_tools() {
             from: id("b1").await,
             to: Target::Node(id("a1").await),
         });
-        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
-        let hubs = call(&s, "hubs", json!({})).await;
-        assert_eq!(hubs["view"]["working"], json!("applied"), "{hubs}");
-        let after = call(&s, "communities", json!({})).await;
-        assert_eq!(after["view"]["working"], json!("ignored"), "{after}");
-        assert_eq!(after["communities"], before["communities"]);
+        let list = call(&s, "communities", json!({})).await;
         let b = call(&s, "bridges", json!({})).await;
-        assert_eq!(b["bridges"]["items"].as_array().unwrap().len(), 1, "{b}");
+        s.close().await;
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        for (tool, key, cold) in [("communities", "communities", &list), ("bridges", "bridges", &b)] {
+            let s = serve::open(&src, Some("memory:")).await.unwrap();
+            let got = call(&s, tool, json!({})).await;
+            assert_eq!(got["view"]["working"], json!("ignored"), "{got}");
+            assert_eq!(got[key], cold[key], "{tool} equals a cold server without the delta");
+            if tool == "bridges" {
+                assert_eq!(got["bridges"]["items"].as_array().unwrap().len(), 1, "{got}");
+                let hubs = call(&s, "hubs", json!({})).await;
+                assert_eq!(hubs["view"]["working"], json!("applied"), "{hubs}");
+            }
+            s.close().await;
+        }
     });
 }
 

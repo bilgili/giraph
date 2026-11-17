@@ -28,4 +28,4 @@
 ## 5. Verify
 
 - [ ] 5.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
-- [ ] 5.2 Run `openspec validate add-document-ingest --strict`.
+- [x] 5.2 Run `openspec validate add-document-ingest --strict`.

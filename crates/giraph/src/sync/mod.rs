@@ -246,15 +246,48 @@ pub fn move_graph_head(repo: &GraphRepo, commit: &str) -> repo::Result<()> {
     }
 }
 
+/// What [`run`] did.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Synced {
+    Done,
+    /// `giraph.graphRepo` no longer names the graph repository
+    /// (add-uninstall-command D5): the run wrote nothing, and the caller
+    /// writes nothing more (no queue append, no `gc --auto`).
+    KeyGone,
+}
+
+impl Synced {
+    /// For a command that the user runs: a gone key is an error.
+    pub fn done(self) -> Result<()> {
+        match self {
+            Synced::Done => Ok(()),
+            Synced::KeyGone => Err(repo::Error::KeyGone.into()),
+        }
+    }
+}
+
 /// D10 steps 1–6 for `targets`. `checkout` marks a `post-checkout` run, whose
 /// targets the E3 gate drops during a bisect or a rebase. Pushes the graph
 /// commit of each tag it creates to `created`, in creation order, also when
 /// a later step fails: a created tag is durable, and a rerun finds it and
 /// reports nothing. It runs no `gc --auto`: the caller runs it after its
 /// queue append (D6).
-pub fn run(repo: &GraphRepo, targets: &[String], checkout: bool, created: &mut Vec<String>) -> Result<()> {
+pub fn run(repo: &GraphRepo, targets: &[String], checkout: bool, created: &mut Vec<String>) -> Result<Synced> {
     let source: &Path = &repo.source;
-    let lock = repo.lock(LOCK_TIMEOUT)?;
+    // Test seam (feature `test-seams`): a hook worker in flight during
+    // `giraph uninstall` (add-uninstall-command D12).
+    if cfg!(feature = "test-seams")
+        && let Some(ms) = std::env::var("GIRAPH_SYNC_PAUSE_BEFORE_LOCK_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    let lock = match repo.lock_named(LOCK_TIMEOUT) {
+        Err(repo::Error::KeyGone) => return Ok(Synced::KeyGone),
+        l => l?,
+    };
     // Step 2 (F1): the first step under the lock, before any slow or
     // crash-prone step.
     delete_stale_working(repo, source_head(source)?.as_deref())?;
@@ -293,5 +326,5 @@ pub fn run(repo: &GraphRepo, targets: &[String], checkout: bool, created: &mut V
         }
     }
     drop(lock);
-    Ok(())
+    Ok(Synced::Done)
 }

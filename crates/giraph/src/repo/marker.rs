@@ -67,18 +67,30 @@ pub fn linked_root(graph: &Path) -> PathBuf {
 /// graph repository. `Ok(None)` when the key is absent (a hook is then a
 /// no-op, D10).
 pub fn open(source: &Path) -> Result<Option<GraphRepo>> {
+    let Some(path) = graph_repo_key(source)? else {
+        return Ok(None);
+    };
+    check(source, Path::new(&path)).map(Some)
+}
+
+/// The value of `giraph.graphRepo` in the source common config.
+pub fn graph_repo_key(source: &Path) -> Result<Option<String>> {
     let config = common_dir(source)?.join("config");
-    let Some(path) = run_opt(
+    run_opt(
         git(source)
             .arg("config")
             .arg("--file")
             .arg(&config)
             .args(["--get", GRAPH_REPO_KEY]),
-    )?
-    else {
-        return Ok(None);
-    };
-    check(source, Path::new(&path)).map(Some)
+    )
+}
+
+/// Whether `giraph.graphRepo` still names the graph repository of `repo`
+/// (add-uninstall-command D5). A hook-time writer calls it under the graph
+/// lock, before its first write: `giraph uninstall` can unset the key while
+/// the writer waits for the lock.
+pub fn still_named(repo: &GraphRepo) -> Result<bool> {
+    Ok(graph_repo_key(&repo.source)?.is_some_and(|k| canonical(Path::new(&k)).is_ok_and(|p| p == repo.path)))
 }
 
 /// Applies every refusal rule of D8 to `graph` and returns the checked pair.

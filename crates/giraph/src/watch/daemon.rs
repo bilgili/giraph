@@ -350,6 +350,17 @@ pub fn stop(repo: &GraphRepo) -> Result<String> {
     Ok(format!("stopped watcher (pid {pid})"))
 }
 
+/// Whether a watcher holds the instance lock in the state directory `dir`,
+/// with the pid text of `watch.pid` (add-uninstall-command D2). Creates no
+/// file: a missing `watch.lock` means no watcher.
+pub fn running(dir: &Path) -> Result<Option<String>> {
+    let f = match state::open(&dir.join(LOCK), OpenOptions::new().read(true)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        r => r?,
+    };
+    Ok((!hold(&f)?).then(|| pid_text(dir)))
+}
+
 /// Takes the instance lock if it is free and keeps it (until `f` drops), so
 /// no new watcher can start while `--stop` cleans up.
 fn hold(f: &File) -> Result<bool> {

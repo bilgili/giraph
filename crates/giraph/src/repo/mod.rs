@@ -40,6 +40,9 @@ pub enum Error {
     /// A git child failed.
     Git(String),
     Io(std::io::Error),
+    /// `giraph.graphRepo` no longer names this graph repository, so a writer
+    /// that took the lock writes nothing (add-uninstall-command D5).
+    KeyGone,
 }
 
 impl fmt::Display for Error {
@@ -54,6 +57,10 @@ impl fmt::Display for Error {
             ),
             Error::Git(m) => write!(f, "git: {m}"),
             Error::Io(e) => write!(f, "io: {e}"),
+            Error::KeyGone => write!(
+                f,
+                "giraph.graphRepo no longer names this graph repository (giraph uninstall?); nothing written"
+            ),
         }
     }
 }

@@ -277,3 +277,42 @@ Cross-change findings:
 | Later hook-time writers inherit the in-flight worker race | D5 states the key rule for every hook-time writer under the graph lock. The document worker of `add-document-ingest` is outside this change directory. That change must read the key again under the lock. |
 | The status-2 rule needs one owner | D8 uses the `usage: ` rule of `add-graph-exports` D6. |
 | Atomic file writes | Fixed. D4 rewrites a hook file through `platform::write_atomic`, shared with `add-agent-install` D6 and `add-graph-exports` D6. The record files use `platform::open_private`. |
+
+## Implementation notes
+
+The implementation follows D1 to D12. This section records the small deviations and the reason for each.
+
+| Item | Design | Implementation | Reason |
+|---|---|---|---|
+| Watcher probe | `daemon::running(top) -> Result<bool>` | `daemon::running(state dir) -> Result<Option<pid>>` | The plan already has the path of `watch.lock` from `git rev-parse --git-path`. The refusal text needs the pid. The probe creates no file. |
+| Key unset | `git config --unset` | `git config --unset-all` | `--unset` fails on a key with more than one value. Exit status 5 still means "no key". |
+| Key re-read | `sync::run` reads the key | `repo::marker::still_named(repo)`, called by `sync::run` under the lock | `marker` owns the key read. `marker::graph_repo_key` is the one reader; `marker::open` uses it too. |
+| Hook rewrite | The plan computes the content | `install::remove_hooks` reads each file again and stops when the bytes changed after the plan | A user edit between the plan and the write is never lost. This is the rule of add-agent-install D6 step 3. |
+| Warning line | `<path>:<line>` | The line number counts the lines of the new content | The user edits the file after the run. |
+| Kept shebang file | `kept <path>: no record that giraph created it` | The run prints `<path>: removed the giraph line` and the `kept` line | The first line tells that the file changed. |
+| Pending record | Two pairs | One `<path>\t<tombstone>` line for each pair | A read refuses a line whose tombstone is not the path with the suffix `.giraph-deleting`. A write refuses a path with a tab or a line break. A damaged record thus never names another path to delete. |
+| Key without a graph repository | Not stated | `graph repository <path>: does not open (<error>)` | The key is gone after the run, so the line keeps the path. |
+| Worktree list | `git worktree list --porcelain -z` | `git worktree list --porcelain`, one line for each attribute | git 2.31, the oldest version that giraph supports, has no `-z` for this command. A worktree path with a line break is not supported. |
+| README | Starts with `giraph agent uninstall` (D9) | No such line | The command `giraph agent uninstall` does not exist in this base. `add-agent-install` adds the line when it lands. |
+| Test seam | "a test variable" (D12) | `GIRAPH_SYNC_PAUSE_BEFORE_LOCK_MS` in `sync::run`, feature `test-seams` only | `docs/cli.md` lists it with the other test-only variables. |
+
+Shared helpers. This change adds `platform::write_atomic` (add-agent-install D6 steps 1 and 4) and the `usage: ` rule for status 2 in `main.rs` (add-graph-exports D6). The later changes reuse them.
+
+No TLA+ model change. The code follows the order of `design_late.cfg`: lock from the hook step to the unset, the record before the unset, and the rename after the release.
+
+## Pre-merge review
+
+A Claude review ran over `git diff main...gf/add-uninstall-command`. This table records each finding and its outcome.
+
+| # | Finding | Outcome |
+|---|---|---|
+| 1 | The key re-check guards only the first lock section of `sync::run`. `gc --auto` in the hook worker, the second lock of a watcher cycle, the backfill loop, and the fetch sections skip it. | Fixed. The lock boundary owns the check now. `GraphRepo::lock_named` takes the lock, then calls `marker::still_named`, and gives `Error::KeyGone` when the key is gone. Every writer after `init` uses it: `sync::run`, the second lock of a watcher cycle, `watch::delete_working`, the backfill loop, and the three fetch sections. `init` and `uninstall` keep the plain `lock`. `sync::run` returns `Synced::KeyGone`. The hook worker and the watcher cycle then skip the queue append, `gc --auto`, and the rest of the cycle. `backfill` and `fetch` turn `KeyGone` into an error with `Synced::done`. The CHANGELOG line names what the code does. New test: `a_hook_worker_waiting_on_the_lock_writes_nothing_with_delete_graph`. |
+| 2 | `remove_hooks` measures the record length after the edit loop removed entries, so a record with a kept entry is not written. | Fixed, test first. `remove_hooks` compares the final record with the record that the plan read. New test: `a_kept_created_hook_stays_in_the_record`. It failed before the fix. |
+| 3 | `finish_delete` deletes a `<path>` made again after the first rename. | Fixed, test first. A pair whose tombstone exists is renamed already. The run removes only the tombstone and prints a `kept <path>` line. New test: `a_path_made_again_after_the_rename_is_kept`. It failed before the fix. |
+| 4 | `write_pending` refuses a bad path after the hooks changed, writes a non-UTF-8 path wrongly, and writes the record in place. | Fixed. The plan builds the record text with `pending_text`. A path that is not UTF-8, or that has a tab, a carriage return, or a line break, is a refusal before any change. The plan also refuses an existing tombstone that no record names. `write_pending` writes through `platform::write_atomic`. Unit test: `the_record_refuses_a_path_it_cannot_hold`. |
+| 5 | `write_atomic` follows a stale temporary link, creates the file with the default mode, replaces a dangling link with a file, and does not sync the parent directory. | Fixed. The temporary file is removed first and opened with `create_new`. On Unix it gets the mode of the old file at creation. A dangling link resolves through `read_link` (one level). On Unix the parent directory is synced after the rename. Unit tests: `a_stale_tmp_link_is_not_followed_and_a_private_file_stays_private`, `a_dangling_link_stays_a_link`. |
+| 6 | Tests are missing for several branches, and the in-flight test does not make the worker wait on the held lock. | Fixed. An uninstall-side seam (`GIRAPH_UNINSTALL_LOCKED_FILE`, feature `test-seams`) pauses under the graph lock. The new in-flight test uses it with `--delete-graph`. New tests cover a graph worktree outside `<graph>.worktrees/`, an extra entry there, `refs/giraph/remotes/<r>/src/<sha>` refs end to end, a running watcher whose graph repository does not open, a damaged or truncated `uninstall-pending` record, and `lock_named` on a gone key. The "hook file changed after the plan" branch has no test: it needs a write between two steps of one process, and no seam exists there. |
+| 7 | The `HEAD` tree check matches on substrings, and the spec omits `deltas/WORKING.jsonl.tmp`. | Fixed. `is_deltas_tree` splits the entry at the tab and checks the type and the name. Unit test: `only_the_tree_deltas_passes`. The `graph-repo-sync` delta names `deltas/WORKING.jsonl.tmp`. |
+| 8 | `docs/cli.md` does not tell that `installed-hooks` can stay. The status-2 rule changes `giraph search` with no text. | Fixed. "Not removed" names the kept record entry. A CHANGELOG line records the status change. The change is intended under `add-graph-exports` D6. |
+
+No TLA+ model change. Finding 1 moves the existing check to the lock boundary, so every writer has the guarded action that the model gives the hook worker. The model stays valid for each writer.

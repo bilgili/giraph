@@ -11,7 +11,7 @@ use giraph::graph::{build, codec, model::Delta};
 use giraph::repo::resolve_commit;
 use giraph::repo::tree::GitTree;
 
-const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | agent install [--platform <name>]... [--scope project|user] [--nudge] | agent uninstall [--platform <name>]... [--scope project|user] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]>";
+const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | uninstall [--delete-graph] [--delete-notes] [--force] | agent install [--platform <name>]... [--scope project|user] [--nudge] | agent uninstall [--platform <name>]... [--scope project|user] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]>";
 
 fn index(args: &[String]) -> Result<(), String> {
     let (mut path, mut rev, mut out): (Option<PathBuf>, String, Option<PathBuf>) = (None, "HEAD".into(), None);
@@ -62,6 +62,19 @@ fn init(cwd: &Path, exe: &Path, args: &[String]) -> Result<(), String> {
         r.head
     );
     Ok(())
+}
+
+fn uninstall(cwd: &Path, args: &[String]) -> Result<(), String> {
+    let mut f = giraph::uninstall::Flags::default();
+    for a in args {
+        match a.as_str() {
+            "--delete-graph" => f.delete_graph = true,
+            "--delete-notes" => f.delete_notes = true,
+            "--force" => f.force = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    giraph::uninstall::run(cwd, f, &mut |l| println!("{l}")).map_err(|e| e.to_string())
 }
 
 fn backfill(cwd: &Path, args: &[String]) -> Result<(), String> {
@@ -504,6 +517,7 @@ fn main() -> ExitCode {
             print_lines(lines);
             r
         }
+        Some("uninstall") => uninstall(&cwd, &args[1..]),
         Some("init") => init(&cwd, &exe, &args[1..]),
         Some("backfill") => backfill(&cwd, &args[1..]),
         // One supervised watcher cycle (D12); its exit status is the result.

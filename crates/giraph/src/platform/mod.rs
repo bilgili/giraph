@@ -73,21 +73,28 @@ fn serve_stop(
 }
 
 /// Write `dest` so a reader never sees a partial file (add-graph-exports D6,
-/// add-agent-install D6). A symbolic link at `dest` is resolved first, so a
+/// add-agent-install D6, add-uninstall-command D4). A symbolic link at `dest` is resolved first, so a
 /// link that a dotfile manager owns stays a link; a caller that must not
 /// follow links checks first. `fill` writes to a unique
 /// `<file>.giraph-tmp.<pid>.<n>` in the same directory, which `create_new`
 /// (O_CREAT|O_EXCL) opens, so a planted link is never followed and two runs
 /// never share an inode. On Unix the new file starts with the mode of the
 /// old file, so a private file is never readable by others. A rename puts
-/// the bytes in place; a failed write removes the temporary file and leaves
-/// `dest` as it was.
+/// the bytes in place, and on Unix the parent directory is synced after it.
+/// A failed write removes the temporary file and leaves `dest` as it was.
+/// The parent directory must exist (add-uninstall-command D4).
 pub fn write_atomic(dest: &std::path::Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let target = match std::fs::canonicalize(dest) {
         Ok(p) => p,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => dest.to_path_buf(),
+        // A dangling link resolves to the path that it names, so it stays a
+        // link (add-uninstall-command D4).
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::read_link(dest) {
+            // ponytail: one level of a dangling link; a dangling chain writes the first hop's name.
+            Ok(to) => dest.parent().unwrap_or(std::path::Path::new("")).join(to),
+            Err(_) => dest.to_path_buf(),
+        },
         Err(e) => return Err(e),
     };
     let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
@@ -121,7 +128,13 @@ pub fn write_atomic(dest: &std::path::Path, fill: impl FnOnce(&mut dyn Write) ->
             f.set_permissions(p)?;
         }
         f.sync_all()?;
-        std::fs::rename(&tmp, &target)
+        std::fs::rename(&tmp, &target)?;
+        // A crash after the rename keeps the new name (add-uninstall-command D4).
+        #[cfg(unix)]
+        if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -217,5 +230,16 @@ mod write_atomic_tests {
         write_atomic(&f, |w| w.write_all(b"new")).unwrap();
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_stays_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let link = d.path().join("l");
+        std::os::unix::fs::symlink("target", &link).unwrap();
+        write_atomic(&link, |w| w.write_all(b"x\n")).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(d.path().join("target")).unwrap(), b"x\n");
     }
 }

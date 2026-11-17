@@ -585,7 +585,14 @@ pub fn run_into(cwd: &Path, home: Option<&Path>, o: &Options, out: &mut Vec<Stri
             return Err(format!("{} changed during the install; run the command again", p.shown));
         }
         match &p.new {
-            Some(t) => crate::platform::write_atomic(&p.path, t.as_bytes()).map_err(|e| format!("{}: {e}", p.shown))?,
+            // D6 steps 2 and 4: the missing parents, then the one atomic write
+            // (`platform::write_atomic` resolves a link and keeps the mode).
+            Some(t) => p
+                .path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| crate::platform::write_atomic(&p.path, |w| w.write_all(t.as_bytes())))
+                .map_err(|e| format!("{}: {e}", p.shown))?,
             None => {
                 std::fs::remove_file(&p.path).map_err(|e| format!("{}: {e}", p.shown))?;
                 prune(&p.path, &root);

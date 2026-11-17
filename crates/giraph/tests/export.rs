@@ -132,6 +132,14 @@ fn o_is_refused_under_the_worktrees_dir_and_through_a_symlinked_parent() {
     assert_eq!(o.status.code(), Some(1));
     assert!(!graph.join("out.json").exists());
     assert_no_tmp(&graph);
+    // A link at `-o` itself: `write_atomic` follows it, so its target counts.
+    let inner = graph.join("victim.json");
+    fs::write(&inner, "keep").unwrap();
+    let file_link = src.join("out-link.json");
+    std::os::unix::fs::symlink(&inner, &file_link).unwrap();
+    let o = run(&e, &src, &["json", "-o", file_link.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&inner).unwrap(), "keep");
 }
 
 #[test]

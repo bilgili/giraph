@@ -46,57 +46,6 @@ use std::time::Duration;
 /// SIGTERM, then SIGKILL; Codex M2). Windows has no grace (D2, F-03).
 pub const GRACE: Duration = Duration::from_secs(2);
 
-/// Writes `bytes` to `path` so a reader never sees a partial file
-/// (add-agent-install D6). A symbolic link at `path` is followed, so a link
-/// that a dotfile manager owns stays a link; a caller that must not follow
-/// links checks first. Missing parent directories are created. The bytes go
-/// to a new file `<file>.giraph-tmp.<pid>.<n>` in the same directory, which
-/// `create_new` opens (O_CREAT|O_EXCL), so a link or a file that already has
-/// that name is never followed or reused. On Unix the new file starts with
-/// the mode of the old file, so a private file is never readable by others.
-/// A rename puts the bytes in place. Each error path removes the new file.
-pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    use std::sync::atomic::AtomicU32;
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let target = match std::fs::canonicalize(path) {
-        Ok(p) => p,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
-        Err(e) => return Err(e),
-    };
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut tmp = target.clone().into_os_string();
-    tmp.push(format!(
-        ".giraph-tmp.{}.{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = std::path::PathBuf::from(tmp);
-    let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        open.mode(perms.as_ref().map_or(0o666, |p| p.mode() & 0o7777));
-    }
-    let put = || -> io::Result<()> {
-        let mut f = open.open(&tmp)?;
-        f.write_all(bytes)?;
-        if let Some(p) = perms {
-            // The umask may clear mode bits at open; this sets them all.
-            f.set_permissions(p)?;
-        }
-        drop(f);
-        std::fs::rename(&tmp, &target)
-    };
-    put().inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
-}
-
 /// The accept loop of a stop channel, on the thread of the server, until
 /// `closed`. Each verified peer goes to `on_peer`. A failed `accept` waits
 /// with a backoff that doubles from 10 ms to 1 s, so a lasting error cannot

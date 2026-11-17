@@ -1,6 +1,6 @@
 # giraph MCP server
 
-`giraph mcp` gives agents graph queries over the commit that a source worktree has checked out, plus the uncommitted edits that the watcher reports. It is a Model Context Protocol (MCP) server on standard input and output. The design is `openspec/changes/add-mcp-query-server/design.md`.
+`giraph mcp` gives agents graph queries over the commit that a source worktree has checked out, plus the uncommitted edits that the watcher reports. It is a Model Context Protocol (MCP) server on standard input and output, or on Streamable HTTP (Hypertext Transfer Protocol) with `--http` (see "HTTP transport"). The design is `openspec/changes/add-mcp-query-server/design.md`.
 
 ## Start the server
 
@@ -56,6 +56,69 @@ At the start, the server writes one of these lines to standard error:
 - `giraph mcp: no graph repository for <directory>; tools return an error until "giraph init"`
 
 For each successful open, also the open at the start, it writes `giraph mcp: opened <graph repository>`. A failed write to standard error, for example a closed pipe, does not stop the open.
+
+## HTTP transport
+
+`giraph mcp --http <ip:port>` serves the same tools over Streamable HTTP at the path `/mcp`. The results are the same bytes as on standard input and output. The design is `openspec/changes/add-http-mcp-transport/design.md`.
+
+```sh
+export GIRAPH_MCP_TOKEN="$(cat ~/.config/giraph/mcp-token)"
+giraph mcp --http 127.0.0.1:8765
+```
+
+**Token.** Every start with `--http` needs a bearer token. The server reads it from the file of `--token-file`, else from `GIRAPH_MCP_TOKEN`. It removes trailing whitespace from the file content. The token has at least 16 bytes. The server never reads a token from git config or `.giraph.toml`. Without a token, the start stops with this text:
+
+```text
+refusing to serve http without a token: set --token-file or GIRAPH_MCP_TOKEN
+```
+
+Each request sends `Authorization: Bearer <token>`. A request without the right token gets status 401 and no tool result. On Unix, the server writes a warning when the group or others can read the token file. The server removes `GIRAPH_MCP_TOKEN` from its environment at the start, so no git child process gets it. The logs never show the token or a request header.
+
+**Requests.** Each request is one `POST` to `/mcp` with one JSON-RPC message, and the answer is one JSON response. The server keeps no MCP session and has no event stream. A client that closes its request cancels the tool call. A `notifications/cancelled` message has no effect over HTTP. The body limit is 1 MiB (mebibyte). Another path gets status 404. A request with an `Origin` header (a browser page) gets status 403. Each 401, 403, and 404 response closes the connection.
+
+**Connections.** The server holds at most 64 connections. A connection over the limit waits until one closes. A connection that sends no complete request head in 10 seconds closes. This also closes a keep-alive connection that is idle for 10 seconds.
+
+**Host check.** On a loopback address, the server accepts the `Host` values `localhost`, `127.0.0.1`, and `::1`. This stops DNS (Domain Name System) rebinding. `--allowed-host <name>` adds a name, and it is repeatable. On an address that is not loopback and with no `--allowed-host`, the server accepts every `Host` value and writes a warning that it serves plain HTTP.
+
+**TLS.** The server has no TLS (Transport Layer Security). Put a reverse proxy in front of it. This Caddy configuration forwards `mcp.example.com` to a loopback server:
+
+```text
+mcp.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+Start the server with the public name, so that the forwarded `Host` passes:
+
+```sh
+giraph mcp --http 127.0.0.1:8765 --allowed-host mcp.example.com
+```
+
+**Projects.** `--project <name>=<path>` registers a source worktree under a name. The option is repeatable. Each tool then takes the argument `project`, a name from the list. With two or more projects, `project` is required. With one project, an absent `project` means that project. An absent `project` with two or more projects, and a name that is not registered, are tool errors. The server never reads a path that a client sends. Two names for one path are a usage error. The server opens a project at its first call.
+
+```sh
+giraph mcp --http 127.0.0.1:8765 --project app="$HOME/src/app" --project core="$HOME/src/core"
+```
+
+With two or more projects, the server checks the index store location of each project at start. Two projects of different graph repositories with one location stop the start, because each project would drop the slots of the other. For example, `--store sqlite:<directory>` for two repositories stops the start; use the default `sqlite:` or `memory:`. Two worktrees of one repository share the default `sqlite:` directory with different slots, and they serve together. The server does not check a project that has no graph repository at start. If you run `giraph init` in such a project later, give it a store location that no other project uses. `--vectors` with `--project` stops the start, because each project would load its own embedding model.
+
+**Memory ceiling.** The server holds the views of at most 8 projects. It closes the least recently used one when a ninth project gets a call. A call that still runs keeps its project open until it ends. Thus each registered project has at most one live session. Each live session holds its view cache and its fold cache, with up to 3 folds per project at the peak of a call. Thus 8 large graphs need 8 sessions and up to 24 folds in memory. To use less memory, run a second server with fewer projects.
+
+**Write tools.** An HTTP session lists no tool that writes.
+
+**Start line.** `giraph mcp: serving http://<ip:port>/mcp (projects: <names>)`. Without `--project`, the line has no project list.
+
+## Resources
+
+The server lists MCP resources on both transports:
+
+| URI | MIME type | Content |
+|---|---|---|
+| `giraph://status` | `application/json` | The `graph_status` result. With projects: of the first project. |
+| `giraph://tools` | `text/markdown` | A short guide: one line for each tool and the question that it answers. |
+| `giraph://status/<name>` | `application/json` | The `graph_status` result of project `<name>`. Only with `--project`. |
+
+A read of an unknown URI gives the JSON-RPC error `-32002`.
 
 ## Tools
 
@@ -218,3 +281,4 @@ To remove the store, stop the servers and delete `<graph repo>/.git/giraph/index
 | `GIRAPH_INDEX_URL` | The index store URL. |
 | `GIRAPH_INDEX_NAMESPACE` | The namespace of the slots in a shared store. The default is `<host name>:<graph common directory>`. SQLite stores do not use it. |
 | `GIRAPH_MCP_DEADLINE_SECS` | The deadline of one tool call, in seconds. The default is 60. |
+| `GIRAPH_MCP_TOKEN` | The bearer token of `--http`, when `--token-file` is absent. |

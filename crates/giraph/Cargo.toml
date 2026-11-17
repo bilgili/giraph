@@ -29,10 +29,17 @@ libsqlite3-sys = { version = "0.37", default-features = false, optional = true }
 notify = "8.2.0"
 # Async index store and MCP server (add-mcp-query-server D15). Only `giraph mcp`
 # starts a runtime; hooks and the watcher stay synchronous.
-tokio = { version = "1.54", features = ["sync", "rt", "macros", "time", "io-util", "io-std"] }
+tokio = { version = "1.54", features = ["sync", "rt", "macros", "time", "io-util", "io-std", "net", "signal"] }
 tokio-stream = "0.1.19"
 # MCP server (add-mcp-query-server D12): the official Rust SDK, handler written by hand.
-rmcp = { version = "3.8", default-features = false, features = ["server"] }
+rmcp = { version = "3.8", default-features = false, features = ["server", "transport-streamable-http-server"] }
+# `giraph mcp --http` (add-http-mcp-transport D2): the listener and HTTP/1.1
+# framing in front of the rmcp Streamable HTTP service. The versions that
+# Cargo.lock already held.
+hyper = { version = "1.12", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1.5"
+bytes = "1.12"
 # SQLite index store (add-mcp-query-server D9); default, so `sqlite:` is the default store.
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"], optional = true }
 

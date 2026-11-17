@@ -10,7 +10,9 @@
 
 pub mod advance;
 pub mod frame;
+pub mod http;
 pub mod protocol;
+pub mod registry;
 #[cfg(feature = "embed")]
 pub mod semantic;
 pub mod text;
@@ -184,6 +186,26 @@ fn store_args(repo: &GraphRepo, flag: Option<&str>) -> Result<(StoreUrl, Connect
     let common = crate::repo::common_dir(&repo.path).map_err(|e| e.to_string())?;
     let slot = slot_of(repo, &opts.namespace);
     Ok((url, opts, common.join("giraph").join("index"), slot))
+}
+
+/// The place that holds the slots of one namespace (add-multi-repo-graph
+/// D4): the canonical SQLite directory, or the network URL without its
+/// password and the namespace. `memory:` has none. Two servers with one
+/// location prune each other's slots, so a start with many repositories
+/// refuses equal locations. `dir` is the default SQLite directory of
+/// [`store_args`].
+pub(crate) fn store_location(url: &StoreUrl, opts: &ConnectOptions, dir: &Path) -> Option<String> {
+    match url {
+        StoreUrl::Memory => None,
+        StoreUrl::Sqlite { dir: d } => {
+            let d = d.as_deref().unwrap_or(dir);
+            // ponytail: a directory that does not exist yet is compared as
+            // written; canonicalize its nearest existing parent if that matters.
+            let d = crate::platform::canonical(d).unwrap_or_else(|_| d.to_path_buf());
+            Some(d.display().to_string())
+        }
+        StoreUrl::Postgres { url } => Some(format!("{url} namespace {}", opts.namespace)),
+    }
 }
 
 impl Server {
@@ -728,14 +750,18 @@ impl Session {
         if let Some(v) = vectors {
             crate::embed::config::VectorUrl::parse(v)?;
         }
-        match crate::repo::marker::open(cwd) {
-            Ok(Some(repo)) => {
+        // add-http-mcp-transport D5: on the blocking pool, so a project open
+        // never stops the runtime thread.
+        let dir = cwd.to_path_buf();
+        let marker = tokio::task::spawn_blocking(move || read_marker(&dir)).await;
+        match marker {
+            Ok(Ok(Some(repo))) => {
                 log(format_args!("serving {}", repo.source.display()));
                 let server = Server::open_flags(repo, flag, vectors, model, writes).await?;
                 log_opened(&server);
                 Ok(Session::opened(server))
             }
-            Ok(None) | Err(_) => {
+            Ok(Ok(None) | Err(_)) | Err(_) => {
                 log(format_args!(
                     "no graph repository for {}; tools return an error until \"giraph init\"",
                     cwd.display()
@@ -817,29 +843,17 @@ impl Session {
 /// the server with no vector store (D3). The error is the tool error text.
 async fn open_late(cwd: PathBuf, flag: Option<String>, writes: Writes) -> Result<Arc<Server>, String> {
     let dir = cwd.clone();
-    let repo = tokio::task::spawn_blocking(move || {
-        // Test seam (D5, D2 step 9): inside the blocking closure, so a test
-        // of `ping` during the pause fails if this work moves onto the
-        // runtime thread. Live only with `test-seams`.
-        #[cfg(feature = "test-seams")]
-        if let Some(ms) = std::env::var("GIRAPH_MCP_OPEN_PAUSE_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-        {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-        }
-        crate::repo::marker::open(&cwd)
-    })
-    .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r.map_err(|e| e.to_string()))
-    .and_then(|r| r.ok_or_else(|| format!("no {} key", crate::repo::marker::GRAPH_REPO_KEY)))
-    .map_err(|e| {
-        format!(
-            "no graph repository for {}: run \"giraph init\" there, then call the tool again ({e})",
-            dir.display()
-        )
-    })?;
+    let repo = tokio::task::spawn_blocking(move || read_marker(&cwd))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()))
+        .and_then(|r| r.ok_or_else(|| format!("no {} key", crate::repo::marker::GRAPH_REPO_KEY)))
+        .map_err(|e| {
+            format!(
+                "no graph repository for {}: run \"giraph init\" there, then call the tool again ({e})",
+                dir.display()
+            )
+        })?;
     let path = repo.path.clone();
     Server::open_with(repo, flag.as_deref(), None, writes)
         .await
@@ -850,6 +864,22 @@ async fn open_late(cwd: PathBuf, flag: Option<String>, writes: Writes) -> Result
                 path.display()
             )
         })
+}
+
+/// The marker read of a start or a late open. Synchronous: it runs git
+/// children, so the callers run it on the blocking pool.
+fn read_marker(cwd: &Path) -> crate::repo::Result<Option<GraphRepo>> {
+    // Test seam (D5, D2 step 9; add-http-mcp-transport D11): inside the
+    // blocking closure, so a test of `ping` during the pause fails if this
+    // work moves onto the runtime thread. Live only with `test-seams`.
+    #[cfg(feature = "test-seams")]
+    if let Some(ms) = std::env::var("GIRAPH_MCP_OPEN_PAUSE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    crate::repo::marker::open(cwd)
 }
 
 /// A log line on standard error. A failed write (a closed pipe) is ignored,
@@ -875,4 +905,38 @@ pub async fn open_writes(source: &Path, flag: Option<&str>, writes: Writes) -> R
         .map_err(|e| e.to_string())?
         .ok_or("no graph repository: run giraph init")?;
     Server::open(repo, flag, writes).await.map(Session::opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// add-multi-repo-graph D4: one directory under two spellings is one
+    /// location; a password never shows; `memory:` has no location.
+    #[test]
+    fn store_location_rules() {
+        let tmp = std::env::temp_dir();
+        let opts = ConnectOptions::default();
+        let sqlite = |d: &Path| StoreUrl::Sqlite {
+            dir: Some(d.to_path_buf()),
+        };
+        let canon = crate::platform::canonical(&tmp).unwrap();
+        assert_eq!(
+            store_location(&sqlite(&tmp), &opts, Path::new("/x")),
+            store_location(&sqlite(&canon), &opts, Path::new("/y"))
+        );
+        assert_eq!(
+            store_location(&StoreUrl::Sqlite { dir: None }, &opts, &tmp),
+            store_location(&sqlite(&canon), &opts, Path::new("/y"))
+        );
+        assert_eq!(store_location(&StoreUrl::Memory, &opts, &tmp), None);
+        let pg = StoreUrl::parse("postgres://u:hunter2@db/g").unwrap();
+        let ns = ConnectOptions {
+            namespace: "n1".into(),
+            ..ConnectOptions::default()
+        };
+        let loc = store_location(&pg, &ns, &tmp).unwrap();
+        assert!(!loc.contains("hunter2") && loc.ends_with("namespace n1"), "{loc}");
+        assert_eq!(Some(loc), store_location(&pg, &ns, Path::new("/other")));
+    }
 }

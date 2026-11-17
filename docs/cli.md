@@ -44,6 +44,8 @@ giraph watch [-d | --stop]
 giraph fetch [<remote>]
 giraph push [<remote>]
 giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
+           [--http <ip:port> [--token-file <path>] [--allowed-host <name>]...
+            [--project <name>=<path>]...]
 giraph embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>]
              [--max-tokens <n>] [--precision fp32|fp16|int8]
 giraph embed --queue
@@ -437,10 +439,12 @@ pushed 3 notes to origin
 
 ### mcp
 
-Runs the MCP (Model Context Protocol) server on standard input and standard output.
+Runs the MCP (Model Context Protocol) server on standard input and standard output. With `--http`, the server uses Streamable HTTP (Hypertext Transfer Protocol) at the path `/mcp`.
 
 ```
 giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
+           [--http <ip:port> [--token-file <path>] [--allowed-host <name>]...
+            [--project <name>=<path>]...]
 ```
 
 | Option | Type | Default | Meaning |
@@ -448,27 +452,32 @@ giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
 | `--store <url>` | URL | `sqlite:` | The index store. Values: `memory:`, `sqlite:`, `sqlite:<absolute directory>`, `postgres://…`, `postgresql://…`. |
 | `--vectors <url>` | URL | none | The vector store for the tool `semantic_search`. Build feature `embed`. |
 | `--model <name>` | model name | see [embed](#embed) | The embedding model for `semantic_search`. Build feature `embed`. |
+| `--http <ip:port>` | IP address and port | none | Serve over HTTP on this address. A host name is a usage error. Port 0 takes a free port; the start line names it. |
+| `--token-file <path>` | path | none | The file that holds the bearer token. Only with `--http`. |
+| `--allowed-host <name>` | host name | none | One more `Host` value that the server accepts. Repeatable. Only with `--http`. |
+| `--project <name>=<path>` | name and path | none | Register a source worktree under a name. Repeatable. Only with `--http`. The name matches `[A-Za-z0-9_.-]{1,64}`. |
 
-Each option needs a value. An option without a value is a usage error.
+Each option needs a value. An option without a value is a usage error. `--token-file`, `--allowed-host`, and `--project` without `--http` are usage errors. Each usage error text starts with `usage: `. See `docs/mcp-server.md`, section "HTTP transport".
 
 **Reads.**
 
-- Environment: `GIRAPH_INDEX_URL`, `GIRAPH_INDEX_NAMESPACE`, `GIRAPH_MCP_DEADLINE_SECS`. With the feature `embed`, also `GIRAPH_VECTOR_URL`, `GIRAPH_EMBED_MODEL`, `GIRAPH_EMBED_PRECISION`, and `GIRAPH_EMBED_MAX_TOKENS`.
+- Environment: `GIRAPH_INDEX_URL`, `GIRAPH_INDEX_NAMESPACE`, `GIRAPH_MCP_DEADLINE_SECS`, `GIRAPH_MCP_TOKEN`. With the feature `embed`, also `GIRAPH_VECTOR_URL`, `GIRAPH_EMBED_MODEL`, `GIRAPH_EMBED_PRECISION`, and `GIRAPH_EMBED_MAX_TOKENS`.
 - Git config keys: `giraph.graphRepo`, `giraph.indexUrl`. With the feature `embed`, also the git config keys `giraph.vectorUrl`, `giraph.embedModel`, `giraph.embedPrecision`, and `giraph.embedMaxTokens`.
 
 The server does not read `GIRAPH_EMBED_MAX_MEMORY` or `giraph.embedMaxMemory`. It always uses a memory budget of `8g` for `semantic_search`, because one query text needs no split.
 
 **Index store selection.** First the option `--store`, then `GIRAPH_INDEX_URL`, then `giraph.indexUrl`, then `sqlite:`. giraph refuses a `giraph.indexUrl` that holds a password. An empty `GIRAPH_INDEX_URL` is an error. In this build `postgres://…` and `postgresql://…` do not open (`postgres index backend not built`). The server then uses `memory:` for the session and logs the reason.
 
-**Behavior.** The server answers `initialize`, `ping`, `tools/list`, and `tools/call`. It ends a tool call that runs longer than the deadline with the tool error `timed out`. The deadline is `GIRAPH_MCP_DEADLINE_SECS` seconds (60 by default). The server reads the graph repository and never writes it. It takes no graph lock. It stops when standard input closes.
+**Behavior.** The server answers `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`. It ends a tool call that runs longer than the deadline with the tool error `timed out`. The deadline is `GIRAPH_MCP_DEADLINE_SECS` seconds (60 by default). The server reads the graph repository and never writes it. It takes no graph lock. It stops when standard input closes. With `--http`, it stops at Ctrl+C or SIGTERM.
 
 The server also starts with no graph repository, and in a directory that is not a git worktree. Each tool call then gives a tool error that names the directory and `giraph init`. Each tool call also looks for the graph repository again. After `giraph init`, the next tool call opens it. See `docs/mcp-server.md`, section "Start without a graph repository".
 
 **Output.** Standard output holds only protocol messages. Standard error holds logs.
 
-**Exit status.** 0 when standard input closes. 2 for a wrong command line. 1 for a startup error:
+**Exit status.** 0 when standard input closes, or at Ctrl+C or SIGTERM with `--http`. 2 for a wrong command line. 1 for a startup error:
 
 - A bad `--store` value or a bad `GIRAPH_INDEX_URL` value.
+- With `--http`: no token, a token shorter than 16 bytes, a token file that does not read, a project path that does not exist, two projects with one store location, `--vectors` with `--project`, or a bind that fails.
 - With the feature `embed`, a bad `--vectors` value.
 - An open that fails at the start when the graph repository exists. An example is a `giraph.indexUrl` that holds a password.
 
@@ -767,6 +776,7 @@ The hook command works as follows:
 |---|---|---|
 | `GIRAPH_DEADLINE_SECS` | hooks, `watch` | The deadline in whole seconds, at least 1, of one hook run or one watcher cycle. A write section gets three times that time. Default 20. An invalid value gives the default. |
 | `GIRAPH_MCP_DEADLINE_SECS` | `mcp` | The deadline in seconds of one tool call. Default 60. An invalid value gives the default. |
+| `GIRAPH_MCP_TOKEN` | `mcp --http` | The bearer token, when `--token-file` is absent. At least 16 bytes. The server removes it from its environment at the start. |
 | `GIRAPH_INDEX_URL` | `mcp` | The index store URL. An empty value is an error. |
 | `GIRAPH_INDEX_NAMESPACE` | `mcp` | The namespace of the slots in a shared index store. Only a store that is neither SQLite nor memory uses it. This build has no such store. |
 | `GIRAPH_VECTOR_URL` | `embed`, `search`, `mcp`, hooks, `watch` | The vector store URL. An empty value counts as unset. Build feature `embed`. |

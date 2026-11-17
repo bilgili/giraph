@@ -318,11 +318,12 @@ The server has these tools:
 | `commit_changes` | What one commit added, changed, and removed, by name and grouped by file. A function that only moved lines is a count, not a change. |
 | `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file, with the subject and the date of each commit. |
 | `query` | A small subgraph for a question in plain words, such as "how does the watcher stop". It finds the best matching functions, methods, classes, and variables by the words of the question, walks their proven edges, and stops at a token `budget` (default 2,000). No exact name is necessary, and the feature `embed` is not necessary. |
+| `branch_impact` | What a branch changes, from the merge base of `base` (default `main`) and `head` (default `HEAD`), and the files or symbols of `base` that call or read what it changed or removed. |
 | `semantic_search` | The nodes nearest in meaning to a text. Needs the feature `embed`. |
 
 `callers`, `callees`, and `impact` take one node reference. The reference is a node `id`, or a `qn` with the optional `file`, `kind`, and `line`. It can also be a `file` with `kind: "Module"` (the module of the file) or `kind: "File"` (the File node). A `qn` also matches as a suffix after a `.`, so the import path of a symbol works. `search_nodes`, `callers`, `callees`, and `impact` accept `shape: "brief"`. This gives the hits grouped by file, each hit as the name inside the file and its first line, with no ids. To ask about a hit, give its name as `qn`, its group as `file`, and its line as `line`. A tool call with an unknown argument name is an error.
 
-Each answer but `commit_changes` and `history` has a `view` block. It names the source commit, whether the graph is exact for it, and whether the answer includes uncommitted edits; `graph_status` also names the graph commit that answered. A tool call that takes more than 60 seconds ends with the error `timed out`. Set `GIRAPH_MCP_DEADLINE_SECS` to change that.
+Each answer but `commit_changes`, `history`, and `branch_impact` has a `view` block. It names the source commit, whether the graph is exact for it, and whether the answer includes uncommitted edits; `graph_status` also names the graph commit that answered. A tool call that takes more than 60 seconds ends with the error `timed out`. Set `GIRAPH_MCP_DEADLINE_SECS` to change that.
 
 The server keeps a cache of the graph in an index store: a SQLite file for each worktree under `<graph repo>/.git/giraph/index/`. You can delete the cache at any time. `docs/mcp-server.md` describes the tool parameters, the limits, and how to select another store.
 

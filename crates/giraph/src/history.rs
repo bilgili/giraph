@@ -86,14 +86,17 @@ pub fn diff(pre: Option<&Folded>, post: &Folded, path: Option<&str>) -> (Vec<Fil
 
 /// The change of `r` against its base, at most `limit` file entries, only
 /// files under `path` when given (D3, D6, D7). Call with the cache locked
-/// for the whole call. It leaves one fold in `cache`: the base fold, so a
-/// retry or a neighbour commit folds one delta; for a root commit, its own.
+/// for the whole call. `stop` ends the call before the next fold, so a call
+/// past its deadline frees the lock (add-branch-impact-tool pre-merge
+/// review). It leaves one fold in `cache`: the base fold, so a retry or a
+/// neighbour commit folds one delta; for a root commit, its own.
 pub fn compare(
     repo: &GraphRepo,
     cache: &mut FoldCache,
     r: Resolved,
     path: Option<&str>,
     limit: usize,
+    stop: &AtomicBool,
 ) -> Result<CommitChanges> {
     let c = r.graph;
     let mut out = CommitChanges {
@@ -107,6 +110,7 @@ pub fn compare(
     let mut files = match r.base {
         None => {
             // A root commit: everything it holds is new.
+            check(stop)?;
             let post = fold_at(repo, cache, &c)?;
             let files = between(&Graph::default(), &post.graph, path);
             cache.keep_only(&c);
@@ -118,8 +122,10 @@ pub fn compare(
                 // Empty-delta alias: no graph change.
                 return Ok(out);
             }
+            check(stop)?;
             fold_at(repo, cache, &p)?;
             cache.keep_only(&p);
+            check(stop)?;
             fold_at(repo, cache, &c)?;
             let (Some(pre), Some(post)) = (cache.get(&p), cache.get(&c)) else {
                 return Err("fold cache lost a fold".into());
@@ -133,6 +139,168 @@ pub fn compare(
     out.truncated = files.len() > limit;
     files.truncate(limit);
     out.files = files;
+    Ok(out)
+}
+
+/// The error `stopped` once the guard of the call set `stop`.
+fn check(stop: &AtomicBool) -> Result<()> {
+    match stop.load(Ordering::Relaxed) {
+        true => Err("stopped".into()),
+        false => Ok(()),
+    }
+}
+
+/// The commits of a `branch_impact` call and their graph commits
+/// (add-branch-impact-tool D2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub base: String,
+    pub head: String,
+    pub merge_base: String,
+    pub base_graph: String,
+    pub head_graph: String,
+    pub merge_graph: String,
+}
+
+/// D2: `base` and `head` to commits, their merge base, and the three tags.
+/// Needs no fold cache, so a caller runs it before it takes the cache lock.
+pub fn branch_resolve(repo: &GraphRepo, base: &str, head: &str) -> Result<Branch> {
+    let sha =
+        |rev: &str| crate::repo::resolve_commit(&repo.source, rev).map_err(|e| format!("unknown revision {rev}: {e}"));
+    let (b, h) = (sha(base)?, sha(head)?);
+    let Some(m) = crate::repo::read::merge_base(&repo.source, &b, &h)? else {
+        // The shallow check only adds text: its failure keeps the D9 error.
+        let shallow = match crate::repo::read::is_shallow(&repo.source).unwrap_or(false) {
+            true => "; a shallow clone can have no merge base; fetch more history",
+            false => "",
+        };
+        return Err(format!("no merge base of {base} and {head}{shallow}").into());
+    };
+    let tags = repo.tags()?;
+    let tag = |sha: &str| {
+        accepted_tag(repo, &tags, sha).ok_or_else(|| format!("no graph commit for {sha}; run giraph backfill"))
+    };
+    Ok(Branch {
+        base_graph: tag(&b)?,
+        head_graph: tag(&h)?,
+        merge_graph: tag(&m)?,
+        base: b,
+        head: h,
+        merge_base: m,
+    })
+}
+
+/// The answer of `branch_impact` (D7) before the pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchImpact {
+    pub branch: Branch,
+    /// The file entries from the merge base to `head`.
+    pub files: Vec<FileChanges>,
+    /// The dependents in the fold of `base` of what the branch changed.
+    pub affected: crate::query::Impact,
+    pub engine_changed: bool,
+    pub base_moved: bool,
+}
+
+/// The ids of `pre` that the entries change or remove (D4): a paired change
+/// has the id of `post`, so it maps back by kind, file, and qn.
+fn starts_in(pre: &Graph, files: &[FileChanges]) -> BTreeSet<crate::graph::model::NodeId> {
+    let key = |n: &Node| (n.kind, n.file.clone(), n.qn.clone());
+    let paired: BTreeSet<_> = files
+        .iter()
+        .flat_map(|f| &f.changed)
+        .filter(|n| !pre.nodes.contains_key(&n.id))
+        .map(key)
+        .collect();
+    let mut out: BTreeSet<_> = files
+        .iter()
+        .flat_map(|f| f.removed.iter().chain(&f.changed))
+        .map(|n| n.id)
+        .filter(|id| pre.nodes.contains_key(id))
+        .collect();
+    out.extend(pre.nodes.values().filter(|n| paired.contains(&key(n))).map(|n| n.id));
+    out
+}
+
+/// D4: the starts of `m` in the walk fold, by id, else every node with the
+/// same kind, file, and qn. A start with neither has no dependents there.
+fn map_starts(pre: &Graph, walk: &Graph, starts: &BTreeSet<crate::graph::model::NodeId>) -> Vec<Node> {
+    let key = |n: &Node| (n.kind, n.file.clone(), n.qn.clone());
+    let lost: BTreeSet<_> = starts
+        .iter()
+        .filter(|id| !walk.nodes.contains_key(id))
+        .filter_map(|id| pre.nodes.get(id).map(key))
+        .collect();
+    walk.nodes
+        .values()
+        .filter(|n| starts.contains(&n.id) || lost.contains(&key(n)))
+        .cloned()
+        .collect()
+}
+
+/// The walk of D5 on a fold: the reads of `&Graph` never wait, so one poll
+/// gives the answer.
+fn walk_fold(g: &Graph, starts: Vec<Node>, depth: Option<usize>) -> Result<crate::query::Impact> {
+    let mut kinds = crate::query::IMPACT_KINDS.to_vec();
+    kinds.push(EdgeKind::Reads);
+    let mut r = g;
+    let fut = std::pin::pin!(crate::query::impact_seeded(&mut r, starts, &kinds, false, false, depth));
+    match fut.poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+        std::task::Poll::Ready(i) => Ok(i?),
+        std::task::Poll::Pending => panic!("&Graph read waited"),
+    }
+}
+
+/// D3: the comparison of the merge base and `head`, and the walk in the
+/// fold of `base`. Call with the cache locked for the whole call. `stop`
+/// ends the call before the next fold or the walk. It leaves the fold of the
+/// merge base in `cache`.
+pub fn branch_impact(
+    repo: &GraphRepo,
+    cache: &mut FoldCache,
+    b: Branch,
+    depth: Option<usize>,
+    stop: &AtomicBool,
+) -> Result<BranchImpact> {
+    let m = b.merge_graph.clone();
+    let mut out = BranchImpact {
+        base_moved: b.base_graph != m,
+        branch: b,
+        files: Vec::new(),
+        affected: crate::query::Impact {
+            hits: Vec::new(),
+            truncated: false,
+        },
+        engine_changed: false,
+    };
+    if out.branch.head_graph == m {
+        return Ok(out);
+    }
+    check(stop)?;
+    fold_at(repo, cache, &m)?;
+    cache.keep_only(&m);
+    check(stop)?;
+    fold_at(repo, cache, &out.branch.head_graph)?;
+    let (Some(pre), Some(post)) = (cache.get(&m), cache.get(&out.branch.head_graph)) else {
+        return Err("fold cache lost a fold".into());
+    };
+    let (files, engine_changed) = diff(Some(pre), post, None);
+    let starts = starts_in(&pre.graph, &files);
+    (out.files, out.engine_changed) = (files, engine_changed);
+    cache.keep_only(&m);
+    if starts.is_empty() {
+        return Ok(out);
+    }
+    check(stop)?;
+    let base = out.branch.base_graph.clone();
+    fold_at(repo, cache, &base)?;
+    let (Some(pre), Some(walk)) = (cache.get(&m), cache.get(&base)) else {
+        return Err("fold cache lost a fold".into());
+    };
+    let starts = map_starts(&pre.graph, &walk.graph, &starts);
+    check(stop)?;
+    out.affected = walk_fold(&walk.graph, starts, depth)?;
+    cache.keep_only(&m);
     Ok(out)
 }
 

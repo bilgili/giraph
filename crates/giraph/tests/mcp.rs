@@ -162,7 +162,8 @@ fn handshake_tools_and_line_rules() {
             "cycles",
             "commit_changes",
             "history",
-            "query"
+            "query",
+            "branch_impact"
         ]
     );
 
@@ -268,6 +269,54 @@ fn hook_is_not_blocked_by_a_call() {
     );
     assert!(e.tag(&graph, &sha).is_some(), "post-commit tagged the commit");
     assert_eq!(m.response(20)["result"]["isError"], json!(false));
+}
+
+/// add-branch-impact-tool D3, D11: a `branch_impact` call that holds the
+/// apart fold cache does not make a call at a new view wait, because the
+/// slot advance folds through its own cache.
+#[test]
+fn apart_call_does_not_block_the_slot_advance() {
+    let e = Env::new();
+    let src = source(&e);
+    let mut m = Mcp::spawn(
+        &e,
+        &src,
+        &["mcp", "--store", "memory:"],
+        &[("GIRAPH_MCP_APART_PAUSE_MS", "8000")],
+        Stdio::piped(),
+    );
+    let (tx, marks) = channel();
+    let err = m.child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(err).lines().map_while(Result::ok) {
+            if line.contains("giraph mcp: apart pause") && tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    m.handshake();
+    write(&src, "b.py", "def g():\n    pass\n");
+    e.commit(&src, "new view");
+    // base HEAD~1, head HEAD: the call folds both under the apart lock.
+    m.send(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call",
+                  "params": {"name": "branch_impact", "arguments": {"base": "HEAD~1", "head": "HEAD"}}}));
+    // Call 31 goes out only once call 30 holds the apart lock.
+    marks.recv_timeout(WAIT).expect("the apart call took the lock");
+    let t0 = std::time::Instant::now();
+    let v = m.call(
+        31,
+        "search_nodes",
+        json!({"query": "g", "field": "name", "mode": "exact"}),
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "the call waited: {:?}",
+        t0.elapsed()
+    );
+    let items = &v["result"]["structuredContent"]["items"];
+    assert_eq!(items.as_array().map(Vec::len), Some(1), "{v}");
+    assert!(!m.seen.contains_key(&30), "the apart call still holds its lock");
+    assert_eq!(m.response(30)["result"]["isError"], json!(false));
 }
 
 /// Task 6.3, static: no server module names the graph lock (D2).

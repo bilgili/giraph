@@ -8,7 +8,7 @@ use gg_extract::Kind;
 use serde_json::{Map, Value, json};
 
 use crate::graph::analysis::{Direction, HUB_DEFAULT_KINDS, Level};
-use crate::graph::changes::Status;
+use crate::graph::changes::{FileChanges, Status};
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
 use crate::history::{self, CommitChanges};
 use crate::query::analysis;
@@ -172,6 +172,16 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
                 &["question"],
             ),
         ),
+        (
+            BRANCH_IMPACT,
+            "What a branch changes and what else can break, from two commits of the source repository. The change: from the merge base of base and head to head, by the rules of commit_changes (changes: file entries as in commit_changes). affected: the nodes that reach a changed or removed node through reverse CALLS, INHERITS, IMPLEMENTS, IMPORTS, and READS edges (proven only), in the graph of base, with their smallest depth; added nodes have no dependents yet. shape \"files\" (default): {file, depth, count} per file; shape \"names\": {id, name, kind, file, depth}. limit: the size of each page. base, head, and merge_base are full shas. base_moved: base is past the merge base, so affected also holds the callers that base added. engine_changed: the two graphs come from different engines, so the lists also hold extraction differences. No view block; uncommitted edits do not count.",
+            obj(
+                json!({"base": {"type": "string", "default": "main"}, "head": {"type": "string", "default": "HEAD"},
+                       "depth": {"type": "integer", "minimum": 1, "maximum": query::DEPTH_MAX, "default": query::DEPTH_DEFAULT},
+                       "shape": {"enum": ["files", "names"], "default": "files"}, "limit": limit}),
+                &[],
+            ),
+        ),
     ]
 }
 
@@ -215,6 +225,50 @@ pub async fn query_tool<R: GraphRead>(r: &mut R, ask: &ranked::Ask, extra: &[Nod
         json!({"seeds": seeds, "nodes": q.nodes.iter().map(ranked::node_item).collect::<Vec<_>>(),
               "edges": q.edges.iter().map(ranked::edge_item).collect::<Vec<_>>(), "truncated": q.truncated}),
     )
+}
+
+/// The branch tool (add-branch-impact-tool), run apart like `commit_changes`.
+pub const BRANCH_IMPACT: &str = "branch_impact";
+
+/// `(base, head, depth, shape, limit)` of a `branch_impact` call (D6).
+pub fn branch_args(args: &Map<String, Value>) -> Result<(String, String, Option<usize>, BranchShape, usize)> {
+    let shape = match str_arg(args, "shape")?.as_deref() {
+        None | Some("files") => BranchShape(ImpactShape::Files),
+        Some("names") => BranchShape(ImpactShape::Names),
+        Some(v) => return Err(ToolError(format!("shape must be files or names: {v}"))),
+    };
+    Ok((
+        str_arg(args, "base")?.unwrap_or_else(|| "main".into()),
+        str_arg(args, "head")?.unwrap_or_else(|| "HEAD".into()),
+        usize_arg(args, "depth")?,
+        shape,
+        query::clamp_limit(usize_arg(args, "limit")?),
+    ))
+}
+
+/// The `affected` shape of `branch_impact`: `files` or `names`.
+#[derive(Clone, Copy)]
+pub struct BranchShape(ImpactShape);
+
+/// The result of `branch_impact` (D7): two pages of at most `limit` items.
+pub fn branch_json(b: &history::BranchImpact, shape: BranchShape, limit: usize) -> Value {
+    let page = |mut items: Vec<Value>, cut: bool| {
+        let truncated = cut || items.len() > limit;
+        items.truncate(limit);
+        json!({"items": items, "truncated": truncated})
+    };
+    let mut v = json!({
+        "base": b.branch.base, "head": b.branch.head, "merge_base": b.branch.merge_base,
+        "changes": page(files_json(&b.files), false),
+        "affected": page(impact_items(&b.affected, shape.0), b.affected.truncated),
+    });
+    if b.engine_changed {
+        v["engine_changed"] = json!(true);
+    }
+    if b.base_moved {
+        v["base_moved"] = json!(true);
+    }
+    v
 }
 
 /// The history tool (add-commit-changes-tool). It reads the graph repository
@@ -347,8 +401,18 @@ fn changes_list(nodes: &[Node], module: Option<&str>) -> Value {
 /// The result of `commit_changes` (D5): empty lists, a zero `moved`, and an
 /// absent `status` are left out. `files` is a page, so `cap` cuts it.
 pub fn changes_json(c: &CommitChanges) -> Value {
-    let files: Vec<Value> = c
-        .files
+    let files = files_json(&c.files);
+    let mut v = json!({"commit": c.commit, "parents": c.parents, "base": c.base,
+                       "files": {"items": files, "truncated": c.truncated}});
+    if c.engine_changed {
+        v["engine_changed"] = json!(true);
+    }
+    v
+}
+
+/// The file entries of `commit_changes` and `branch_impact` (D5).
+fn files_json(files: &[FileChanges]) -> Vec<Value> {
+    files
         .iter()
         .map(|f| {
             let module = f.module_qn.as_deref();
@@ -368,13 +432,7 @@ pub fn changes_json(c: &CommitChanges) -> Value {
             }
             v
         })
-        .collect();
-    let mut v = json!({"commit": c.commit, "parents": c.parents, "base": c.base,
-                       "files": {"items": files, "truncated": c.truncated}});
-    if c.engine_changed {
-        v["engine_changed"] = json!(true);
-    }
-    v
+        .collect()
 }
 
 fn arg<'a>(args: &'a Map<String, Value>, k: &str) -> Option<&'a Value> {
@@ -656,11 +714,18 @@ enum ImpactShape {
 /// The walk limit cut `i` before this projection, so `truncated` is the
 /// same in every shape (D3).
 async fn impact_json<R: GraphRead>(r: &mut R, i: &Impact, shape: ImpactShape) -> Result<Value> {
-    let hits: Vec<Value> = match shape {
-        ImpactShape::Brief => {
-            let groups = query::brief(r, i.hits.clone()).await?;
-            return Ok(json!({"groups": groups_json(&groups, |d| Some(json!(d))), "truncated": i.truncated}));
-        }
+    if let ImpactShape::Brief = shape {
+        let groups = query::brief(r, i.hits.clone()).await?;
+        return Ok(json!({"groups": groups_json(&groups, |d| Some(json!(d))), "truncated": i.truncated}));
+    }
+    Ok(json!({"items": impact_items(i, shape), "truncated": i.truncated}))
+}
+
+/// The projections of `impact` that read nothing (add-branch-impact-tool
+/// D7); `Brief` reads the graph, so it gives no items here.
+fn impact_items(i: &Impact, shape: ImpactShape) -> Vec<Value> {
+    match shape {
+        ImpactShape::Brief => Vec::new(),
         ImpactShape::Full => i
             .hits
             .iter()
@@ -685,8 +750,7 @@ async fn impact_json<R: GraphRead>(r: &mut R, i: &Impact, shape: ImpactShape) ->
                 .map(|(f, (d, c))| json!({"file": f, "depth": d, "count": c}))
                 .collect()
         }
-    };
-    Ok(json!({"items": hits, "truncated": i.truncated}))
+    }
 }
 
 /// The shape of a `file_graph` result (file-graph-views D2).
@@ -1236,6 +1300,43 @@ mod tests {
                 k
             }
         );
+    }
+
+    /// add-branch-impact-tool D7: `changes` is a page of `limit` items with
+    /// `truncated`, and `engine_changed` is present only when true.
+    #[test]
+    fn branch_json_pages_and_flags() {
+        let file = |f: &str| FileChanges {
+            file: f.into(),
+            status: Some(Status::Added),
+            ..FileChanges::default()
+        };
+        let mut b = history::BranchImpact {
+            branch: history::Branch {
+                base: "b".into(),
+                head: "h".into(),
+                merge_base: "m".into(),
+                base_graph: "bg".into(),
+                head_graph: "hg".into(),
+                merge_graph: "bg".into(),
+            },
+            files: vec![file("a.py"), file("b.py")],
+            affected: Impact {
+                hits: Vec::new(),
+                truncated: false,
+            },
+            engine_changed: true,
+            base_moved: false,
+        };
+        let v = branch_json(&b, BranchShape(ImpactShape::Files), 1);
+        assert_eq!(v["changes"]["items"].as_array().map(Vec::len), Some(1), "{v}");
+        assert_eq!(v["changes"]["truncated"], json!(true), "{v}");
+        assert_eq!(v["engine_changed"], json!(true), "{v}");
+        assert!(v.get("base_moved").is_none(), "{v}");
+        b.engine_changed = false;
+        let v = branch_json(&b, BranchShape(ImpactShape::Files), 2);
+        assert_eq!(v["changes"]["truncated"], json!(false), "{v}");
+        assert!(v.get("engine_changed").is_none(), "{v}");
     }
 
     #[test]

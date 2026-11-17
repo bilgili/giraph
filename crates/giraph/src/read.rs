@@ -254,6 +254,8 @@ fn cut<T>(it: impl Iterator<Item = T>, limit: Option<usize>) -> Vec<T> {
 // Implemented for `&Graph`, so a read snapshot shares its graph (`Arc`).
 // This is the reference (oracle) and the `memory:` fallback; add secondary
 // maps if `memory:` ever serves large graphs for long.
+/// Every read is in memory and never returns `Pending`: a caller on the
+/// blocking pool polls the future once (add-branch-impact-tool D5).
 impl GraphRead for &Graph {
     async fn nodes(&mut self, ids: &[NodeId]) -> Result<Vec<Node>> {
         let ids: BTreeSet<&NodeId> = ids.iter().collect();

@@ -510,6 +510,20 @@ pub fn parents(dir: &Path, sha: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The merge base of commits `a` and `b` (add-branch-impact-tool D2): the
+/// byte-smallest sha of `git merge-base --all`, so a criss-cross history
+/// gives one deterministic base. `None`: no common ancestor (exit 1).
+pub fn merge_base(source: &Path, a: &str, b: &str) -> Result<Option<String>> {
+    check_sha(a)?;
+    check_sha(b)?;
+    Ok(run_opt(git(source).args(["merge-base", "--all", a, b]))?.and_then(|out| out.lines().map(str::to_owned).min()))
+}
+
+/// The source repository is a shallow clone.
+pub fn is_shallow(source: &Path) -> Result<bool> {
+    Ok(run_str(git(source).args(["rev-parse", "--is-shallow-repository"]))? == "true")
+}
+
 /// Commits reachable from `rev` with their first parent, oldest first in
 /// topological order: no child before all of its parents (add-backfill-all
 /// D1). `--topo-order` keeps each line of history contiguous; the default

@@ -8,6 +8,10 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add document ingest (OpenSpec change `add-document-ingest`). `giraph docs [--rev <rev>]` sends each committed document (`.md`, `.markdown`, `.mdx`, `.rst`, `.txt`, `.pdf`, `.png`, `.jpg`, `.jpeg`, `.svg`) to the command of the git config key `giraph.docExtractor`, one JSON request per process. It stores the concepts in `<graph common dir>/giraph/docs/v1/`. The graph, the deltas, the tags, and the engine fingerprint do not change. With the key set, the hooks and the watcher cycle append a trigger line to `docs.queue`, and the watcher runs `giraph docs --queue` in every build (`GIRAPH_DOCS_DEADLINE_SECS`, default 1800). A failed document gets a failure marker, and the drain skips it for 24 hours. See `docs/document-ingest.md`.
+- Add the MCP tools `doc_search` and `doc_links`. `doc_search` finds concepts by their name or summary. `doc_links` gives the concepts that mention a node, or the nodes that the mentions of a concept name, always with the strength `unproven`. Both tools are in every build, and with no document store they give an empty list and `reason`.
+- `giraph uninstall` keeps `giraph.docExtractor`. `--delete-graph` deletes the document store with the graph repository.
+
 - Add the MCP tool `hubs`. It ranks the nodes by their count of resolved `CALLS`, `INHERITS`, `IMPLEMENTS`, and `IMPORTS` edges, in the `direction` `in`, `out`, or `both`. `kinds` and `path` filter the nodes. A `USAGE` edge, a `TYPE_REF` edge, and an edge from a node to itself do not count.
 - Add the MCP tool `cycles`. It lists the dependency cycles: files that import each other (`level: "file"`) or symbols that call each other (`level: "symbol"`). Both tools answer from the view with the working overlay. The module `graph::analysis` and the loader `query::analysis::load` give the same input to later analysis tools.
 - Add `giraph export <format>` with the formats `json`, `graphml`, `cypher`, `mermaid`, and `html`. The options are `--rev`, `-o`, `--path`, `--kinds`, and `--node`. Each format keeps the strength of an edge: `CALLS` and `READS` are `proven`, `USAGE` is `unproven`, and the other kinds have no strength. The same fold and the same options give the same bytes. The `html` page works offline and shows one node for each folder above 5,000 nodes. The command refuses an `-o` path inside the graph repository, and writes the file through a unique temporary file. `giraph search` with no text now exits with status 2 (it was 1).
@@ -42,6 +46,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The queue protocol of the embed queue moved to the module `queue`, with one instance for the embed queue and one for the document queue. The log line of a skipped queue line is now `giraph <name>: line ... skipped: ...`, and its reason for a bad line is `not a commit id`.
 - The engine fingerprint also hashes the list of node kinds, the map from node labels to node kinds, the list of edge kinds, and the name and version of each engine pass (`pass manifest v1`, `pass packages v1`). The fingerprint changes with this release, so the next delta of an existing graph repository rebuilds every partition. An older binary cannot read a delta with a new kind: it fails with `unknown node kind <kind>` or `unknown edge kind <kind>`. Upgrade every machine of a shared graph repository together.
 - `gg_extract::Def` has the new field `references`, and `gg_extract::FileFacts` has the new field `package`. An out-of-tree plugin that builds a literal of these structs must add the fields.
 - Every error text that starts with `usage: ` now gives exit status 2. Before, only the full usage text did.

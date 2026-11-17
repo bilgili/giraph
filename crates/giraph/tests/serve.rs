@@ -192,6 +192,8 @@ fn tools_change_nothing_in_the_graph_repository() {
             ("cycles", json!({"level": "symbol"})),
             ("commit_changes", json!({"rev": "HEAD"})),
             ("history", json!({"name": "f"})),
+            ("doc_search", json!({"query": "x"})),
+            ("doc_links", json!({"node": f})),
         ] {
             call(&s, tool, args).await;
         }

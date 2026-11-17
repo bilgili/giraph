@@ -578,3 +578,22 @@ The design review ran on 2026-11-17. TLA+ result: `openspec/changes/add-document
 | C5 | cross-change | The other changes have only text edits in `serve/tools.rs` and `main.rs`. | No change needed. |
 
 No finding is dismissed except the `Package` part of C3.
+
+## Implementation notes
+
+The implementation follows the decisions above. These points differ from the text, or add a decision that the text left open.
+
+| # | Point | Decision | Reason |
+|---|---|---|---|
+| I1 | Store writes and the graph lock (D12) | Each store write (`current`, an entry, a failure marker, the `tmp/` sweep) takes the graph lock through `GraphRepo::lock_named` and reads `giraph.graphRepo` again. A gone key writes nothing: `giraph docs` exits with status 1, and the drain skips the line. The lock covers the file write only, never an extractor run. | `add-uninstall-command` merged after this design. Its rule "Hook worker key check" binds every writer of the graph repository after `init`, and the store is inside the graph repository. The short span keeps D12: no store lock serializes the LLM calls. |
+| I2 | The `SIGTERM` and `SIGINT` handler (D3) | `giraph docs` installs it in both forms (`--rev` and `--queue`) through `platform::end_extractor_on_signals`. `worker_init` does not install it. | The hook worker and the embed drain also call `worker_init`. They keep the default signal action, so their behavior does not change. The drain child is `giraph docs --queue`, so it has the handler. |
+| I3 | The hook-time document append | `hook::worker` calls `docs::enqueue` only after `sync::run` returned, and `Synced::KeyGone` returns before it. So the append follows the key rule of `add-uninstall-command`. | The rule "Hook worker key check". |
+| I4 | `giraph.docExtractor` and `giraph uninstall` | `uninstall` keeps the key. The docs list the document queue files as state files to delete by hand. `--delete-graph` deletes the store with the graph repository. | It is a key of the user, as `giraph.indexUrl` is. |
+| I5 | `repo::read::blob` | `repo::read::blob(cat, oid, max_bytes) -> Limited` takes a `CatFile`. `GitTree::blob_limited(oid, max_bytes)` calls it with the batch of the tree. `Limited::Over(size)` holds no byte of the body. | The batch of the tree serves many documents with one `cat-file` child. `add-rationale-and-section-nodes` reads through `GitTree::blob` and does not need this function. |
+| I6 | The exclude predicate | `docs::tree_documents(source, sha)` is the one place that applies `domain::documents` to a commit. `giraph docs`, the drain, and `serve::docs` call it. `add-index-exclude-file` adds the `Exclude` parameter of `documents` there. | One owner of the domain at merge time. |
+| I7 | Link kinds (D8) | `Table` and `View` are link targets. | `add-schema-and-package-nodes` merged first. |
+| I8 | The view block of the document tools | A result has `view: {source_head}` only. | `doc_search` opens no read transaction, so it has no fold fingerprint for the full block. |
+| I9 | Test seam | `GIRAPH_DOCS_TIMEOUT_MS` (feature `test-seams` only) replaces the 120-second limit. | The livelock, hang, and orphan tests then run in seconds. |
+| I10 | The queue tests | The protocol tests run once per instance through a macro. A test drain retries a `Busy` answer for 2 seconds. | A child that another test forks holds a copy of the lock file until its `exec`. |
+
+Test plan items with no test: the supervisor-death kill in `watch_supervisor` (the code is the same call as the handler), `doc_search` while the index store reports busy (the tool has no read transaction by construction), the byte-identical result on the `memory` and `sqlite` stores, and the Windows extractor path (`raw_arg` and the job). The Windows code compiles only in the Windows CI job.

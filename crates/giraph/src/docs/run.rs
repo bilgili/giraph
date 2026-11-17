@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::EXTRACTOR_KEY;
-use super::domain::{DOC_MAX_BYTES, Doc, documents, is_lfs_pointer};
+use super::domain::{DOC_MAX_BYTES, Doc, is_lfs_pointer};
 use super::entry::{Entry, SCHEMA};
 use super::extract::{Extractor, fingerprint};
 use super::store::{self, FAIL_TTL, Store};
@@ -140,11 +140,8 @@ fn log_doc(d: &Doc, why: &str) {
     crate::log_line(format_args!("giraph docs: {} ({}): {why}", d.path, d.blob));
 }
 
-/// The documents of the source commit `sha`.
 fn tree_docs(repo: &GraphRepo, sha: &str) -> Result<(GitTree, Vec<Doc>), String> {
-    let tree = GitTree::open(&repo.source, sha).map_err(|e| e.to_string())?;
-    let docs = documents(tree.blobs());
-    Ok((tree, docs))
+    super::tree_documents(&repo.source, sha).map_err(|e| e.to_string())
 }
 
 fn extractor_line(repo: &GraphRepo) -> Result<Option<String>, String> {

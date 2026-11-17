@@ -165,7 +165,9 @@ fn handshake_tools_and_line_rules() {
             "query",
             "branch_impact",
             "findings",
-            "record_finding"
+            "record_finding",
+            "doc_search",
+            "doc_links"
         ]
     );
 

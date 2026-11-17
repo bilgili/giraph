@@ -32,6 +32,9 @@ const TOMBSTONE: &str = ".giraph-deleting";
 /// The options of the command.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Flags {
+    /// Also deletes the graph repository, with the index store and the
+    /// document store inside it. `giraph.docExtractor` stays: it is a key
+    /// of the user (add-document-ingest).
     pub delete_graph: bool,
     pub delete_notes: bool,
     /// Allows an edit of a `global` or `system` `core.hooksPath`.

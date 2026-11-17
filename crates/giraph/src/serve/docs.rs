@@ -13,14 +13,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Map, Value, json};
 
 use super::tools::{self, ToolError};
-use crate::docs::domain::{Doc, documents};
+use crate::docs::domain::Doc;
 use crate::docs::entry::{Concept, Entry};
 use crate::docs::links;
 use crate::docs::store::{Store, valid_key};
 use crate::graph::model::NodeId;
 use crate::query;
 use crate::read::GraphRead;
-use crate::repo::tree::GitTree;
 
 pub const DOC_SEARCH: &str = "doc_search";
 pub const DOC_LINKS: &str = "doc_links";
@@ -126,8 +125,8 @@ impl Tool {
         let docs = match &c.tree {
             Some((h, d)) if h == head => d.clone(),
             _ => {
-                let tree = GitTree::open(source, head).map_err(|e| ToolError(e.to_string()))?;
-                let d = Arc::new(documents(tree.blobs()));
+                let (_, d) = crate::docs::tree_documents(source, head).map_err(|e| ToolError(e.to_string()))?;
+                let d = Arc::new(d);
                 c.tree = Some((head.to_owned(), d.clone()));
                 d
             }

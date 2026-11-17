@@ -32,9 +32,20 @@ pub mod store;
 use std::path::Path;
 
 use crate::embed::source_config;
-use crate::repo::GraphRepo;
 use crate::repo::read::source_head;
+use crate::repo::tree::GitTree;
+use crate::repo::{self, GraphRepo};
 use crate::{queue, state};
+
+/// The tree of the source commit `sha` and its documents: the one place
+/// that applies the document domain to a commit (`giraph docs`, the drain,
+/// and the MCP tools). The exclude predicate of `add-index-exclude-file`
+/// goes in here.
+pub fn tree_documents(source: &Path, sha: &str) -> repo::Result<(GitTree, Vec<domain::Doc>)> {
+    let tree = GitTree::open(source, sha)?;
+    let docs = domain::documents(tree.blobs());
+    Ok((tree, docs))
+}
 
 /// The git config key of the extractor command line (D3). Only the common
 /// config of the source repository can set it.

@@ -49,10 +49,18 @@ enum Op {
     Write(usize, usize),
     Delete(usize),
     Rename(usize, usize),
+    /// Writes `.giraphignore` from `IGNORES`.
+    Ignore(usize),
 }
 
+/// `.giraphignore` bodies that move `PATHS` in and out of the domain.
+const IGNORES: &[&str] = &["", "pkg/", "pkg/*\n!pkg/c.py", "x/", "*.ts"];
+
 fn op() -> impl Strategy<Value = Op> {
-    op_in(PATHS.len(), BODIES.len())
+    prop_oneof![
+        3 => op_in(PATHS.len(), BODIES.len()),
+        1 => (0..IGNORES.len()).prop_map(Op::Ignore),
+    ]
 }
 
 /// An operation over `paths` paths and `bodies` bodies.
@@ -93,6 +101,9 @@ fn step_in(
                 }
             }
             Op::Rename(..) => {}
+            Op::Ignore(i) => {
+                tree.insert(super::domain::EXCLUDE_FILE.into(), IGNORES[i].into());
+            }
         }
     }
     renames.retain(|o, n| {
@@ -682,4 +693,103 @@ proptest! {
             advance(&mut f, i + 1, &old, &tree, renames);
         }
     }
+}
+
+// ---- add-index-exclude-file: the exclude file and the domain diff ----
+
+/// Files under `dir` with a node in `g`.
+fn under(g: &Graph, dir: &str) -> usize {
+    g.nodes.values().filter(|n| n.file.starts_with(dir)).count()
+}
+
+#[test]
+fn commit_that_only_edits_the_exclude_file() {
+    let base = tree(&[
+        (".giraphignore", "# none\n"),
+        ("src/app.py", "def main():\n    pass\n"),
+        ("tests/t.py", "def test():\n    pass\n"),
+        ("tests/sub/u.py", "x = 1\n"),
+    ]);
+    let mut excl = base.clone();
+    excl.insert(".giraphignore".into(), b"# none\ntests/\n".to_vec());
+    // `advance` asserts fold == full index after the step.
+    let mut f = fold_step(&base, &excl);
+    assert_eq!(under(&f.graph, "tests/"), 0, "{:?}", f.graph.nodes);
+    assert!(
+        !f.graph
+            .nodes
+            .values()
+            .any(|n| n.kind == gg_extract::Kind::Folder && n.file.starts_with("tests"))
+    );
+    assert!(under(&f.graph, "src/") > 0);
+    // Removing the line again adds the nodes back.
+    advance(&mut f, 2, &excl, &base, BTreeMap::new());
+    assert!(under(&f.graph, "tests/sub/") > 0);
+    assert_eq!(f.graph, build(&MemTree(base)).unwrap());
+}
+
+#[test]
+fn excluded_import_target_becomes_a_name_edge() {
+    let base = tree(&[
+        ("app.py", "import lib.util\n"),
+        ("lib/__init__.py", ""),
+        ("lib/util.py", "def f():\n    pass\n"),
+    ]);
+    let g = build(&MemTree(base.clone())).unwrap();
+    assert!(
+        has(&g, EdgeKind::Imports, "app.py:app", "lib/util.py:lib.util"),
+        "{:?}",
+        edges(&g)
+    );
+    let mut excl = base.clone();
+    excl.insert(".giraphignore".into(), b"lib/\n".to_vec());
+    let f = fold_step(&base, &excl);
+    assert!(
+        has(&f.graph, EdgeKind::Imports, "app.py:app", "name:lib.util"),
+        "{:?}",
+        edges(&f.graph)
+    );
+    // D4 precondition (a): a probe of a path outside the domain is a dep,
+    // so re-including `lib/` re-resolves `app.py`.
+    assert!(dep(&f.graph, "app.py", "lib/util.py"), "{:?}", f.graph.deps);
+    let mut f = f;
+    advance(&mut f, 2, &excl, &base, BTreeMap::new());
+    assert!(has(&f.graph, EdgeKind::Imports, "app.py:app", "lib/util.py:lib.util"));
+}
+
+#[test]
+fn excluded_manifest_turns_depends_on_into_a_name() {
+    let base = tree(&[
+        (
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\n[dependencies]\ncore = \"1\"\n",
+        ),
+        ("core/Cargo.toml", "[package]\nname = \"core\"\n"),
+    ]);
+    let depends = |g: &Graph| {
+        edges(g)
+            .into_iter()
+            .filter(|e| e.0 == EdgeKind::DependsOn)
+            .map(|e| e.2)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        depends(&build(&MemTree(base.clone())).unwrap()),
+        ["core/Cargo.toml:core"]
+    );
+    let mut excl = base.clone();
+    excl.insert(".giraphignore".into(), b"core/\n".to_vec());
+    let f = fold_step(&base, &excl);
+    assert_eq!(depends(&f.graph), ["name:core"]);
+}
+
+#[test]
+fn invalid_line_logs_once_per_incremental_call() {
+    let t = tree(&[(".giraphignore", "q\\\n"), ("a.py", "x = 1\n")]);
+    let mut f = fold([&root_delta(&MemTree(t.clone()), &sha(0)).unwrap()]).unwrap();
+    f.fingerprint = [0xee; 16];
+    let before = super::domain::logged();
+    // The fingerprint rule builds everything: still one read of the file.
+    incremental(&f, fingerprint(), &Changes::default(), &MemTree(t)).unwrap();
+    assert_eq!(super::domain::logged() - before, 1);
 }

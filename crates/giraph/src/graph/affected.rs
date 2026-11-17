@@ -20,8 +20,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use super::build::{TreeView, basename, build, build_partitions};
+use super::build::{TreeView, basename, build_files, build_partitions};
 use super::diff::{diff, diff_partitions};
+use super::domain;
 use super::fold::Folded;
 use super::lineage;
 use super::model::{Graph, Hash16, Records};
@@ -125,8 +126,17 @@ pub fn affected(
 
 /// The delta body from `base` to the tree at the target (D7 steps 3–7, D9).
 /// Empty records with an equal fingerprint mean the empty-delta alias (D3).
+/// A delta that changes `.giraphignore` first widens `changes` by the paths
+/// that move in or out of the domain (`add-index-exclude-file` D4).
 pub fn incremental(base: &Folded, current_fp: Hash16, changes: &Changes, tree: &dyn TreeView) -> io::Result<Records> {
-    let files = tree.files()?;
+    let files = domain::files(tree)?;
+    let widened;
+    let changes = if changes.changed.contains(domain::EXCLUDE_FILE) {
+        widened = domain::widen(&base.graph, &files, changes);
+        &widened
+    } else {
+        changes
+    };
     let mut r = match affected(
         &base.graph,
         base.fingerprint,
@@ -135,8 +145,8 @@ pub fn incremental(base: &Folded, current_fp: Hash16, changes: &Changes, tree: &
         &manifest_rules(),
         &files,
     ) {
-        Affected::All => diff(&base.graph, &build(tree)?),
-        Affected::Keys(keys) => diff_partitions(&base.graph, &build_partitions(tree, &keys)?),
+        Affected::All => diff(&base.graph, &build_files(tree, &files)?),
+        Affected::Keys(keys) => diff_partitions(&base.graph, &build_partitions(tree, &files, &keys)?),
     };
     r.lineage = lineage::pair(&base.graph, &r, &changes.renames);
     Ok(r)

@@ -33,6 +33,7 @@ This change comes after `add-schema-and-package-nodes` (order 4), which adds the
 
 - The engine reads `.giraphignore` at the root of the indexed tree only. A `.giraphignore` in a folder is an ordinary file with no effect.
 - The syntax is the gitignore syntax: `#` comments, blank lines, `!` negation, a trailing `/` for a folder, a leading or inner `/` to anchor, `*`, `?`, `[...]`, and `**`.
+- A `{` and a `}` are literal characters, as in git: git's wildmatch has no `{a,b}` alternation, but `ignore` turns it on in `globset`. Before `add_line`, `parse` escapes each `{` and `}` outside a `[...]` class with a `\`. A class stays as it is, because `globset` reads a `\` in a class as a member.
 - The parser is the `ignore` crate, `ignore::gitignore::GitignoreBuilder`, pinned `=0.4.33`. Its dependencies `globset` and `bstr` are new to `Cargo.lock`. `regex-automata`, `memchr`, `walkdir`, `same-file`, `crossbeam-deque`, and `log` are already in it.
 - The builder has the root `""`, and each path is relative and uses `/`. The match is case-sensitive on every host. It does not read `core.ignorecase`, so two hosts agree.
 - The engine removes a leading UTF-8 BOM (byte order mark, the bytes `EF BB BF`), as git does (`skip_utf8_bom` in `dir.c`). A Windows editor can write the mark, and without this step the first pattern does not match.
@@ -57,12 +58,12 @@ pub struct Exclude { /* the built Gitignore, or none */ }
 impl Exclude {
     /// Reads `.giraphignore` of `tree`: the BOM and CRLF handling of D1,
     /// and one log line per skipped pattern line.
-    pub fn of(tree: &dyn TreeView) -> io::Result<Exclude>;
+    pub fn load(tree: &dyn TreeView) -> io::Result<Exclude>;
     /// The parent rule of D1 for one relative `/` path.
-    pub fn excludes(&self, path: &str) -> bool;
+    pub fn matches(&self, path: &str) -> bool;
 }
 /// The domain of `tree`: `tree.files()` without the paths that
-/// `Exclude::of(tree)` excludes. Sorted, as `files()` is.
+/// `Exclude::load(tree)` excludes. Sorted, as `files()` is.
 pub fn files(tree: &dyn TreeView) -> io::Result<Vec<String>>;
 /// `changes` plus each path whose membership in the domain differs
 /// between the File nodes of `base` and `files`, in `changed` and
@@ -70,11 +71,11 @@ pub fn files(tree: &dyn TreeView) -> io::Result<Vec<String>>;
 pub(crate) fn widen(base: &Graph, files: &[String], changes: &Changes) -> Changes;
 ```
 
-`Exclude` is the one owner of the exclude rule. `domain::files` is `tree.files()` filtered by `Exclude::of(tree)`. The document domain of `add-document-ingest` (its D2) calls `Exclude::of(&git_tree)` and `excludes` for its document paths. A `.pdf` or `.docx` path is not indexable, so it cannot use `domain::files`. With one predicate, a path such as a `.md` file that is both a Section source and a document is excluded from both domains or from neither.
+`Exclude` is the one owner of the exclude rule. `domain::files` is `tree.files()` filtered by `Exclude::load(tree)`. The document domain of `add-document-ingest` (its D2) calls `Exclude::load(&git_tree)` and `matches` for its document paths. A `.pdf` or `.docx` path is not indexable, so it cannot use `domain::files`. With one predicate, a path such as a `.md` file that is both a Section source and a document is excluded from both domains or from neither.
 
 `build` and `incremental` call `domain::files(tree)` once, in place of `tree.files()`. `build_partitions` gets the signature `build_partitions(tree, files: &[String], keys)`, and its caller passes the domain. So `incremental` reads and parses `.giraphignore` once per delta, and an invalid line logs once per build. `TreeView::files` keeps its contract: the indexable regular blobs. The test doubles do not change.
 
-`Exclude::of` reads the patterns through `tree.blob(EXCLUDE_FILE)`. `Ok(None)` (no file, or a symbolic link) gives no filter. `Blob::Large` (over 1 MiB) gives no filter and one log line. An I/O error fails the build, as every other blob error does.
+`Exclude::load` reads the patterns through `tree.blob(EXCLUDE_FILE)`. `Ok(None)` (no file, or a symbolic link) gives no filter. `Blob::Large` (over 1 MiB) gives no filter and one log line. An I/O error fails the build, as every other blob error does.
 
 The exclusion acts on the domain only: partitions, Folder nodes, and `Ctx::indexable`. So an excluded file has no node, and no resolver can prove an edge into it. `ModuleView::manifest` still reads an excluded blob: a `package.json` or `pyproject.toml` is configuration of the tree, and the manifest rule of `affected` already fires on each change of it.
 
@@ -149,7 +150,7 @@ The docs also state the cost of a dirty file. While `.giraphignore` has uncommit
 |---|---|---|---|
 | `TreeView::files` | `repo`, `watch` → `graph::domain` | indexable regular blobs | unchanged |
 | `TreeView::blob(".giraphignore")` | `repo`, `watch` → `graph::domain` | the bytes of the tree that is indexed | `graph::domain` |
-| `domain::Exclude` | `graph::domain` → `domain::files`, `docs::domain::documents` (`add-document-ingest`) | `Exclude::of(tree)`, `excludes(path)` | `graph::domain` |
+| `domain::Exclude` | `graph::domain` → `domain::files`, `docs::domain::documents` (`add-document-ingest`) | `Exclude::load(tree)`, `matches(path)` | `graph::domain` |
 | `domain::files` | `graph::domain` → `build`, `incremental` (then `build_partitions(tree, files, keys)`) | the domain | `graph::domain` |
 | `domain::widen` | `graph::domain` → `affected` | changes plus the domain diff | `graph::domain` |
 | fingerprint | `graph::build::PASSES` → header | `pass domain v1` | `graph::domain` |
@@ -159,12 +160,13 @@ The docs also state the cost of a dirty file. While `.giraphignore` has uncommit
 - No `.giraphignore`, or a symbolic link: no filter.
 - `.giraphignore` over 1 MiB: no filter, one log line per build. The rule is a function of the blob, so a full and an incremental build agree.
 - An invalid pattern line: the line is skipped, with one log line.
+- A set of valid lines that `GitignoreBuilder::build` refuses, for example over the regex size limit: no filter, one log line `giraph: .giraphignore not used: <error>`.
 - A read error of the blob: the build fails, as for every blob.
 - A pattern that excludes every file: the delta removes every node. The graph is empty, and the tools answer with empty results.
 
 ## Test plan
 
-- `graph/domain.rs` unit tests over a `MemTree`: no file; `vendor/` (the folder and its files go); `gen/*` with `!gen/api.py` (the file stays); `gen/` with `!gen/api.py` (the file goes, git parent rule); `/build` anchored at the root and `build` at any depth; `**/fixtures/**`; `#` comments, blank lines, and CRLF lines; a leading UTF-8 BOM (the first pattern still matches); a `.giraphignore` in a folder (no effect); an invalid glob line (skipped, one log line for one `incremental` call); upper case (no match for a lower-case path); `Exclude::excludes` for a non-indexable path such as `vendor/spec.pdf`.
+- `graph/domain.rs` unit tests over a `MemTree`: no file; `vendor/` (the folder and its files go); `gen/*` with `!gen/api.py` (the file stays); `gen/` with `!gen/api.py` (the file goes, git parent rule); `/build` anchored at the root and `build` at any depth; `**/fixtures/**`; `#` comments, blank lines, and CRLF lines; a leading UTF-8 BOM (the first pattern still matches); a `.giraphignore` in a folder (no effect); an invalid glob line (skipped, one log line for one `incremental` call); upper case (no match for a lower-case path); `Exclude::matches` for a non-indexable path such as `vendor/spec.pdf`.
 - A golden check against git: a temporary repository with the same patterns in `.gitignore`, `git ls-files --others --ignored --exclude-standard` for the test paths, and the same answer from `domain::files`. The check has a case with a leading BOM.
 - `build.rs` unit test: a `Probe` miss of an absent path gives a `Dep` (D4 precondition a).
 - `repo/read.rs` and `watch/overlay.rs` tests: `changes()` lists `.giraphignore` (D4 precondition b).
@@ -185,7 +187,7 @@ The upgrade path is the fingerprint state machine of the archived `signature-typ
 
 ## Risks / Trade-offs
 
-- [The `ignore` crate and git can differ on a rare pattern form] → The golden check pins the tested forms. The parent rule is giraph code, so the main known difference is gone.
+- [The `ignore` crate and git can differ on a rare pattern form] → The golden check pins the tested forms, braces included. The parent rule and the literal braces are giraph code. `docs/cli.md` lists the three known differences: trailing tabs, a reversed range such as `[z-a]`, and a `\` in a class.
 - [Case-sensitive matching differs from git on a case-insensitive host] → Two hosts must agree. The docs say so.
 - [A resolver still reads an excluded manifest] → The manifest rule fires on each change of it. The behaviour is the same in a full and in an incremental build.
 - [The fingerprint changes once] → One full rebuild per graph repository on upgrade, shared with the other format changes of the release.
@@ -211,7 +213,7 @@ TLA+ result: `design.tla` with `design.cfg` (`Gate`, `WidenAddedDeleted`, and `P
 
 Findings:
 
-1. Seam conflict with `add-document-ingest`: the design exports only the filtered list of indexable files (major). Fixed: D2 makes `graph::domain::Exclude` (`of`, `excludes`) the one owner of the rule. `domain::files` and `docs::domain::documents` both use it. The Seams table lists it.
+1. Seam conflict with `add-document-ingest`: the design exports only the filtered list of indexable files (major). Fixed: D2 makes `graph::domain::Exclude` (`load`, `matches`) the one owner of the rule. `domain::files` and `docs::domain::documents` both use it. The Seams table lists it.
 2. D4 depends on two unstated facts (minor). Fixed: D4 names the `Probe` miss rule and the `changes()` listing as preconditions (a) and (b). The test plan pins both.
 3. `.giraphignore` is read and parsed twice per delta (minor). Fixed: `build_partitions` takes `files: &[String]`, and `incremental` passes its domain. Its only caller is `incremental`. Task 2.3 records it.
 4. A leading UTF-8 BOM hides the first pattern (minor). Fixed: D1 strips `EF BB BF` before the split. The spec has the scenario "Byte order mark", and the golden git check has a BOM case.
@@ -228,3 +230,23 @@ Cross-change items:
 Implementation model: Opus. The change sits on the incremental rebuild path. The gate, `widen`, and the two preconditions must hold together for the fold equals full index property.
 
 Dependencies: `add-schema-and-package-nodes` must merge first, because it owns `graph::build::PASSES` and the `pass` line format. `add-document-ingest` merges after this change.
+
+## Implementation deviations
+
+1. The seam names are `Exclude::load` and `Exclude::matches`, not `of` and `excludes`. The orchestrator of this group fixed these names for `add-document-ingest`. The text above uses the new names.
+2. `incremental` does not call `build(tree)` for `Affected::All`. It calls the crate-private `build_files(tree, &files)` with its domain, as `build_partitions` does. So the fingerprint rule also reads `.giraphignore` once per delta, and an invalid line logs once. `build(tree)` is `build_files(tree, &domain::files(tree)?)`.
+3. `Cargo.lock` resolves `globset` to 0.4.21. The pin test holds `IGNORE_VERSION = "0.4.33"` and `GLOBSET_VERSION = "0.4.21"`.
+4. The test of precondition (a) is in `incremental_tests.rs` (`excluded_import_target_becomes_a_name_edge`), not in `build.rs`. It checks the `Dep` of a probe into an excluded path and the re-inclusion. The existing test `adding_a_file_at_an_absent_probe_reresolves_the_importer` checks the absent path.
+5. The golden check against git leaves out the path `VENDOR/v.py`. A case-insensitive disk (the macOS default) puts it into `vendor/`. The test `match_is_case_sensitive` checks the case rule.
+6. A `.giraphignore` over 1 MiB gives the log line `giraph: .giraphignore is over 1 MiB, not used`.
+
+## Pre-merge review
+
+A Claude review of the working tree gave four findings. Each outcome:
+
+1. Major, fixed: `ignore` turns on `{a,b}` alternation, but git has none. `parse` now escapes each `{` and `}` outside a class (D1, `literal_braces`). The golden check `same_answer_as_git` has `*.{js,ts}`, `{a`, the files `a.js`, `b.ts`, `x.{js,ts}`, and `{a`, and the line `deep` with trailing spaces. The invalid-line tests use the dangling escape `q\`, which git also never matches. The reviewer's other choice, `[z-a]`, is not broken in git: git matches `z`. `docs/cli.md` lists it as a known difference. `domain::VERSION` stays 1, because v1 has not shipped.
+2. Major, fixed: the change is now one commit on `gf/add-index-exclude-file`, with `domain.rs` and `tests/exclude.rs`. Tasks 5.1 and 5.2 ran in full and are ticked.
+3. Minor, fixed: a failure of `GitignoreBuilder::build` now logs `giraph: .giraphignore not used: <error>` before the engine uses no filter. The comment is corrected, and Error cases has the line. No test: a set over the regex size limit needs a large fixture, and the branch is one log call.
+4. Minor, fixed: `fold_equals_index` has the operation `Op::Ignore`, which writes `.giraphignore` from a fixed set of five bodies. A mutation check confirms the property: with `widen` adding no path, the property test fails.
+
+Trailing whitespace: `add_line` removes trailing tabs, and git removes only trailing spaces. giraph does not change this. `docs/cli.md` lists it as a known difference, and the golden check has a trailing-space case.

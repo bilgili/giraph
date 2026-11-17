@@ -1326,3 +1326,100 @@ fn strict_arguments_and_references() {
         assert_eq!(commits[&two]["subject"], json!("first line second line"), "{h}");
     });
 }
+
+/// add-ranked-query spec scenarios "Question with no exact name", "Test
+/// paths", "No search words", and the empty result of D12.
+#[test]
+fn ranked_query_tool() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(
+        &src,
+        "watch.py",
+        "class Watcher:\n    def stop(self):\n        drain()\n\ndef drain():\n    pass\n",
+    );
+    write(&src, "tests/test_watch.py", "def stop():\n    pass\n");
+    e.commit(&src, "one");
+    e.init(&src);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let v = call(&s, "query", json!({"question": "how does the watcher stop"})).await;
+        let seeds = v["seeds"].as_array().unwrap();
+        let score = |file: &str, name: &str| {
+            let ids: Vec<&str> = v["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["file"] == json!(file) && n["name"] == json!(name))
+                .map(|n| n["id"].as_str().unwrap())
+                .collect();
+            seeds
+                .iter()
+                .find(|s| ids.contains(&s["id"].as_str().unwrap()))
+                .map(|s| s["score"].as_u64().unwrap())
+        };
+        let method = score("watch.py", "stop").expect("Watcher.stop is a seed");
+        assert_eq!(seeds[0]["name"], json!("stop"), "{v}");
+        assert!(method > score("tests/test_watch.py", "stop").unwrap_or(0), "{v}");
+        // The walk reaches `drain` over the proven call.
+        let names: Vec<&str> = v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"drain"), "{v}");
+        let (from, to) = (
+            names.iter().position(|n| *n == "stop").unwrap(),
+            names.iter().position(|n| *n == "drain").unwrap(),
+        );
+        assert!(
+            v["edges"].as_array().unwrap().contains(&json!([from, to, "CALLS"])),
+            "{v}"
+        );
+        assert_eq!(v["truncated"], json!(false));
+        assert_eq!(v["view"]["exact"], json!(true));
+        let n = &v["nodes"][0];
+        assert_eq!(keys(n), BTreeSet::from(["id", "name", "kind", "file", "span"]));
+        // Byte-identical on a second call.
+        assert_eq!(
+            call(&s, "query", json!({"question": "how does the watcher stop"})).await,
+            v
+        );
+        // `dfs` selects the same node set.
+        let d = call(
+            &s,
+            "query",
+            json!({"question": "how does the watcher stop", "mode": "dfs"}),
+        )
+        .await;
+        assert_eq!(
+            d["nodes"].as_array().unwrap().len(),
+            v["nodes"].as_array().unwrap().len()
+        );
+
+        let none = call(&s, "query", json!({"question": "zebra quokka"})).await;
+        assert_eq!(
+            (
+                none["seeds"].clone(),
+                none["nodes"].clone(),
+                none["edges"].clone(),
+                none["truncated"].clone()
+            ),
+            (json!([]), json!([]), json!([]), json!(false))
+        );
+        for (args, want) in [
+            (json!({"question": "how is it"}), "question has no search words"),
+            (json!({}), "missing argument question"),
+            (json!({"question": 3}), "question must be a string"),
+            (
+                json!({"question": "stop", "mode": "zig"}),
+                "mode must be bfs or dfs: zig",
+            ),
+        ] {
+            let err = s.call("query", &obj(args.clone())).await.unwrap_err();
+            assert_eq!(err.0, want, "{args}");
+        }
+        s.close().await;
+    });
+}

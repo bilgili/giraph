@@ -8,7 +8,7 @@ use gg_extract::{Kind, NodeKey};
 use giraph::graph::diff::diff;
 use giraph::graph::model::{Edge, EdgeKind, Graph, Node, NodeId, Records, Target};
 use giraph::query::overlay::Overlay;
-use giraph::query::{self, Error, Lookup, Strength};
+use giraph::query::{self, Error, Lookup, Strength, ranked};
 use giraph::read::{self, Field, GraphRead, Match};
 use giraph::store::conformance::{folded, same_reads_probing, slot};
 use giraph::store::memory::MemStore;
@@ -70,6 +70,11 @@ async fn tools<R: GraphRead>(r: &mut R, g: &Graph) -> Vec<String> {
                 let s = search(&text, field, mode, Some(2), include_data);
                 out.push(format!("{:?}", query::search_nodes(r, &s).await));
             }
+        }
+        // add-ranked-query D11: a small budget, so the fill cuts too.
+        for mode in [ranked::Mode::Bfs, ranked::Mode::Dfs] {
+            let ask = ranked::Ask::new(format!("{} {}", n.name, n.qn), Some(200), Some(3), mode);
+            out.push(format!("{:?}", ranked::run(r, &ask, &[]).await));
         }
     }
     out

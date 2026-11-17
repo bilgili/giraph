@@ -220,6 +220,19 @@ The five changes of the group share these parts. Each change owns the rows that 
 - [`dfs` can fill the budget with one long chain] → The client chooses `dfs`. The default stays `bfs`.
 - [The constants come from one benchmark] → `findings.md` records them, so a later change can tune them on evidence.
 
+## Deviations
+
+The implementation follows this design with these changes. Each row gives the reason.
+
+| Deviation | Reason |
+|---|---|
+| `ranked.rs` owns the item shapes `node_item` and `edge_item` of D10, and `tools.rs` uses them. D1 gave all JSON to `tools.rs`. | The budget fill of D9 measures the serialized bytes of each item. One owner of the shape and of its size keeps the bound of D9 true. |
+| `query::Error` has a new variant `Arg`. `ranked::run` returns `question has no search words` with it. | The word split of D2 lives in `ranked.rs`, so only `ranked.rs` can see a question with no search words. |
+| When a walk level has more new nodes than the room under `WALK_NODES`, the walk keeps the nodes of that level by score (high first), then node id. | D6 sets the limit but not which nodes stay. This rule is deterministic and keeps the best nodes. |
+| `query` is the last row of `tools::list()`. | D1 does not name a place. The last row changes no position of an existing tool. |
+| `call_once` sends the meaning hits only when `question` is a string. | A bad `question` then gives the tool error of D12, and no semantic log line. |
+| Task 4.2 measures the time of the variant reads and of `counts()` through the wall time of the MCP calls. `query` holds both. `graph_status` holds the same `counts()`. | `GraphRead` has no timer. The wall time of the whole call is an upper bound of each part. |
+
 ## Review outcome
 
 Design review: no TLA+ model. `query` is a pure function of one read snapshot inside the existing `call_once` pipeline. It has no state across calls, no concurrency, no retry, and no write. TLC: not run (no state machine).

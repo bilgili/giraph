@@ -158,7 +158,8 @@ fn handshake_tools_and_line_rules() {
             "impact",
             "file_graph",
             "commit_changes",
-            "history"
+            "history",
+            "query"
         ]
     );
 

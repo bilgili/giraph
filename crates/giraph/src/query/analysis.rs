@@ -27,6 +27,8 @@ pub async fn load<R: GraphRead>(r: &mut R) -> Result<Projection> {
             limit: SCAN_ALL,
         })
         .await?;
+    // `>=`: `find_nodes` stops at `SCAN_ALL`, so a full result means a cut read.
+    // `Error::Ref` is the generic tool-error variant here; its text is the contract.
     if nodes.len() >= u32::MAX as usize {
         return Err(Error::Ref(format!(
             "graph too large for analysis: {} nodes",
@@ -85,4 +87,43 @@ pub async fn cycles<R: GraphRead>(r: &mut R, level: Level, limit: usize) -> Resu
         })
         .collect();
     Ok(Page::of(items, limit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::model::{Edge, EdgeKind, Graph, Target};
+    use gg_extract::NodeKey;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cycle_members_cap_at_limit_max() {
+        let n = LIMIT_MAX + 1;
+        let mut g = Graph::default();
+        let nodes: Vec<Node> = (0..n)
+            .map(|i| {
+                let qn = format!("f{i:04}");
+                Node::new(
+                    NodeKey::new(Kind::Function, "x.py", &qn, ""),
+                    qn,
+                    "python".into(),
+                    [1, 2],
+                    [0; 16],
+                    true,
+                )
+            })
+            .collect();
+        for (i, a) in nodes.iter().enumerate() {
+            g.edges.insert(Edge {
+                kind: EdgeKind::Calls,
+                from: a.id,
+                to: Target::Node(nodes[(i + 1) % n].id),
+            });
+        }
+        g.nodes.extend(nodes.into_iter().map(|x| (x.id, x)));
+        let mut r = &g;
+        let page = cycles(&mut r, Level::Symbol, 10).await.unwrap();
+        assert_eq!(page.items.len(), 1);
+        let c = &page.items[0];
+        assert_eq!((c.size, c.members.len(), c.truncated), (n, LIMIT_MAX, true));
+    }
 }

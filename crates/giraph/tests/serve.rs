@@ -1356,9 +1356,10 @@ fn file_names_of(v: &Value, list: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// add-hub-and-cycle-analysis: `hubs` with `path` and `limit`, `cycles` on an
-/// acyclic and a cyclic fixture, argument errors, and the same bytes on
-/// `memory:` and `sqlite:`.
+/// add-hub-and-cycle-analysis: `hubs` with `path` and `limit`, `cycles` at
+/// file level (no cycle) and at symbol level (one call cycle), argument
+/// errors, and the same bytes on `memory:` and `sqlite:`. The uncommitted
+/// import cycle is in `cycle_from_an_uncommitted_edit`.
 #[test]
 fn hubs_and_cycles_tools() {
     let e = Env::new();
@@ -1367,7 +1368,10 @@ fn hubs_and_cycles_tools() {
         &e,
         &[
             ("src/store/x.py", &format!("def log():\n    return 1\n\n{calls}")),
-            ("src/other/y.py", "def log2():\n    return 1\n\ndef g():\n    log2()\n"),
+            (
+                "src/other/y.py",
+                "def log2():\n    return 1\n\ndef g():\n    log2()\n\ndef ping():\n    pong()\n\ndef pong():\n    ping()\n",
+            ),
             ("a.py", "import b\n"),
             ("b.py", "import c\n"),
             ("c.py", "x = 1\n"),
@@ -1397,7 +1401,9 @@ fn hubs_and_cycles_tools() {
             assert_eq!(none["cycles"]["items"], json!([]), "{none}");
             assert_eq!(none["view"]["working"], json!("absent"));
             let sym = call(&s, "cycles", json!({"level": "symbol"})).await;
-            assert_eq!(sym["cycles"]["items"], json!([]));
+            let items = sym["cycles"]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "{sym}");
+            assert_eq!(items[0]["size"], json!(2));
             for (tool, bad, msg) in [
                 (
                     "hubs",
@@ -1420,9 +1426,9 @@ fn hubs_and_cycles_tools() {
         v.as_object_mut().map(|m| m.remove("view"));
         serde_json::to_vec(&v).unwrap()
     };
-    for i in 0..3 {
+    for i in 0..4 {
         let (m, q) = (&seen[0], &seen[1]);
-        let pick = |t: &(Value, Value, Value, Value)| [t.0.clone(), t.1.clone(), t.2.clone()][i].clone();
+        let pick = |t: &(Value, Value, Value, Value)| [t.0.clone(), t.1.clone(), t.2.clone(), t.3.clone()][i].clone();
         assert_eq!(
             strip(&pick(m)),
             strip(&pick(q)),

@@ -25,4 +25,4 @@
 
 - [x] 5.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
 - [x] 5.2 Run `openspec validate add-hub-and-cycle-analysis --strict`.
-- [ ] 5.3 Measure the time budget and the peak RSS (resident set size) of design D8 in a release build. Record the result in `design.md`.
+- [x] 5.3 Measure the time budget and the peak RSS (resident set size) of design D8 in a release build. Record the result in `design.md`.

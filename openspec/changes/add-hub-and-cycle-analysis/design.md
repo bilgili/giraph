@@ -245,4 +245,18 @@ The design review ran on 2026-11-17.
 
 **Test base.** The unit tests are in `graph/analysis.rs`. The tool tests are `hubs_and_cycles_tools` and `cycle_from_an_uncommitted_edit` in `tests/serve.rs`. The first compares `memory:` and `sqlite:` bytes (without the `view` block).
 
-**Open: the D8 measurement.** The 200,000-node release measurement of time and peak RSS is not done. The benchmark corpus `bench-python-corpus` is not in this checkout. Task 5.3 stays open.
+**Deviation: the `kinds` error text.** A bad item of `kinds` gives the shared `list_arg` text (`bad kinds item "Nope"`), not the `unknown node kind <k>` text of D6. This matches `search_nodes` and the other tools. An empty `kinds` list means the same as an absent `kinds`: the default kinds `HUB_DEFAULT_KINDS`.
+
+**D8 measurement (done).** The corpus `bench-python-corpus` is not in this checkout, so the measurement uses a synthetic graph of 200,000 function nodes and 600,000 `CALLS` links. The ignored test `d8_measure` in `graph/analysis.rs` runs it on a release build. It measures the pure part only (no store read). Results on the review machine: `Projection::new` 0.41 s, `hubs` 0.003 s, `cycles` at symbol level 0.10 s, total about 0.5 s against the 2 s budget. Peak RSS of the test process is 139 MB. The budget holds, so this change keeps the synchronous call and adds no `spawn_blocking` and no memo. The store read time of the loader is not in this number.
+
+## Pre-merge review
+
+The pre-merge review ran on 2026-11-17. Seven minor findings. No finding blocks the merge.
+
+- **D8 measurement open (task 5.3).** Fixed. See "D8 measurement (done)" above. About 0.5 s and 139 MB at 200,000 nodes, so no `spawn_blocking` and no memo.
+- **No non-empty cycles comparison across backends.** Fixed. The fixture gets a committed call cycle (`ping`, `pong` in `src/other/y.py`). The byte comparison now includes the `sym` result and asserts one cycle of size 2. The doc comment is corrected.
+- **Path-filter assertions prove nothing; tie-break untested.** Fixed. The test uses `Direction::Out` with `c.py` (five callers) and `l.` (empty). A new test, `equal_components_order_by_first_member`, covers the tie-break.
+- **`kinds` error text deviates from D6.** Fixed in the notes: the shared `list_arg` text is the contract (see "Deviation: the `kinds` error text").
+- **Default hub kinds copied three times; `kinds: []` is empty.** Fixed. `graph::analysis::HUB_DEFAULT_KINDS` is the one owner, used by the tool and the tests. An empty `kinds` now means the default, and the tool description says so.
+- **Guard returns `Error::Ref`.** Dismissed as a variant change. `Error::Ref` is the generic tool-error variant and the user text is correct. A comment now explains the `>=` check. A new variant waits until a second analysis change reuses the guard.
+- **Member cap untested.** Fixed. `query::analysis::tests::cycle_members_cap_at_limit_max` runs `cycles` on a 501-function call ring: size 501, 500 members, `truncated` true.

@@ -28,6 +28,9 @@ pub const HUB_KINDS: [EdgeKind; 4] = [
     EdgeKind::Imports,
     EdgeKind::Inherits,
 ];
+/// The default node kinds of `hubs` (D2). One owner for the tool and the
+/// tests.
+pub const HUB_DEFAULT_KINDS: [Kind; 3] = [Kind::Class, Kind::Function, Kind::Method];
 /// The vertices of the symbol-level cycle graph (D5).
 pub const SYMBOL_KINDS: [Kind; 4] = [Kind::Class, Kind::Function, Kind::Method, Kind::Variable];
 
@@ -278,7 +281,7 @@ mod tests {
         v.iter().map(|&(i, s)| (p.nodes[i as usize].qn.clone(), s)).collect()
     }
 
-    const DEFAULT: [Kind; 3] = [Kind::Class, Kind::Function, Kind::Method];
+    const DEFAULT: [Kind; 3] = HUB_DEFAULT_KINDS;
 
     #[test]
     fn star_ranks_log_first_and_edges_dedup() {
@@ -307,7 +310,11 @@ mod tests {
         assert!(out.iter().all(|&(i, _)| p.nodes[i as usize].qn != "log"));
         let both = hubs(&p, &DEFAULT, Direction::Both, None);
         assert_eq!(names(&p, &both)[0], ("log".into(), 5));
-        assert_eq!(hubs(&p, &DEFAULT, Direction::In, Some("c.py")), []);
+        // the path filter: callers have only an out score
+        let callers_only = hubs(&p, &DEFAULT, Direction::Out, Some("c.py"));
+        assert_eq!(callers_only.len(), 5);
+        assert!(callers_only.iter().all(|&(i, _)| p.nodes[i as usize].file == "c.py"));
+        assert_eq!(hubs(&p, &DEFAULT, Direction::Out, Some("l.")), []);
         assert_eq!(hubs(&p, &DEFAULT, Direction::In, Some("l.")).len(), 2);
     }
 
@@ -418,6 +425,49 @@ mod tests {
         let c = cycles(&p, Level::Symbol);
         assert_eq!(c.iter().map(Vec::len).collect::<Vec<_>>(), [3, 2]);
         assert!(c.iter().all(|m| m.windows(2).all(|w| w[0] < w[1])));
+    }
+
+    #[test]
+    fn equal_components_order_by_first_member() {
+        let fs: Vec<Node> = (0..4).map(|i| node(Kind::Function, "x.py", &format!("f{i}"))).collect();
+        let edges = vec![
+            edge(EdgeKind::Calls, &fs[2], &fs[3]),
+            edge(EdgeKind::Calls, &fs[3], &fs[2]),
+            edge(EdgeKind::Calls, &fs[0], &fs[1]),
+            edge(EdgeKind::Calls, &fs[1], &fs[0]),
+        ];
+        let p = Projection::new(fs, edges);
+        let c = cycles(&p, Level::Symbol);
+        assert_eq!(c.len(), 2);
+        assert!(c[0][0] < c[1][0]);
+    }
+
+    /// D8 measurement, not a gate: `cargo test --release -p giraph --lib
+    /// d8_measure -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn d8_measure() {
+        let t = std::time::Instant::now();
+        let n = 200_000usize;
+        let nodes: Vec<Node> = (0..n)
+            .map(|i| node(Kind::Function, &format!("f{}.py", i / 20), &format!("m.f{i}")))
+            .collect();
+        let mut edges = Vec::with_capacity(n * 3);
+        for i in 0..n {
+            for k in [1usize, 7, 1013] {
+                edges.push(edge(EdgeKind::Calls, &nodes[i], &nodes[(i * 31 + k) % n]));
+            }
+        }
+        eprintln!("build input {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let p = Projection::new(nodes, edges);
+        eprintln!("Projection::new {:?} ({} links)", t.elapsed(), p.links.len());
+        let t = std::time::Instant::now();
+        let h = hubs(&p, &HUB_DEFAULT_KINDS, Direction::In, None);
+        eprintln!("hubs {:?} ({})", t.elapsed(), h.len());
+        let t = std::time::Instant::now();
+        let c = cycles(&p, Level::Symbol);
+        eprintln!("cycles {:?} ({} sccs)", t.elapsed(), c.len());
     }
 
     #[test]

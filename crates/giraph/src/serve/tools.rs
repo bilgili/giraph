@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use gg_extract::Kind;
 use serde_json::{Map, Value, json};
 
-use crate::graph::analysis::{Direction, Level};
+use crate::graph::analysis::{Direction, HUB_DEFAULT_KINDS, Level};
 use crate::graph::changes::Status;
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
 use crate::history::{self, CommitChanges};
@@ -115,7 +115,7 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "hubs",
-            "The nodes that most others depend on: the score of a node is its number of CALLS, INHERITS, IMPLEMENTS, and IMPORTS edges that target a node (resolved), in direction in (default, edges to the node), out, or both. USAGE and TYPE_REF edges and edges from a node to itself do not count. IMPORTS edges run between Module nodes, so they count only when kinds includes Module. kinds: node kinds, default Class, Function, Method. path: a file prefix. A node with score 0 is absent. Order: score, highest first, then node id. Items: {id, name, kind, file, score}.",
+            "The nodes that most others depend on: the score of a node is its number of CALLS, INHERITS, IMPLEMENTS, and IMPORTS edges that target a node (resolved), in direction in (default, edges to the node), out, or both. USAGE and TYPE_REF edges and edges from a node to itself do not count. IMPORTS edges run between Module nodes, so they count only when kinds includes Module. kinds: node kinds, absent or empty: Class, Function, Method. path: a file prefix. A node with score 0 is absent. Order: score, highest first, then node id. Items: {id, name, kind, file, score}.",
             obj(
                 json!({"limit": json!({"type": "integer", "minimum": 1, "maximum": query::LIMIT_MAX, "default": HUBS_LIMIT_DEFAULT}),
                        "kinds": node_kinds, "direction": {"enum": ["in", "out", "both"], "default": "in"},
@@ -895,7 +895,8 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
         }
         "hubs" => {
             let kinds = list_arg(args, "kinds", Kind::parse)?
-                .unwrap_or_else(|| vec![Kind::Class, Kind::Function, Kind::Method]);
+                .filter(|k| !k.is_empty())
+                .unwrap_or_else(|| HUB_DEFAULT_KINDS.to_vec());
             let dir = match str_arg(args, "direction")?.as_deref() {
                 None | Some("in") => Direction::In,
                 Some("out") => Direction::Out,

@@ -9,7 +9,7 @@ use giraph::graph::{build, codec, model::Delta};
 use giraph::repo::resolve_commit;
 use giraph::repo::tree::GitTree;
 
-const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8]>";
+const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8]>";
 
 fn index(args: &[String]) -> Result<(), String> {
     let (mut path, mut rev, mut out): (Option<PathBuf>, String, Option<PathBuf>) = (None, "HEAD".into(), None);
@@ -114,8 +114,11 @@ fn cycle_repo(cwd: &Path) -> Result<giraph::repo::GraphRepo, String> {
 
 /// `giraph mcp [--store <url>]` (add-mcp-query-server D12, D15): the only
 /// command that builds an async runtime; hooks and the watcher never do.
+/// With `--http`, the same tools over Streamable HTTP (add-http-mcp-transport).
 fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
+    use giraph::serve::{Session, http, protocol, registry};
     let (mut flag, mut vectors, mut model) = (None, None, None);
+    let (mut addr, mut token_file, mut hosts, mut projects) = (None, None, Vec::new(), Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let v = it.next().ok_or(USAGE)?.as_str();
@@ -124,21 +127,64 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
             // add-embedding-store D12.
             "--vectors" => vectors = Some(v),
             "--model" => model = Some(v),
+            "--http" => addr = Some(v),
+            "--token-file" => token_file = Some(Path::new(v)),
+            "--allowed-host" => hosts.push(v.to_owned()),
+            "--project" => projects.push(v.to_owned()),
             _ => return Err(USAGE.into()),
         }
+    }
+    // D3: read once, then gone, so no git child inherits the token.
+    let env_token = std::env::var(http::TOKEN_ENV).ok();
+    // SAFETY: no other thread runs yet; the runtime starts below.
+    unsafe { std::env::remove_var(http::TOKEN_ENV) };
+    let http = match addr {
+        None if token_file.is_some() || !hosts.is_empty() || !projects.is_empty() => {
+            return Err("usage: --token-file, --allowed-host, and --project need --http".into());
+        }
+        None => None,
+        Some(a) => {
+            // An IP address only: no DNS lookup decides the bind (D3).
+            let addr: std::net::SocketAddr = a
+                .parse()
+                .map_err(|_| format!("usage: --http needs an IP address and a port: {a}"))?;
+            Some((addr, http::read_token(token_file, env_token)?))
+        }
+    };
+    let projects = registry::parse_projects(&projects, cwd)?;
+    if !projects.is_empty() {
+        // D6: no embedding model per session, one store location per project.
+        if vectors.is_some() {
+            return Err("--vectors does not work with --project: each project would load its own model".into());
+        }
+        if let Some(s) = flag
+            .map(str::to_owned)
+            .or_else(|| std::env::var("GIRAPH_INDEX_URL").ok())
+        {
+            giraph::store::url::StoreUrl::parse(&s)?;
+        }
+        registry::check_stores(&projects, flag)?;
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     rt.block_on(async {
-        // mcp-serve-without-graph D1: a bad option ends the start; a missing
-        // graph repository gives a closed session.
-        let session = giraph::serve::Session::start(cwd, flag, vectors, model).await?;
-        let deadline = giraph::serve::protocol::deadline_from_env();
-        giraph::serve::protocol::run(session, tokio::io::stdin(), tokio::io::stdout(), deadline)
-            .await
-            .map_err(|e| e.to_string())
+        let registry = if projects.is_empty() {
+            // mcp-serve-without-graph D1: a bad option ends the start; a missing
+            // graph repository gives a closed session.
+            registry::Registry::single(Session::start(cwd, flag, vectors, model).await?)
+        } else {
+            registry::Registry::many(projects, flag.map(str::to_owned))
+        };
+        let registry = std::sync::Arc::new(registry);
+        let deadline = protocol::deadline_from_env();
+        match http {
+            Some((addr, token)) => http::serve(addr, token, hosts, registry, deadline).await,
+            None => protocol::run(registry, tokio::io::stdin(), tokio::io::stdout(), deadline)
+                .await
+                .map_err(|e| e.to_string()),
+        }
     })
 }
 
@@ -195,7 +241,8 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("giraph: {e}");
-            ExitCode::from(if e == USAGE { 2 } else { 1 })
+            // add-graph-exports D6: every usage error text starts with `usage: `.
+            ExitCode::from(if e.starts_with("usage: ") { 2 } else { 1 })
         }
     }
 }

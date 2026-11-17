@@ -315,3 +315,24 @@ Cross-change findings:
 | Each change that adds a tool must add a line to `tools.md` | Fixed for the test in D7 (also `semantic_search` under `embed`). The task line in each other change (branch_impact, communities, get_community, bridges, hubs, cycles, path, query, doc_search, doc_links, record_finding, findings, get_text, graph_report) is outside this change directory. Those changes must add it. |
 | The status-2 rule needs one owner | Fixed. D3 and D10 use the `usage: ` rule of add-graph-exports D6. |
 | Memory per resident session grows with other changes | Fixed. D5 names the caches of each live session. |
+
+## Implementation deviations
+
+The implementation follows D1 to D11 with these deviations. Each row names the reason.
+
+| Design text | Implementation | Reason |
+|---|---|---|
+| D2 step 3: a separate idle limit of 30 s | No separate timer. | hyper 1.12 starts the header read timeout again at each wait for a next request head. Thus a keep-alive connection with no request in progress closes after 10 s, before 30 s. |
+| D2: the shutdown cancellation token of `rmcp` | `serve::http` sends a stop to each connection, and each connection calls the hyper `graceful_shutdown`. | The `rmcp` token ends each open request at once with an empty response. The hyper shutdown lets an open request finish, and the server waits at most one tool deadline. |
+| D4, D5: the session gets `Writes::No` (add-work-memory D8) | No `Writes` type. | This base has no write tool, so `Writes` has no effect. add-work-memory adds the type. Its new parameter of `Session::start` makes the compiler name the call of `serve::registry`, which then passes `Writes::No`. |
+| D5, D6: `--vectors` with more than one project stops the start | `--vectors` with any `--project` stops the start (status 1). | D5 says that `tools/list` with projects has no `semantic_search`. One rule for one and for many projects keeps the static list true. |
+| D7: `Session::status_args()` (add-multi-repo-graph) | The status read sends `{}`, plus `project` with projects. | This base has no workspace mode. add-multi-repo-graph adds `status_args`. |
+| D7: `giraph://report` and `giraph://report/<name>` | Not listed. | The tool `graph_report` does not exist in this base (add-orientation-report). That change adds the rows at the places that D7 names. |
+| D7: a tool error of a status read | The JSON-RPC error `-32603` with the tool error text. | D7 names no error for this case. A resource has no `isError` field. |
+| D11: a cancelled call over HTTP keeps the old revision of the slot | The test closes the request during a paused call and checks that the server still answers. | The drop path is the one of standard input and output (`select!` on the request token in `Mcp::call_tool`). `rmcp` cancels that token when hyper drops the request. The cancel tests of standard input and output cover that drop. |
+
+Shared helpers that this change adds, because no earlier change in its base added them:
+
+- The `usage: ` rule of add-graph-exports D6 in `main.rs`: a text that starts with `usage: ` gives status 2.
+- `crates/giraph/assets/tools.md` and its test `serve::registry::tests::tools_md_names_every_tool`, also for `semantic_search` under `embed`.
+- `serve::store_location` (add-multi-repo-graph D4), beside `store_args` in `serve/mod.rs`, with its unit test.

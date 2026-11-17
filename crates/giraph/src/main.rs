@@ -11,7 +11,7 @@ use giraph::graph::{build, codec, model::Delta};
 use giraph::repo::resolve_commit;
 use giraph::repo::tree::GitTree;
 
-const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | uninstall [--delete-graph] [--delete-notes] [--force] | agent install [--platform <name>]... [--scope project|user] [--nudge] | agent uninstall [--platform <name>]... [--scope project|user] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]>";
+const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | uninstall [--delete-graph] [--delete-notes] [--force] | agent install [--platform <name>]... [--scope project|user] [--nudge] | agent uninstall [--platform <name>]... [--scope project|user] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | docs [--rev <rev>] | docs --queue | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]>";
 
 fn index(args: &[String]) -> Result<(), String> {
     let (mut path, mut rev, mut out): (Option<PathBuf>, String, Option<PathBuf>) = (None, "HEAD".into(), None);
@@ -535,6 +535,8 @@ fn main() -> ExitCode {
         Some("search") => return giraph::embed::run::search_main(&cwd, &args[1..]),
         #[cfg(not(feature = "embed"))]
         Some("search") => Err("embedding support not built".into()),
+        // add-document-ingest D12: in every build.
+        Some("docs") => giraph::docs::run::main(&cwd, &args[1..]),
         Some("fetch") => share(&cwd, false, &args[1..]),
         Some("push") => share(&cwd, true, &args[1..]),
         Some("mcp") => mcp(&cwd, &args[1..]),

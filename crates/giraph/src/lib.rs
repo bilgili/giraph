@@ -41,6 +41,7 @@
 
 pub mod agent;
 pub mod backfill;
+pub mod docs;
 pub mod embed;
 pub mod export;
 pub mod findings;

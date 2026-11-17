@@ -420,6 +420,29 @@ impl Drop for CatFile {
     }
 }
 
+/// A blob read with a size limit (add-document-ingest D2).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Limited {
+    /// At most the limit.
+    Bytes(Vec<u8>),
+    /// Over the limit: the size from the header. No byte of the body was
+    /// held in memory.
+    Over(u64),
+}
+
+/// The blob `oid` through `cat`, with at most `max_bytes` bytes in memory.
+/// The one owner of the size-first read: the size of the header decides
+/// before any allocation.
+pub(crate) fn blob(cat: &mut CatFile, oid: &str, max_bytes: u64) -> Result<Limited> {
+    cat.ask(oid)?;
+    let size = cat.header()?;
+    if size > max_bytes {
+        cat.body_to(size, |_| Ok(()))?;
+        return Ok(Limited::Over(size));
+    }
+    cat.body(size).map(Limited::Bytes)
+}
+
 /// The source sha of a graph commit subject `src <sha>`.
 pub(crate) fn subject_source(subject: &str) -> Option<String> {
     subject.strip_prefix("src ").filter(|s| valid_sha(s)).map(str::to_owned)

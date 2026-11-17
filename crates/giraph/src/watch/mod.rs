@@ -113,6 +113,12 @@ fn cycle(repo: &GraphRepo) -> Result<bool> {
     for e in crate::embed::enqueue(repo, &top, &created) {
         log(&e);
     }
+    // add-document-ingest D7: also heads that no hook reports (`reset --hard`).
+    if !created.is_empty()
+        && let Some(e) = crate::docs::enqueue(repo, &top)
+    {
+        log(&e);
+    }
     res?.done()?;
     repo.gc_auto();
     let src = &repo.source;

@@ -351,6 +351,30 @@ impl WorkerTree {
         WorkerTree::start(&mut cmd, 0)
     }
 
+    /// Spawns the document extractor `cmd` in a job of its own
+    /// (add-document-ingest D3), with no link variable in its environment.
+    /// The job ends when this process ends, because the job handle closes.
+    pub fn spawn_extractor(mut cmd: Command) -> io::Result<WorkerTree> {
+        for v in LINK_ENV {
+            cmd.env_remove(v);
+        }
+        WorkerTree::start(&mut cmd, 0)
+    }
+
+    /// The pipes of the leader that the spawn made (`Stdio::piped`).
+    pub fn take_pipes(
+        &mut self,
+    ) -> (
+        Option<std::process::ChildStdin>,
+        Option<std::process::ChildStdout>,
+        Option<std::process::ChildStderr>,
+    ) {
+        match self.child.as_mut() {
+            Some(c) => (c.stdin.take(), c.stdout.take(), c.stderr.take()),
+            None => (None, None, None),
+        }
+    }
+
     /// D2 steps 1 to 4, with the creation flags `extra` (D6, D15:
     /// `CREATE_BREAKAWAY_FROM_JOB`).
     fn start(cmd: &mut Command, extra: u32) -> io::Result<WorkerTree> {
@@ -506,6 +530,19 @@ fn resume_threads(pid: u32) -> io::Result<()> {
 /// No watchdog on Windows: the kill-on-close limit of the job ends the tree
 /// when the supervisor dies (D2).
 pub fn watch_supervisor() {}
+
+/// A no-op: the job of an extractor ends with its owner
+/// (add-document-ingest D3).
+pub fn end_extractor_on_signals() {}
+
+/// The command that runs the shell line `line` through `cmd.exe`, as git
+/// runs `core.editor` (add-document-ingest D3). `raw_arg`: the quoting of
+/// `Command::arg` writes `\"`, which `cmd.exe` does not read.
+pub fn shell(line: &str) -> Command {
+    let mut c = Command::new("cmd.exe");
+    c.raw_arg(format!("/d /s /c \"{line}\""));
+    c
+}
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
 

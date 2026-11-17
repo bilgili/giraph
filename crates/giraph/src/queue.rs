@@ -292,6 +292,19 @@ mod tests {
                 use super::*;
                 const F: Files = $f;
 
+                /// [`super::drain`], again while `Busy` for up to 2 s: a
+                /// child that another test forks holds a copy of the lock
+                /// file until its `exec`.
+                fn drain(files: &Files, dir: &Path, step: &mut impl Step) -> io::Result<Drained> {
+                    let end = Instant::now() + Duration::from_secs(2);
+                    loop {
+                        match super::drain(files, dir, step) {
+                            Ok(Drained::Busy) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                            r => return r,
+                        }
+                    }
+                }
+
                 fn dir() -> (tempfile::TempDir, PathBuf) {
                     let t = tempfile::TempDir::new().unwrap();
                     let d = t.path().join("giraph");

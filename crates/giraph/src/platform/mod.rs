@@ -20,7 +20,8 @@
 //!   git runner.
 //! - [`private_dir`], [`open_private`], [`check_owned_file`]: the state
 //!   directory and the index store directory (D7).
-//! - [`write_atomic`]: a file write that leaves no partial file (add-graph-exports D6).
+//! - [`write_atomic`]: a file write that a reader never sees half done
+//!   (add-graph-exports D6, add-agent-install D6).
 //! - [`file_id`], [`file_id_nofollow`], [`rename_noreplace`], [`unlink`],
 //!   [`set_executable`], [`canonical`], and `peak_rss` (feature `embed`).
 
@@ -44,6 +45,57 @@ use std::time::Duration;
 /// Time between the first and the last end signal to a worker tree (Unix:
 /// SIGTERM, then SIGKILL; Codex M2). Windows has no grace (D2, F-03).
 pub const GRACE: Duration = Duration::from_secs(2);
+
+/// Writes `bytes` to `path` so a reader never sees a partial file
+/// (add-agent-install D6). A symbolic link at `path` is followed, so a link
+/// that a dotfile manager owns stays a link; a caller that must not follow
+/// links checks first. Missing parent directories are created. The bytes go
+/// to a new file `<file>.giraph-tmp.<pid>.<n>` in the same directory, which
+/// `create_new` opens (O_CREAT|O_EXCL), so a link or a file that already has
+/// that name is never followed or reused. On Unix the new file starts with
+/// the mode of the old file, so a private file is never readable by others.
+/// A rename puts the bytes in place. Each error path removes the new file.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::AtomicU32;
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let target = match std::fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e),
+    };
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = target.clone().into_os_string();
+    tmp.push(format!(
+        ".giraph-tmp.{}.{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = std::path::PathBuf::from(tmp);
+    let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        open.mode(perms.as_ref().map_or(0o666, |p| p.mode() & 0o7777));
+    }
+    let put = || -> io::Result<()> {
+        let mut f = open.open(&tmp)?;
+        f.write_all(bytes)?;
+        if let Some(p) = perms {
+            // The umask may clear mode bits at open; this sets them all.
+            f.set_permissions(p)?;
+        }
+        drop(f);
+        std::fs::rename(&tmp, &target)
+    };
+    put().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
 
 /// The accept loop of a stop channel, on the thread of the server, until
 /// `closed`. Each verified peer goes to `on_peer`. A failed `accept` waits
@@ -71,23 +123,41 @@ fn serve_stop(
     }
 }
 
-/// Write `dest` through a unique `<dest>.giraph-tmp.<pid>.<n>` in the same
-/// directory, then rename it over `dest`. The temporary file is created with
-/// `create_new` (O_EXCL), so a planted symlink is never followed and two runs
-/// never share an inode. A failed write removes the temporary file and leaves
-/// `dest` as it was (add-graph-exports D6; shared with add-agent-install D6).
+/// Write `dest` so a reader never sees a partial file (add-graph-exports D6,
+/// add-agent-install D6). A symbolic link at `dest` is resolved first, so a
+/// link that a dotfile manager owns stays a link; a caller that must not
+/// follow links checks first. `fill` writes to a unique
+/// `<file>.giraph-tmp.<pid>.<n>` in the same directory, which `create_new`
+/// (O_CREAT|O_EXCL) opens, so a planted link is never followed and two runs
+/// never share an inode. On Unix the new file starts with the mode of the
+/// old file, so a private file is never readable by others. A rename puts
+/// the bytes in place; a failed write removes the temporary file and leaves
+/// `dest` as it was.
 pub fn write_atomic(dest: &std::path::Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    let target = match std::fs::canonicalize(dest) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => dest.to_path_buf(),
+        Err(e) => return Err(e),
+    };
+    let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        open.mode(perms.as_ref().map_or(0o666, |p| p.mode() & 0o7777));
+    }
     let (tmp, file) = loop {
-        let mut name = dest.as_os_str().to_owned();
+        let mut name = target.as_os_str().to_owned();
         name.push(format!(
             ".giraph-tmp.{}.{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let tmp = std::path::PathBuf::from(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        match open.open(&tmp) {
             Ok(f) => break (tmp, f),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -96,8 +166,13 @@ pub fn write_atomic(dest: &std::path::Path, fill: impl FnOnce(&mut dyn Write) ->
     let res = (|| {
         let mut f = std::io::BufWriter::new(file);
         fill(&mut f)?;
-        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        std::fs::rename(&tmp, dest)
+        let f = f.into_inner().map_err(|e| e.into_error())?;
+        if let Some(p) = perms {
+            // The umask may clear mode bits at open; this sets them all.
+            f.set_permissions(p)?;
+        }
+        f.sync_all()?;
+        std::fs::rename(&tmp, &target)
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -150,5 +225,48 @@ mod write_atomic_tests {
         let got = std::fs::read(&f).unwrap();
         assert!(got == a || got == b, "mixed output");
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "no temporary file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_dest_stays_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        std::fs::write(&real, "old").unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, |w| w.write_all(b"new")).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_a_temporary_name_is_never_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let outside = d.path().join("outside");
+        std::fs::write(&outside, "keep").unwrap();
+        let f = d.path().join("f");
+        std::fs::write(&f, "old").unwrap();
+        // The names of the first version and of a counter guess.
+        for name in ["f.giraph-tmp", "f.giraph-tmp.0", "f.giraph-tmp.1.0"] {
+            std::os::unix::fs::symlink(&outside, d.path().join(name)).unwrap();
+        }
+        write_atomic(&f, |w| w.write_all(b"new")).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_stays_private_and_no_temporary_file_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("config.toml");
+        std::fs::write(&f, "secret").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&f, |w| w.write_all(b"new")).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
     }
 }

@@ -1,21 +1,21 @@
 # giraph tools
 
-Each line names one tool and the question that it answers.
+Ask the graph before you read files or run Grep. Each line names a tool and the question it answers.
 
-- `graph_status`: Which graph answers, and how many nodes, edges, and deps does it have?
-- `search_nodes`: Which nodes have this name or qualified name?
-- `get_node`: What is this node, and how many edges of each kind does it have?
-- `callers`: Which functions call this node?
-- `callees`: Which functions does this node call?
-- `impact`: Which nodes reach this node, so that a change to it can break them?
-- `path`: What is the shortest path from this node to that node, and how strong is each hop?
-- `file_graph`: What does this file or folder contain, import, and use?
-- `hubs`: Which nodes do most other nodes depend on?
-- `cycles`: Which files import each other, or which symbols call each other, in a cycle?
-- `commit_changes`: Which symbols did this commit add, change, or remove?
-- `history`: Which commits changed this symbol or these files?
-- `query`: Which small subgraph answers this question in plain words?
-- `branch_impact`: What does this branch change, and what else can break?
-- `findings`: Which leads did agents record as useful, dead ends, or corrected?
-- `record_finding`: How do I record the outcome of a lead for later sessions? (Not over HTTP.)
-- `semantic_search`: Which code is near this text in meaning? (Only with `--vectors`.)
+- `graph_status`: is the graph ready, and which commit does it describe?
+- `search_nodes`: which symbols have this name or part of a name?
+- `get_node`: what is this symbol, and how many edges of each kind does it have?
+- `callers`: who calls X?
+- `callees`: what does X call?
+- `impact`: what breaks if I change X?
+- `path`: how does X reach Y, and how strong is each hop?
+- `file_graph`: what does this file or folder define, and what links to it?
+- `hubs`: which symbols do most others depend on?
+- `cycles`: which files import each other, or which symbols call each other, in a cycle?
+- `commit_changes`: what did commit Z change, by symbol name?
+- `history`: which commits changed X, and when did it first appear?
+- `query`: which small subgraph answers this question in plain words?
+- `branch_impact`: what does this branch change, and what else can break?
+- `findings`: which leads did agents record as useful, dead ends, or corrected?
+- `record_finding`: how do I record the outcome of a lead for later sessions? (Not over HTTP.)
+- `semantic_search`: which code is near this text in meaning? (Only with `--vectors`.)

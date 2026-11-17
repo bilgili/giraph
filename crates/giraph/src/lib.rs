@@ -39,6 +39,7 @@
 //! Slice 13 (D17): `repo::remote` (push and fetch plumbing) and
 //! `sync::share` (adoption, conflict report, notes verify).
 
+pub mod agent;
 pub mod backfill;
 pub mod embed;
 pub mod export;

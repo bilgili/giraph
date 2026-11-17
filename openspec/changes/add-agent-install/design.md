@@ -330,3 +330,30 @@ Cross-change findings:
 | Atomic file writes | D6 step 4 is `platform::write_atomic`, shared with `add-graph-exports` D6. |
 | The `tools.md` test fails for each change that adds a tool | D7 states the rule. The task lines of the other changes are outside this change directory. |
 | `add-uninstall-command` must know the `nudge` file | That change lists `<git dir>/giraph/nudge` in its state cleanup. |
+
+## Implementation notes
+
+Deviations and results from the implementation:
+
+- The skill text is the frontmatter, `assets/tools.md`, and one fixed sentence `TAIL` (in `agent/mod.rs`) about `giraph init` and `giraph agent uninstall`. `tools.md` lists only the tools that the server has in this version, one line each. Each later change adds its own line to `tools.md`. The test checks that `tools.md` names each tool of the server.
+- The note `kept existing mcpServers.giraph in <path>` prints only when the existing value differs from the value of giraph. A second run on an unchanged entry prints `no change` alone.
+- A Hash block goes at offset 0 of the file (D4 step 2), so it always has top-level scope. The editor guesses no table header.
+- U1 (Codex paths): the Codex binary 0.153.4 holds the strings `.agents/skills`, `.codex/config.toml`, and the default `~/.codex/skills`. The table of D2 stays. The project file `.codex/config.toml` exists in this Codex version, but this design writes no project MCP entry for `codex`, as D2 says.
+- U3 (working directory of a user-scope server in Cursor and Codex): not checked. The task 2.8 needs both clients on a desktop and stays open.
+- `platform::write_atomic` and the rule that an error text that starts with `usage: ` exits with status 2 did not exist in the base. This change adds both. `add-graph-exports` D6 uses the same helpers, and the first change that lands keeps them.
+- The helper `assets/tools.md` did not exist in the base. This change creates it.
+
+## Pre-merge review
+
+| Finding | Outcome |
+|---|---|
+| `write_atomic` follows a link at the temporary path | Fixed. The helper opens `<file>.giraph-tmp.<pid>.<n>` with `create_new` (O_CREAT\|O_EXCL), gives it the mode of the old file at open, and removes it on each error path. |
+| Project scope follows links out of the worktree | Fixed. `confine` runs once per target in the plan step. It refuses a link target and a parent that leaves the worktree. User scope still follows links. Integration test `a_committed_link_is_not_followed`. |
+| An error after the first write drops the `wrote` lines | Fixed. `run_into` and `cli` fill a caller `out` vector, and `main` prints it before the error. Test `a_failing_claude_keeps_the_wrote_lines`. |
+| Hash insertion point guess breaks TOML | Fixed. A Hash block goes at offset 0. `is_header` is gone. Unit tests parse the result with `toml_edit`. |
+| `NEWER` names tools that the server lacks | Fixed. Reduced to one sentence, now named `TAIL`. |
+| `kept existing` note on every user-scope run; `CLAUDE_CONFIG_DIR` | Fixed. One helper `kept_note` serves both paths and prints only for a different value. `claude mcp add` that reports "already exists" counts as no change. |
+| `cwd` fallback in the nudge hook | Dismissed. Claude Code starts the hook in the project directory, so the process cwd is the right fallback. Recorded here as the D8 deviation. |
+| TOML semantics in `block.rs` | Fixed. `block.rs` has no format knowledge now. `defines_mcp_servers` lives beside the Codex row in `agent/mod.rs` and tracks top-level scope. A bare array item that ends a multi-line array can still hide a later top-level definition (no refusal). |
+| Tests that cannot catch their bug | Partly fixed. Added link, Hash TOML validity, and partial-failure tests. Dismissed: tests for D6 steps 3 and 5 (changed during the run). They need a hook inside `run_into` for one two-line compare and one re-read. |
+| Exit status 2 for `giraph search` with no text | Fixed. CHANGELOG line exists. Added a test in `tests/agent.rs` when the feature `embed` is on. |

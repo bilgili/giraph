@@ -87,6 +87,7 @@ giraph = { path = ".", features = ["test-seams"] }
 gg-toy-plugin.workspace = true
 proptest.workspace = true
 tempfile = "3"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # Postgres vector backend tests (add-embedding-store task 3.5): a
 # `pgvector/pgvector:pg17` container. Needs a Docker host.
 testcontainers-modules = { version = "0.15.0", features = ["postgres"] }

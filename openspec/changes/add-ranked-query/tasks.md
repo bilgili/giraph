@@ -19,7 +19,7 @@
 ## 4. Benchmark
 
 - [x] 4.1 Add the `query` recipe for the question type `semantic` in a binary without `embed`. Detect the build by `semantic_search` in the tool list.
-- [ ] 4.2 Run the benchmark and write `findings.md` against the last result directory. Record the time of the variant reads and of `counts()`.
+- [x] 4.2 Run the benchmark and write `findings.md` against the last result directory. Record the time of the variant reads and of `counts()`.
 
 ## 5. Docs
 

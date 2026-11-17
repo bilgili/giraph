@@ -427,14 +427,22 @@ impl Server {
             #[cfg(feature = "embed")]
             let semantic = match (name, self.semantic.as_ref()) {
                 (semantic::NAME, Some(t)) => Some(t.call(&mut overlay, args, &base.graph_rev, applied.as_ref()).await?),
-                // add-ranked-query D8: the top 3 meaning hits are extra seeds;
-                // a semantic error leaves them out and does not fail `query`.
+                // add-ranked-query D8: the arguments first; then the top 3
+                // meaning hits of a loaded tool are extra seeds. A cold tool
+                // only starts its load, so `query` never waits on the model
+                // or a cold vector store. A semantic error leaves the meaning
+                // seeds out and does not fail `query`.
                 ("query", Some(t)) => {
+                    let ask = tools::query_ask(args)?;
                     let mut extra = Vec::new();
-                    if let Some(q) = args.get("question").and_then(Value::as_str) {
-                        let a: Map<String, Value> = [("text".to_owned(), json!(q)), ("k".to_owned(), json!(3))]
-                            .into_iter()
-                            .collect();
+                    if crate::query::ranked::words(&ask.question).is_empty() {
+                    } else if !t.ready() {
+                        t.warm();
+                    } else {
+                        let a: Map<String, Value> =
+                            [("text".to_owned(), json!(ask.question)), ("k".to_owned(), json!(3))]
+                                .into_iter()
+                                .collect();
                         match t.call(&mut overlay, &a, &base.graph_rev, applied.as_ref()).await {
                             Ok(v) => {
                                 extra = v["items"]
@@ -449,7 +457,7 @@ impl Server {
                             Err(e) => log(format_args!("query: meaning seeds left out: {}", e.0)),
                         }
                     }
-                    Some(tools::query_tool(&mut overlay, args, &extra).await?)
+                    Some(tools::query_tool(&mut overlay, &ask, &extra).await?)
                 }
                 _ => None,
             };

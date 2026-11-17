@@ -6,6 +6,7 @@
 //! cancelled leaves it running, and the next call gets its result. The model
 //! runs on the blocking pool (D15).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
@@ -64,6 +65,8 @@ pub struct Tool {
     /// text needs no split (embed-memory-budget D2).
     settings: model::Settings,
     loaded: Arc<tokio::sync::OnceCell<Arc<Loaded>>>,
+    /// One background load of `warm` at a time.
+    warming: Arc<AtomicBool>,
 }
 
 impl Tool {
@@ -96,7 +99,35 @@ impl Tool {
             url,
             settings,
             loaded: Arc::default(),
+            warming: Arc::default(),
         }))
+    }
+
+    /// The model and the store are loaded (add-ranked-query D8).
+    pub fn ready(&self) -> bool {
+        self.loaded.initialized()
+    }
+
+    /// Starts one background load and returns at once (add-ranked-query
+    /// D8). A call while a load runs does nothing; a failed load is logged,
+    /// and the next call tries again.
+    pub fn warm(&self) {
+        if self.ready() || self.warming.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (cell, repo, url, settings, warming) = (
+            self.loaded.clone(),
+            self.repo.clone(),
+            self.url.clone(),
+            self.settings.clone(),
+            self.warming.clone(),
+        );
+        tokio::spawn(async move {
+            if let Err(e) = cell.get_or_try_init(|| load(repo, url, settings)).await {
+                super::log(format_args!("semantic search: load failed: {}", e.0));
+            }
+            warming.store(false, Ordering::Release);
+        });
     }
 
     async fn loaded(&self) -> Result<Arc<Loaded>> {

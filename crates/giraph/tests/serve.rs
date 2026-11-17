@@ -1345,22 +1345,25 @@ fn ranked_query_tool() {
         let s = serve::open(&src, Some("memory:")).await.unwrap();
         let v = call(&s, "query", json!({"question": "how does the watcher stop"})).await;
         let seeds = v["seeds"].as_array().unwrap();
+        // D10: a seed is `[index into nodes, score]`.
         let score = |file: &str, name: &str| {
-            let ids: Vec<&str> = v["nodes"]
+            let i = v["nodes"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|n| n["file"] == json!(file) && n["name"] == json!(name))
-                .map(|n| n["id"].as_str().unwrap())
-                .collect();
-            seeds
-                .iter()
-                .find(|s| ids.contains(&s["id"].as_str().unwrap()))
-                .map(|s| s["score"].as_u64().unwrap())
+                .position(|n| n["file"] == json!(file) && n["name"] == json!(name))?;
+            seeds.iter().find(|s| s[0] == json!(i)).map(|s| s[1].as_u64().unwrap())
         };
         let method = score("watch.py", "stop").expect("Watcher.stop is a seed");
-        assert_eq!(seeds[0]["name"], json!("stop"), "{v}");
-        assert!(method > score("tests/test_watch.py", "stop").unwrap_or(0), "{v}");
+        assert_eq!(
+            v["nodes"][seeds[0][0].as_u64().unwrap() as usize]["name"],
+            json!("stop"),
+            "{v}"
+        );
+        assert!(
+            method > score("tests/test_watch.py", "stop").expect("tests stop is a seed"),
+            "{v}"
+        );
         // The walk reaches `drain` over the proven call.
         let names: Vec<&str> = v["nodes"]
             .as_array()
@@ -1393,10 +1396,28 @@ fn ranked_query_tool() {
             json!({"question": "how does the watcher stop", "mode": "dfs"}),
         )
         .await;
+        let ids = |r: &Value| {
+            r["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n["id"].as_str().unwrap().to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(ids(&d), ids(&v));
+        // A seed that the budget cut keeps its id and name.
+        let cut = call(
+            &s,
+            "query",
+            json!({"question": "how does the watcher stop", "budget": 1}),
+        )
+        .await;
         assert_eq!(
-            d["nodes"].as_array().unwrap().len(),
-            v["nodes"].as_array().unwrap().len()
+            (cut["nodes"].clone(), cut["truncated"].clone()),
+            (json!([]), json!(true)),
+            "{cut}"
         );
+        assert_eq!(keys(&cut["seeds"][0]), BTreeSet::from(["id", "name", "score"]), "{cut}");
 
         let none = call(&s, "query", json!({"question": "zebra quokka"})).await;
         assert_eq!(

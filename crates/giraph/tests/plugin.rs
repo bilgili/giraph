@@ -105,10 +105,12 @@ fn kinds_labels_edges_and_passes_change_the_fingerprint() {
     let inputs = build::fingerprint_inputs();
     assert_eq!(build::fingerprint(), build::fingerprint_of(&inputs));
     for line in [
-        "kinds File,Folder,Module,Class,Function,Method,Variable,Table,View,Package",
+        "kinds File,Folder,Module,Class,Function,Method,Variable,Table,View,Package,Section,Note",
         "labels Constant=Variable,Enum=Class,Field=Variable,Interface=Class,Struct=Class,Type=Class",
         "pass manifest v1",
         "pass domain v1",
+        // `add-rationale-and-section-nodes` D7.
+        "pass notes v2",
         "pass packages v1",
     ] {
         assert!(inputs.iter().any(|l| l == line), "{line}: {inputs:?}");
@@ -116,7 +118,7 @@ fn kinds_labels_edges_and_passes_change_the_fingerprint() {
     assert!(
         inputs
             .iter()
-            .any(|l| l.starts_with("edges CALLS,CONTAINS,DEFINES,DEPENDS_ON,"))
+            .any(|l| l.starts_with("edges ANNOTATES,CALLS,CONTAINS,DEFINES,DEPENDS_ON,"))
     );
     let fp = |extra: Vec<String>| {
         let mut v = gg_extract::fingerprint_inputs_of(&[]);

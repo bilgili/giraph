@@ -157,6 +157,7 @@ impl Node {
 /// the derived `Ord` is the canonical byte order (D3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EdgeKind {
+    Annotates,
     Calls,
     Contains,
     Defines,
@@ -172,7 +173,8 @@ pub enum EdgeKind {
 }
 
 impl EdgeKind {
-    pub const ALL: [EdgeKind; 12] = [
+    pub const ALL: [EdgeKind; 13] = [
+        EdgeKind::Annotates,
         EdgeKind::Calls,
         EdgeKind::Contains,
         EdgeKind::Defines,
@@ -189,6 +191,7 @@ impl EdgeKind {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            EdgeKind::Annotates => "ANNOTATES",
             EdgeKind::Calls => "CALLS",
             EdgeKind::Contains => "CONTAINS",
             EdgeKind::Defines => "DEFINES",

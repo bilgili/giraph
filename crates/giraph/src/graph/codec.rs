@@ -509,6 +509,44 @@ pub(crate) mod tests {
         );
     }
 
+    /// `add-rationale-and-section-nodes` D1: Section, Note, and ANNOTATES
+    /// round-trip with no codec change.
+    #[test]
+    fn section_and_note_kinds_round_trip() {
+        let mut d = sample();
+        d.header = header(DeltaKind::Root);
+        d.records = Records::default();
+        let mut ids = Vec::new();
+        for (kind, qn, sig) in [(Kind::Section, "R.Install", ""), (Kind::Note, "a.f.SAFETY", "#2")] {
+            let n = Node::new(
+                NodeKey::new(kind, "a.md", qn, sig),
+                qn.into(),
+                kind.as_str().into(),
+                [1, 2],
+                [3; 16],
+                false,
+            );
+            ids.push(n.id);
+            d.records.add_nodes.insert(n.id, n);
+        }
+        d.records.add_edges.insert(Edge {
+            kind: EdgeKind::Annotates,
+            from: ids[1],
+            to: Target::Node(ids[0]),
+        });
+        let bytes = encode(&d);
+        assert_eq!(decode(&bytes).unwrap(), d);
+        let text = String::from_utf8(bytes).unwrap();
+        for s in [
+            "\"kind\":\"Section\"",
+            "\"kind\":\"Note\"",
+            "ANNOTATES",
+            "\"sig\":\"#2\"",
+        ] {
+            assert!(text.contains(s), "{s}");
+        }
+    }
+
     #[test]
     fn rejects_edge_from_missing_node_where_determinable() {
         // Root: the delta is the whole graph, so `from` must be an added node.

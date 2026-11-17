@@ -573,6 +573,43 @@ pub async fn schema_and_package_kinds<S: IndexStore>(store: &S) {
     assert_eq!(kinds, BTreeSet::from([Kind::Table, Kind::View, Kind::Package]));
 }
 
+/// `add-rationale-and-section-nodes` D1: a Section, a Note, and an
+/// `ANNOTATES` edge round-trip, and `ANNOTATES` sorts first by wire bytes.
+pub async fn section_and_note_kinds<S: IndexStore>(store: &S) {
+    let sec = fixed_node(Kind::Section, "README.md", "README.Install", "Install");
+    let note = fixed_node(Kind::Note, "a.rs", "a.f.SAFETY", "SAFETY");
+    let mut g = Graph::default();
+    for (kind, from, to) in [
+        (EdgeKind::Annotates, &note, Target::Node(sec.id)),
+        (EdgeKind::Calls, &note, Target::Node(sec.id)),
+        (EdgeKind::Contains, &sec, Target::Node(note.id)),
+    ] {
+        g.edges.insert(Edge {
+            kind,
+            from: from.id,
+            to,
+        });
+    }
+    for n in [sec, note] {
+        g.nodes.insert(n.id, n);
+    }
+    let s = slot("rationale");
+    reset(store, &s, "g1", &folded(&g, 1)).await.unwrap();
+    let mut r = store.read(&s).await.unwrap();
+    same_reads(&mut r, &g).await;
+    let ids: Vec<NodeId> = g.nodes.keys().copied().collect();
+    let got: Vec<EdgeKind> = r
+        .edges_from(&ids, &[], None)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(got, [EdgeKind::Annotates, EdgeKind::Calls, EdgeKind::Contains]);
+    let kinds: BTreeSet<Kind> = r.nodes(&ids).await.unwrap().iter().map(|n| n.kind).collect();
+    assert_eq!(kinds, BTreeSet::from([Kind::Section, Kind::Note]));
+}
+
 /// Runs every check above on fresh slots of `store`.
 pub async fn run_all<S: IndexStore>(store: &S, a: &Graph, b: &Graph) {
     advance_matches_fold(store, a, b).await;

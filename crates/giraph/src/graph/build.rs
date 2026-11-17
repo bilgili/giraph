@@ -151,7 +151,7 @@ pub fn fingerprint_of(inputs: &[String]) -> Hash16 {
     trunc16(h.finalize())
 }
 
-fn hash16(bytes: &[u8]) -> Hash16 {
+pub(crate) fn hash16(bytes: &[u8]) -> Hash16 {
     trunc16(blake3::hash(bytes))
 }
 
@@ -170,6 +170,11 @@ fn key_id(k: &NodeKey) -> NodeId {
 
 fn file_key(path: &str) -> NodeKey {
     NodeKey::new(Kind::File, path, &gg_extract::fqn_file(&QN, path), "")
+}
+
+/// The id of the File node of `path` (`add-rationale-and-section-nodes` D6).
+pub(crate) fn file_id(path: &str) -> NodeId {
+    key_id(&file_key(path))
 }
 
 fn folder_key(dir: &str) -> NodeKey {
@@ -298,19 +303,55 @@ pub fn file_partition(
 
     // Containment and the per-def edges.
     for (key, parent) in &def_keys {
-        let from = match (key.kind, parent) {
+        let (kind, from) = match (key.kind, parent) {
             (Kind::Module, _) => continue,
             (Kind::Method, Some(pq)) => {
                 let class = NodeKey::new(Kind::Class, path, pq, "");
                 if p.nodes.contains_key(&class) {
-                    class
+                    (EdgeKind::Defines, class)
                 } else {
-                    module.clone()
+                    (EdgeKind::Defines, module.clone())
                 }
             }
-            _ => module.clone(),
+            // `add-rationale-and-section-nodes` D2: a sub-section is CONTAINS
+            // from the Section of its parent QN whose span holds its start
+            // line (two parents of one QN stay apart by span).
+            (Kind::Section, Some(pq)) => {
+                let at = p.nodes[key].span[0];
+                let parent = p
+                    .nodes
+                    .iter()
+                    .find(|(k, n)| k.kind == Kind::Section && k.qn == *pq && n.span[0] < at && at <= n.span[1])
+                    .map(|(k, _)| k.clone());
+                match parent {
+                    Some(k) => (EdgeKind::Contains, k),
+                    None => (EdgeKind::Defines, module.clone()),
+                }
+            }
+            _ => (EdgeKind::Defines, module.clone()),
         };
-        p.edge(EdgeKind::Defines, &from, Target::Node(key_id(key)));
+        p.edge(kind, &from, Target::Node(key_id(key)));
+    }
+    // `add-rationale-and-section-nodes` D5: one Note node per note, DEFINES
+    // from the Module, ANNOTATES to its target def (a node of this partition).
+    for n in &facts.notes {
+        let key = NodeKey::new(Kind::Note, path, &n.qn, &n.sig);
+        p.add(
+            key.clone(),
+            &n.name,
+            "Note",
+            [n.start_line, n.end_line],
+            n.body_hash,
+            false,
+        );
+        p.edge(EdgeKind::Defines, &module, Target::Node(key_id(&key)));
+        let target = n
+            .target
+            .and_then(|i| facts.defs.get(i))
+            .and_then(|d| kind_for_label(&d.label).map(|k| NodeKey::new(k, path, &d.qn, &d.signature)));
+        if let Some(t) = target {
+            p.edge(EdgeKind::Annotates, &key, Target::Node(key_id(&t)));
+        }
     }
     // A base edge is typed by the declaration first (`declared-implements-
     // edges` D2): a base that an `Impl` of its def names is IMPLEMENTS,

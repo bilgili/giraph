@@ -42,9 +42,6 @@ const PENDING: &[(&str, &str)] = &[
     // such node: upstream yields no Meson Function either (PORTING.md, Batch B7).
     ("meson", "Function"),
     // --- batch-b8 ---
-    // Upstream labels a heading `Section`, not a class kind (extract_defs.c:7563;
-    // PORTING.md, Batch B8).
-    ("markdown", "Class"),
     // --- batch-b9 ---
     // --- batch-b10 ---
     // Upstream names no QML class for this fixture: `ui_object_definition` is not a
@@ -85,11 +82,12 @@ fn every_linked_row_parses_its_fixture_and_yields_function_and_class() {
                 !row.function_node_types.is_empty(),
                 has(&[Kind::Function, Kind::Method]),
             ),
-            // A SQL table or view is a class kind (`add-schema-and-package-nodes` D1).
+            // A SQL table or view is a class kind (`add-schema-and-package-nodes` D1);
+            // a Markdown heading is a Section (`add-rationale-and-section-nodes` D2).
             (
                 "Class",
                 !row.class_node_types.is_empty(),
-                has(&[Kind::Class, Kind::Table, Kind::View]),
+                has(&[Kind::Class, Kind::Table, Kind::View, Kind::Section]),
             ),
         ] {
             if !wanted {

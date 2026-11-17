@@ -45,7 +45,7 @@ A new module `crates/gg-extract/src/sections.rs` owns the outline. Its input is 
 
 - `label` = `Section`; `name` = the heading text, as the row reads it today.
 - `qn` = `ctx.fqn(Some(path))`, where `path` is the `qn_safe_segment` of each named ancestor heading and of the heading itself, joined by `.`. So `## Install` then `### With uv` give the names inside the file `Install` and `Install.With-uv`.
-- span = `[start_line, end]`. `end` is the line before the next heading with a level less than or equal to this level, else the last line of the file.
+- span = `[start_line, end]`. `end` is the line before the next named heading with a level less than or equal to this level, else the last line of the file.
 - `parent` = the QN of the nearest named heading above with a lower level, else `None`.
 - `signature` = `""` for the first heading with a given QN in document order, `#2` for the second, `#3` for the third, and so on. So two `## Usage` headings under one parent give two nodes.
 - `body_hash` = the hash of the bytes of the span lines.
@@ -68,7 +68,7 @@ Discarded: `DEFINES` from the parent section. `DEFINES` means a code definition.
 
 ### D3. Notes: the marker rule
 
-A new module `crates/gg-extract/src/notes.rs` owns the scan, with `pub const VERSION: u32 = 1`. `extract_with` calls `notes::scan(&mut ctx)` last, after `parse_incomplete`. So the scan sees the final defs and cannot change the coverage signal. A `LanguagePlugin` that does not use `extract_with` gets no notes.
+A new module `crates/gg-extract/src/notes.rs` owns the scan, with `pub const VERSION: u32 = 2` (the pre-merge review changed the lead rule). `extract_with` calls `notes::scan(&mut ctx)` last, after `parse_incomplete`. So the scan sees the final defs and cannot change the coverage signal. A `LanguagePlugin` that does not use `extract_with` gets no notes.
 
 The scan:
 
@@ -104,7 +104,7 @@ The owner QN is the QN of the target def, else the module QN. The signature rule
 
 The candidate defs are the defs whose label has a kind other than `Module`: Class, Function, Method, Variable, Table, View, and Section. The target rule, in this order:
 
-1. Lead rule. The comment group starts its line: only spaces and tabs come before it on its line. Let `S` be the next named sibling of the last comment of the group, after the walk skips comment nodes and the kinds `attribute_item`, `inner_attribute_item`, `attribute_list`, `decorator`, `annotation`, and `marker_annotation`. Let `B` be the start line of the first named child of `S` that is not a comment, an attribute, a decorator, or an annotation of the list above; `B` is the start line of `S` when `S` has no such child. A candidate is a lead candidate when its start line is within the lines of `S` and at or before `B`. So the def must begin `S`. The target is the lead candidate with the smallest start line. A tie goes to the longer span, then to the lower def index. Without a lead candidate, the holder rule applies.
+1. Lead rule. The comment group starts its line: only spaces and tabs come before it on its line. No comment of the group is a Rust inner doc comment (`//!`, `/*!`, marked by an `inner_doc_comment_marker` child): an inner doc comment documents its enclosing item. The next named sibling of the last comment of the group starts on the line after the end line of the group: a blank line breaks the lead, so a file or module header note annotates no definition. Let `S` be the next named sibling of the last comment of the group, after the walk skips comment nodes and the kinds `attribute_item`, `inner_attribute_item`, `attribute_list`, `decorator`, `annotation`, and `marker_annotation`. Let `B` be the start line of the first named child of `S` that is not a comment, an attribute, a decorator, or an annotation of the list above; `B` is the start line of `S` when `S` has no such child. A candidate is a lead candidate when its start line is within the lines of `S` and at or before `B`. So the def must begin `S`. The target is the lead candidate with the smallest start line. A tie goes to the longer span, then to the lower def index. Without a lead candidate, the holder rule applies.
 2. Holder rule. The target is the innermost candidate whose span holds the start line of the comment: the smallest `end - start`, then the larger start line, then the lower def index.
 3. Else the note has no target.
 
@@ -132,7 +132,7 @@ Discarded: notes as `Def` entries with a `Note` label. A resolver looks up defs 
 
 Ownership:
 
-- `graph::model::span_lines(blob: &[u8], span: [u32; 2]) -> Option<&[u8]>` owns the span-to-lines rule. It splits at `\n`, keeps the line endings, and gives `None` for a span past the end of the file. `embed::model::embed_text` calls it and keeps its clamp, template, and version. `text_of` calls it and keeps its error.
+- `gg_extract::span_lines(src: &[u8], span: [u32; 2]) -> Option<&[u8]>` owns the span-to-lines rule. It splits at `\n`, keeps the line endings, and gives `None` for a span past the end of the file. The Section and Note body hashes of `gg-extract` use it. In `giraph`, `embed::model::embed_text` calls it and keeps its clamp, template, and version, and `text_of` calls it and keeps its error. `giraph` depends on `gg-extract`, so the lower crate owns the rule.
 - `text_of(bytes: &[u8], span: [u32; 2], max_chars: usize) -> Option<(String, bool)>` in `serve/tools.rs` owns the character cut.
 - `watch::overlay::Overlay` owns the read of a working file: the regular-file check (`on_disk`), the `read_blob` cap, and the CRLF clean rule. The watcher indexes exactly those bytes.
 - `repo::tree::GitTree` owns the read of a committed file: its `ls-tree` map admits regular blobs only, and only an object id goes to `cat-file`.
@@ -145,7 +145,7 @@ The data flow:
 3. A Folder node or a span that starts at 0 gives the error `node <id> has no text span`.
 4. The file path must be relative, with no empty, `.`, or `..` component, no `\`, and no ASCII control character (bytes 0x00 to 0x1F and 0x7F). Else the error is `node <id> has an unsafe path`. The graph repository can come from a remote, so its paths are untrusted input.
 5. On the blocking pool, the server gets the `GitTree` of `graph_source`. `Server` caches one `GitTree` per `graph_source` in a `Mutex` slot, so a call runs no `ls-tree` when the view did not move.
-6. When the working id set holds the id, the server builds `watch::overlay::Overlay::new(top, tree, {n.file})` and reads `n.file` through `TreeView::blob`. Otherwise it calls `tree.blob(&n.file)`, the path that `embed/run.rs` uses. No path goes to `cat-file`, so no new `repo::read` function is necessary.
+6. When the working id set holds the id of the File node of `n.file`, the server builds `watch::overlay::Overlay::new(top, tree, {n.file})`, where `top` is `watch::worktree_top` of the repository, the owner that the watcher uses. The server can start in a subdirectory, so `top` is not `repo.source`. The server reads `n.file` through `TreeView::blob`. Otherwise it calls `tree.blob(&n.file)`, the path that `embed/run.rs` uses. No path goes to `cat-file`, so no new `repo::read` function is necessary.
 7. A `Blob::Large` gives the error `file of node <id> is over 1 MiB`. An absent blob gives `file of node <id> is not in the source tree`.
 8. The server compares `hash16(bytes)` with the `body_hash` of the File node of step 2. On a mismatch, the error is `file of node <id> changed since the last watcher cycle; retry`, and no byte leaves the server.
 9. `text_of` takes `span_lines(bytes, n.span)`, decodes the lines as lossy UTF-8, and counts Unicode scalar values. It keeps whole lines while the total is at most `max_chars`. When the first line alone is longer, it keeps the first `max_chars` characters of that line. `truncated` is true when it cut. A span past the end of the file gives the error `span of node <id> is outside its file`.
@@ -202,8 +202,8 @@ As in `add-schema-and-package-nodes` D9: the fingerprint changes, the next delta
 | Section defs | `sections.rs` → `file_partition` | label, QN path, span, parent, ordinal | `sections.rs` |
 | `FileFacts::notes` | `notes.rs` → `file_partition` | name, QN, ordinal, span, hash, target index | `notes.rs` |
 | `get_text` | `Server::call_once` → `GitTree::blob`, `watch::overlay::Overlay` | source commit, path, span, File node hash | `serve` (dispatch, path check, hash check) |
-| span lines | `graph::model::span_lines` → `text_of`, `embed_text` | blob bytes, span | `graph::model` |
-| fingerprint | `gg_extract::PASSES` → header | `pass notes v1` | `gg-extract` |
+| span lines | `gg_extract::span_lines` → Section and Note hashes, `text_of`, `embed_text` | blob bytes, span | `gg-extract` (`defs.rs`) |
+| fingerprint | `gg_extract::PASSES` → header | `pass notes v2` | `gg-extract` |
 
 ## Error cases
 
@@ -222,7 +222,7 @@ As in `add-schema-and-package-nodes` D9: the fingerprint changes, the next delta
 - `incremental_tests.rs`: a commit that adds a `NOTE:` comment to a function, and a commit that inserts a line above two `SAFETY` notes of one function; fold equals full index for both.
 - `tests/serve.rs`: `get_text` of a section (the lines to the next heading of the same level), of a function with `max_chars` 100 (`truncated` true, at most 100 characters), of a node of the working delta (the disk text), of a Folder (error), of a node with the path `../x` (error), and of a node with a `\n` in its path (error). Two race cases: an edit after the watcher cycle gives the `changed since the last watcher cycle` error; a rejected `WORKING.jsonl` reads the blob at `graph_source`, not the disk. A CRLF file under `text=auto` gives the cleaned text with no error.
 - `serve/tools.rs` unit tests of `text_of`: whole-line cut, first-line cut, CRLF lines, a multi-byte character at the cut.
-- `graph/model.rs` unit tests of `span_lines`: a span inside the file, the last line without `\n`, and a span past the end (`None`). The `embed_text` tests stay green.
+- `gg-extract/src/defs.rs` unit tests of `span_lines`: a span inside the file, the last line without `\n`, and a span past the end (`None`). The `embed_text` tests stay green.
 - `linked_rows.rs` (AC-17): the class-kind set gains `Section`; the pair `("markdown", "Class")` leaves `PENDING`.
 
 ## TLA+ model
@@ -251,7 +251,7 @@ Each new edge stays in the partition of its file, so the fold argument is the pe
 
 ## Composition with the other changes of this group
 
-- `add-schema-and-package-nodes` comes first. It adds `Table`, `View`, and `Package`, the `kinds` and `edges` lines, and `PASSES`. This change appends `Section` and `Note` after `Package` and adds `("notes", 1)`. Table and View defs are note targets.
+- `add-schema-and-package-nodes` comes first. It adds `Table`, `View`, and `Package`, the `kinds` and `edges` lines, and `PASSES`. This change appends `Section` and `Note` after `Package` and adds `("notes", notes::VERSION)`. Table and View defs are note targets.
 - `add-index-exclude-file` does not touch extraction. An excluded file has no partition, so it has no notes and no sections.
 - `add-schema-and-package-nodes` must merge first. It lands the fingerprint mechanism of its D8 (the `kinds`, `labels`, `edges`, and `pass` lines, the `PASSES` lists, and `LABEL_KINDS`) as the first commit of the group. This change adds only its entries. The three format changes ship in one release, so each user rebuilds every partition once.
 - `name_class`, the AC-17 class-kind set, and the containment loop of `file_partition` take edits from both node-kind changes. The merge is the union, with schema first. The `EdgeKind` byte order holds for any merge order: `ANNOTATES` < `CALLS`.
@@ -279,7 +279,7 @@ Findings:
 
 Cross-change items:
 
-- Shared fingerprint mechanism. Fixed: `add-schema-and-package-nodes` owns it and lands it first. This change adds only `("notes", 1)` (section "Composition").
+- Shared fingerprint mechanism. Fixed: `add-schema-and-package-nodes` owns it and lands it first. This change adds only `("notes", notes::VERSION)` (section "Composition").
 - `add-http-mcp-transport` must name `get_text`, its path check, and its hash check in its threat model. Recorded in Risks. That change owns the edit.
 - Analysis changes and the new kinds. Recorded in Risks. `add-orientation-report` and `add-graph-exports` own their kind lists.
 - Merge order with `add-schema-and-package-nodes`. Fixed: schema first, union merge (section "Composition").
@@ -287,3 +287,25 @@ Cross-change items:
 Implementation model: Opus. The `get_text` data flow must keep the order of the overlay check, the read, and the hash check against the watcher. The comment-group and lead rules must stay deterministic across grammars.
 
 Dependencies: `add-schema-and-package-nodes` must merge first. It owns the fingerprint mechanism, `Table` and `View` (note targets), and the first edits of `name_class` and the AC-17 class-kind set.
+
+## Implementation deviations
+
+1. The `File` node picks the disk read, not the node (D6 steps 1 and 6). `graph::diff` re-adds only the nodes that changed. So an unchanged node of an edited file is not in the working delta, while its file changed. The node rule of the first draft then reads the blob at `graph_source`, and the hash check fails at each call until the next commit. The implementation reads the working tree file when the applied working delta adds the `File` node of `n.file`. A `File` node changes exactly when the bytes of its file change, so the read source and the hash of step 8 agree. The hash check stays, so no byte of another version leaves the server. The spec delta says "the `File` node of the node file". The TLA+ model keeps the node-level predicate: it has one file with one node, and an edit moves the node span, so the node and its File node change together and the two predicates agree. `TextMatchesSpan` depends only on `Check`, which compares the hash of the bytes read with the File node whatever the read source is. The read source changes only `NoSpuriousError`, and `tests/serve.rs` covers the case that the model cannot express (an unchanged node of an edited file).
+2. A heading with an empty name is no heading for the outline (D2). It gives no def, it ends no span, and it is no parent. So the span of the named parent holds its sub-headings, and the `CONTAINS` lookup by span finds the parent.
+3. The `CONTAINS` lookup of D2 falls back to `DEFINES` from the Module node when no Section of the parent QN holds the start line of the child. The outline rule makes this case impossible; the fallback keeps every Section reachable.
+4. The Markdown block grammar parses `<!-- ... -->` as an `html_block`, which is not an extra node. So a Markdown HTML comment gives no note. This is the case "a row with another name gets no notes" of Risks. A fixture records it.
+5. `watch::overlay::Overlay` gets `into_head`, so `get_text` gives the cached `GitTree` back after a read through the watcher overlay.
+6. Withdrawn by the pre-merge review: this change adds no `repo::read::blob`. `add-document-ingest` (its item C2) adds it with its first caller.
+
+## Pre-merge review
+
+The pre-merge review (Opus) gave two major findings and six minor findings. Each outcome follows.
+
+1. `get_text` reads a working file from the wrong directory (major). Fixed. `Server::get_text` gets `top` from `watch::worktree_top`, the owner that the watcher and `view.rs` use, and gives it to `Overlay::new` (D6 step 6). A second `Overlay` constructor that takes a `GraphRepo` is discarded: the watcher already holds `top`, so the constructor would have one caller. `tests/serve.rs` opens a second session in a subdirectory of the source and reads a file of the working delta. That case failed before the fix with "not in the source tree".
+2. Implementation deviation 1 has no test (major). Fixed. `get_text_against_the_working_delta` re-adds only the File node of `a.py` after an edit below `f`, and `get_text(f)` returns the disk text. With the node-level predicate, the case fails with "changed since the last watcher cycle". The model note is in deviation 1.
+3. Two owners of the span-to-lines rule (minor). Fixed. `gg_extract::span_lines` in `defs.rs` is the one owner. `lines_hash` uses it, and `line_range` is removed. The giraph copy is removed, and `embed_text` and `text_of` call `gg_extract::span_lines`. Every span that `gg-extract` hashes is inside its file, so the bytes do not change. D6 and the seam table name the new owner.
+4. The spec does not match deviation 2 (minor). Fixed. The Section requirement says "the next named heading", and says that an empty heading gives no section, ends no span, and is no parent. The scenario "Empty heading" and a fixture cover the probe of the review.
+5. `repo::read::blob` has no caller (minor). Fixed: removed with its test. Deviation 6 records the withdrawal.
+6. The `is_extra()` guard has no test in the default build (minor). Fixed. The Kconfig row is in the default build, and its `comment "..."` entry is a statement with `comment` in its kind that is not an extra. The fixture `kconfig_comment_entry_is_no_comment_node` fails when the guard is removed. A `#` comment in the same fixture gives a note, so the row runs the scan.
+7. The lead rule crosses blank lines and inner doc comments (minor). Fixed. A blank line between the group and the next sibling disables the lead rule. A Rust inner doc comment takes the holder rule only. The rule uses the `inner_doc_comment_marker` child, not the text: a C++ Doxygen `//!` documents the next member. D5 and the spec say so, with two scenarios. `notes::VERSION` is 2.
+8. Tests are missing for D6 errors and D8 recipes (minor). Fixed. `get_text_against_the_working_delta` covers "over 1 MiB" and "outside its file". `rationale_recipes_end_to_end` runs `impact` with `kinds: ["ANNOTATES"]` and `depth: 1`, then `get_text` of the note, then `file_graph` with `edge_kinds: ["ANNOTATES"]`, through the MCP server.

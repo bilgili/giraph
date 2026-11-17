@@ -43,6 +43,45 @@ pub(crate) fn range_hash(src: &[u8], range: std::ops::Range<usize>) -> [u8; 16] 
     out
 }
 
+/// The bytes of the 1-based inclusive line span `span` of `src`, with their
+/// line ends (`add-rationale-and-section-nodes` D2, D3, D6). Lines split at
+/// `\n`; the text after the last `\n` is the last line, empty when `src`
+/// ends in `\n`. `None` for a span that starts at 0, ends before it starts,
+/// or ends past the last line. The one owner of the span-to-lines rule: the
+/// Section and Note hashes here, and `get_text` and `embed_text` in giraph.
+pub fn span_lines(src: &[u8], span: [u32; 2]) -> Option<&[u8]> {
+    let [first, last] = span;
+    if first == 0 || last < first {
+        return None;
+    }
+    let ends: Vec<usize> = src
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .map(|(i, _)| i)
+        .collect();
+    if last as usize > ends.len() + 1 {
+        return None;
+    }
+    let start = if first == 1 { 0 } else { ends[first as usize - 2] + 1 };
+    let end = ends.get(last as usize - 1).map_or(src.len(), |i| i + 1);
+    Some(&src[start..end])
+}
+
+/// The body hash of the lines `first..=last` of `src` (a Section or a Note).
+/// The callers pass spans inside `src`.
+pub(crate) fn lines_hash(src: &[u8], first: u32, last: u32) -> [u8; 16] {
+    let b = span_lines(src, [first, last]).unwrap_or_default();
+    range_hash(b, 0..b.len())
+}
+
+/// The last line of `src`, 1-based: a final line end opens no line.
+pub(crate) fn last_line(src: &[u8]) -> u32 {
+    let ends = src.iter().filter(|b| **b == b'\n').count();
+    let open = src.last().is_some_and(|b| *b != b'\n');
+    u32::try_from(ends + usize::from(open)).unwrap_or(u32::MAX).max(1)
+}
+
 pub(crate) fn line(row: usize) -> u32 {
     // TS_LINE_OFFSET (extract_defs.c:208): rows are 0-based, lines 1-based.
     u32::try_from(row + 1).expect("line number exceeds u32")
@@ -882,5 +921,22 @@ fn extract_variables(ctx: &mut ExtractCtx) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    #[test]
+    fn span_lines_rule() {
+        use crate::defs::span_lines;
+        let b = b"a\nbb\r\nc";
+        assert_eq!(span_lines(b, [2, 2]), Some(&b"bb\r\n"[..]));
+        assert_eq!(span_lines(b, [2, 3]), Some(&b"bb\r\nc"[..]));
+        assert_eq!(span_lines(b, [1, 1]), Some(&b"a\n"[..]));
+        assert_eq!(span_lines(b, [3, 4]), None);
+        assert_eq!(span_lines(b, [0, 1]), None);
+        assert_eq!(span_lines(b, [2, 1]), None);
+        // A final line end opens an empty last line.
+        assert_eq!(span_lines(b"a\n", [2, 2]), Some(&b""[..]));
     }
 }

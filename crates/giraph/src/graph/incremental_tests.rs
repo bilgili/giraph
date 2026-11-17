@@ -793,3 +793,48 @@ fn invalid_line_logs_once_per_incremental_call() {
     incremental(&f, fingerprint(), &Changes::default(), &MemTree(t)).unwrap();
     assert_eq!(super::domain::logged() - before, 1);
 }
+
+/// `add-rationale-and-section-nodes` spec "Fold after an edit of a comment":
+/// a commit adds a `NOTE:` comment to a function.
+#[test]
+fn fold_after_a_new_note_comment() {
+    let old = tree(&[("a.rs", "fn f() {\n    g();\n}\n")]);
+    let new = tree(&[("a.rs", "fn f() {\n    // NOTE: g is idempotent\n    g();\n}\n")]);
+    let f = fold_step(&old, &new);
+    assert!(has(&f.graph, EdgeKind::Annotates, "a.rs:a.f.NOTE", "a.rs:a.f"));
+}
+
+/// A line inserted above two `SAFETY` notes of one function shifts their
+/// spans and keeps their ordinals; the fold equals the full index.
+#[test]
+fn fold_after_a_line_above_two_notes() {
+    let body = "fn f() {\n    // SAFETY: a\n    g();\n    // SAFETY: b\n    h();\n}\n";
+    let old = tree(&[("a.rs", body)]);
+    let new = tree(&[("a.rs", &format!("use std::io;\n{body}"))]);
+    let f = fold_step(&old, &new);
+    let spans: BTreeSet<(String, [u32; 2])> = f
+        .graph
+        .nodes
+        .values()
+        .filter(|n| n.kind == gg_extract::Kind::Note)
+        .map(|n| (n.sig.clone(), n.span))
+        .collect();
+    assert_eq!(
+        spans,
+        BTreeSet::from([(String::new(), [3, 3]), ("#2".to_owned(), [5, 5])])
+    );
+}
+
+/// A section edit and a new sub-heading; the fold equals the full index.
+#[test]
+fn fold_after_a_new_sub_heading() {
+    let old = tree(&[("README.md", "# A\n\ntext\n")]);
+    let new = tree(&[("README.md", "# A\n\ntext\n\n## B\n\nmore\n")]);
+    let f = fold_step(&old, &new);
+    assert!(has(
+        &f.graph,
+        EdgeKind::Contains,
+        "README.md:README.A",
+        "README.md:README.A.B"
+    ));
+}

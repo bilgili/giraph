@@ -9,7 +9,8 @@
 //! `Resolution`, and `PLUGINS`):
 //!
 //! - [`Kind`]: the node kinds of the graph model (D2; `Table`, `View`, and
-//!   `Package` from `add-schema-and-package-nodes` D1). Crosses the seam
+//!   `Package` from `add-schema-and-package-nodes` D1; `Section` and `Note`
+//!   from `add-rationale-and-section-nodes` D1). Crosses the seam
 //!   inside [`NodeKey`]; `graph` hashes `Kind::as_str()`.
 //! - [`kind_for_label`]: upstream label → [`Kind`] map (D2). `Interface`, `Enum`,
 //!   and `Type` fold to `Class` ([`LABEL_KINDS`]). Used by the extractor and the resolver, so both
@@ -53,11 +54,13 @@ mod helpers;
 mod imports;
 mod lang;
 pub mod manifest;
+pub mod notes;
 pub mod plugin;
 mod py_resolve;
 pub mod resolve;
 mod rows;
 mod rows_first_party;
+mod sections;
 #[cfg(feature = "lang-slang")]
 mod slang_resolve;
 pub mod spec;
@@ -66,8 +69,9 @@ mod type_refs;
 mod unified;
 mod usages;
 
+pub use defs::span_lines;
 pub use facts::{
-    Call, ClassSite, CommonJs, Def, EsNsFact, FileFacts, Impl, Import, PackageFact, PyBindingKind, PyNamespace,
+    Call, ClassSite, CommonJs, Def, EsNsFact, FileFacts, Impl, Import, Note, PackageFact, PyBindingKind, PyNamespace,
     PyNsDefKind, PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus, PyScopeBinding, Read, Usage,
 };
 pub use helpers::{fqn_compute, fqn_file, fqn_folder, fqn_module};
@@ -230,6 +234,9 @@ pub(crate) fn extract_with(
     manifest::scan(&mut ctx);
     ctx.facts.parse_incomplete =
         coverage::parse_incomplete(root, src, &ctx.facts.defs, &ctx.macros, ctx.pp_line_map.as_deref());
+    // Last: the scan sees the final defs and cannot change the coverage
+    // signal (`add-rationale-and-section-nodes` D3).
+    notes::scan(&mut ctx);
     Ok(ctx.facts)
 }
 
@@ -329,10 +336,12 @@ pub enum Kind {
     Table,
     View,
     Package,
+    Section,
+    Note,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 12] = [
         Kind::File,
         Kind::Folder,
         Kind::Module,
@@ -343,6 +352,8 @@ impl Kind {
         Kind::Table,
         Kind::View,
         Kind::Package,
+        Kind::Section,
+        Kind::Note,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -357,6 +368,8 @@ impl Kind {
             Kind::Table => "Table",
             Kind::View => "View",
             Kind::Package => "Package",
+            Kind::Section => "Section",
+            Kind::Note => "Note",
         }
     }
 
@@ -386,7 +399,7 @@ pub const LABEL_KINDS: &[(&str, Kind)] = &[
 
 /// The engine passes of `gg-extract` that are no part of one plugin, by
 /// name, with their versions (`add-schema-and-package-nodes` D8).
-pub const PASSES: &[(&str, u32)] = &[("manifest", manifest::VERSION)];
+pub const PASSES: &[(&str, u32)] = &[("manifest", manifest::VERSION), ("notes", notes::VERSION)];
 
 /// Upstream definition label → node kind (design D2). `None`: the label does
 /// not become a node in v1 (the caller counts and logs it; PORTING.md lists
@@ -486,6 +499,8 @@ mod tests {
         assert_eq!(kind_for_label("Field"), Some(Kind::Variable));
         assert_eq!(kind_for_label("Constant"), Some(Kind::Variable));
         assert_eq!(kind_for_label("Route"), None);
+        // `add-rationale-and-section-nodes` D1.
+        assert_eq!(kind_for_label("Section"), Some(Kind::Section));
     }
 
     #[test]

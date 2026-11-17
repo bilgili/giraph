@@ -301,6 +301,8 @@ fn xml_yields_no_calls_or_imports() {
 /// `extract_markdown_heading_name` (extract_defs.c:7459): ATX and setext
 /// headings are Sections; trailing blanks are trimmed; an empty heading has no
 /// def; the QN slug turns each whitespace run into `-` (`qn_safe_segment`, extract_defs.c:7140).
+/// Deviation (`add-rationale-and-section-nodes` D2): the QN is the heading
+/// path, so the level-2 headings nest under `A`.
 #[test]
 fn markdown_heading_names_and_qns() {
     let f = x("README.md", "# A\n## Installation   Guide  \n###\nSetext\n------\n");
@@ -311,17 +313,24 @@ fn markdown_heading_names_and_qns() {
         .filter(|d| d.label == "Section")
         .map(|d| d.qn.as_str())
         .collect();
-    assert_eq!(qns, ["t.README.A", "t.README.Installation-Guide", "t.README.Setext"]);
+    assert_eq!(
+        qns,
+        ["t.README.A", "t.README.A.Installation-Guide", "t.README.A.Setext"]
+    );
 }
 
-/// A heading is never nested in the section above it (no `name` field, so the
-/// enclosing scope does not change).
+/// Deviation (`add-rationale-and-section-nodes` D2): a heading nests in the
+/// nearest heading above it with a lower level.
 #[test]
-fn markdown_sections_are_flat() {
+fn markdown_sections_nest_by_level() {
     let f = x("README.md", "# Top\n## Sub\n### Leaf\n");
-    for d in f.defs.iter().filter(|d| d.label == "Section") {
-        assert_eq!(d.qn, format!("t.README.{}", d.name));
-    }
+    let qns: Vec<&str> = f
+        .defs
+        .iter()
+        .filter(|d| d.label == "Section")
+        .map(|d| d.qn.as_str())
+        .collect();
+    assert_eq!(qns, ["t.README.Top", "t.README.Top.Sub", "t.README.Top.Sub.Leaf"]);
 }
 
 // ---------------------------------------------------- rows with no branch
@@ -331,7 +340,6 @@ fn markdown_sections_are_flat() {
 #[test]
 fn branch_free_rows_yield_only_the_module() {
     for (path, src) in [
-        ("a.rst", "Title\n=====\n\ntext\n"),
         ("a.bib", "@article{k, title = {T}}\n"),
         ("a.mmd", "graph TD\n  A --> B\n"),
         ("a.po", "msgid \"a\"\nmsgstr \"b\"\n"),

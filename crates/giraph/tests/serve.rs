@@ -2284,3 +2284,260 @@ fn parallel_cold_calls_detect_once() {
         assert_eq!(s.detect_runs(), 1);
     });
 }
+
+/// The File node and one Function node of `path` as the watcher would give
+/// them for `bytes` (`add-rationale-and-section-nodes` D6 tests).
+fn working_file(path: &str, bytes: &[u8], fn_qn: &str, span: [u32; 2]) -> giraph::graph::model::Records {
+    use gg_extract::{Kind, NodeKey, QnCtx};
+    use giraph::graph::model::{Node, Records};
+    let mut hash = [0u8; 16];
+    hash.copy_from_slice(&blake3::hash(bytes).as_bytes()[..16]);
+    let file = Node::new(
+        NodeKey::new(
+            Kind::File,
+            path,
+            &gg_extract::fqn_file(&QnCtx { project: "" }, path),
+            "",
+        ),
+        path.rsplit('/').next().unwrap().into(),
+        "File".into(),
+        [1, 1],
+        hash,
+        false,
+    );
+    let f = Node::new(
+        NodeKey::new(Kind::Function, path, fn_qn, "()"),
+        fn_qn.rsplit('.').next().unwrap().into(),
+        "Function".into(),
+        span,
+        [7; 16],
+        true,
+    );
+    let mut r = Records::default();
+    r.add_nodes.insert(file.id, file);
+    r.add_nodes.insert(f.id, f);
+    r
+}
+
+async fn text_err(s: &Session, args: Value) -> String {
+    match s.call("get_text", &obj(args)).await {
+        Ok(v) => panic!("get_text gave {v}"),
+        Err(e) => e.0,
+    }
+}
+
+/// `add-rationale-and-section-nodes` spec "Section text" and "Long
+/// function", plus the error cases of D6 on the committed tree.
+#[test]
+fn get_text_of_committed_nodes() {
+    let e = Env::new();
+    let long: String = (0..40).map(|i| format!("    x{i} = {i}\n")).collect();
+    let (src, _graph) = repo_with(
+        &e,
+        &[
+            (
+                "README.md",
+                "# Tool\n\n## Install\n\npip\n\n### With uv\n\nuv add\n\n### Other\n\nx\n\n## Usage\n\nend\n",
+            ),
+            ("pkg/long.py", &format!("def big():\n{long}")),
+        ],
+    );
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let v = call(
+            &s,
+            "search_nodes",
+            json!({"query": "With uv", "field": "name", "mode": "exact", "kinds": ["Section"]}),
+        )
+        .await;
+        let id = v["items"][0]["id"].as_str().unwrap().to_owned();
+        let t = call(&s, "get_text", json!({"id": id})).await;
+        assert_eq!(t["text"], json!("### With uv\n\nuv add\n\n"), "{t}");
+        assert_eq!(t["truncated"], json!(false));
+        assert_eq!(t["file"], json!("README.md"));
+        assert_eq!(t["span"], json!([7, 10]));
+        assert!(t["view"].is_object());
+
+        let big = id_of(&s, "big").await.unwrap();
+        let t = call(&s, "get_text", json!({"id": big, "max_chars": 100})).await;
+        assert_eq!(t["truncated"], json!(true), "{t}");
+        assert!(t["text"].as_str().unwrap().chars().count() <= 100);
+        assert!(t["text"].as_str().unwrap().starts_with("def big():\n"));
+
+        let folder = call(
+            &s,
+            "search_nodes",
+            json!({"query": "pkg", "mode": "exact", "kinds": ["Folder"]}),
+        )
+        .await;
+        let folder = folder["items"][0]["id"].as_str().unwrap().to_owned();
+        assert!(text_err(&s, json!({"id": folder})).await.contains("has no text span"));
+        assert!(
+            text_err(&s, json!({"id": big, "max_chars": 0}))
+                .await
+                .contains("max_chars")
+        );
+        assert!(
+            text_err(&s, json!({"id": "0".repeat(32)}))
+                .await
+                .contains("unknown node")
+        );
+    });
+}
+
+/// `add-rationale-and-section-nodes` D6 with exact control of
+/// `WORKING.jsonl`: a node of the working delta reads the disk; an edit
+/// after the watcher cycle is the retry error with no text; a rejected
+/// delta reads the blob at `graph_source`; a CRLF file under `text=auto`
+/// reads clean; an unsafe path reads nothing.
+#[test]
+fn get_text_against_the_working_delta() {
+    let e = Env::new();
+    let (src, graph) = repo_with(
+        &e,
+        &[
+            (".gitattributes", "*.py text=auto\n"),
+            ("a.py", "def f():\n    return 1\n"),
+        ],
+    );
+    let head = e.git(&src, &["rev-parse", "HEAD"]);
+    let g = e.tag(&graph, &head).unwrap();
+    let _w = FakeWatcher::start(&src);
+    let path = graph.join("deltas/WORKING.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let first_id = |r: &giraph::graph::model::Records| {
+            r.add_nodes
+                .values()
+                .find(|n| n.kind == gg_extract::Kind::Function)
+                .unwrap()
+                .id
+                .to_string()
+        };
+
+        // A node of the working delta: the disk text.
+        let disk = b"def w():\n    return 2\n";
+        write(&src, "w.py", std::str::from_utf8(disk).unwrap());
+        let r = working_file("w.py", disk, "w.w", [1, 2]);
+        let w = first_id(&r);
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let t = call(&s, "get_text", json!({"id": w})).await;
+        assert_eq!(t["view"]["working"], json!("applied"), "{t}");
+        assert_eq!(t["text"], json!("def w():\n    return 2\n"), "{t}");
+
+        // A session opened in a subdirectory reads the working file from the
+        // worktree top, not from its own directory.
+        let sub = src.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let s2 = serve::open(&sub, Some("memory:")).await.unwrap();
+        let t = call(&s2, "get_text", json!({"id": w})).await;
+        assert_eq!(t["text"], json!("def w():\n    return 2\n"), "{t}");
+        s2.close().await;
+
+        // Spec "Edit after the last watcher cycle".
+        write(&src, "w.py", "def w():\n    return 3  # secret\n");
+        let err = text_err(&s, json!({"id": w})).await;
+        assert!(err.contains("changed since the last watcher cycle; retry"), "{err}");
+        assert!(!err.contains("secret"));
+
+        // Spec "Span outside its file".
+        write(&src, "w.py", std::str::from_utf8(disk).unwrap());
+        let r = working_file("w.py", disk, "w.o", [5, 9]);
+        let o = first_id(&r);
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let err = text_err(&s, json!({"id": o})).await;
+        assert!(err.contains("is outside its file"), "{err}");
+
+        // A working file over 1 MiB.
+        let big = format!("def b():\n{}", "#".repeat(1 << 20));
+        write(&src, "big.py", &big);
+        let r = working_file("big.py", big.as_bytes(), "big.b", [1, 1]);
+        let b = first_id(&r);
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let err = text_err(&s, json!({"id": b})).await;
+        assert!(err.contains("is over 1 MiB"), "{err}");
+
+        // A CRLF working file under `text=auto`: the bytes of the clean rule.
+        let clean = b"def c():\n    return 4\n";
+        write(&src, "c.py", "def c():\r\n    return 4\r\n");
+        let r = working_file("c.py", clean, "c.c", [1, 2]);
+        let c = first_id(&r);
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let t = call(&s, "get_text", json!({"id": c})).await;
+        assert_eq!(t["text"], json!("def c():\n    return 4\n"), "{t}");
+
+        // Implementation deviation 1: an unchanged node of an edited file.
+        // The delta re-adds only the File node; the read goes to the disk.
+        let tail = "def f():\n    return 1\n# tail\n";
+        write(&src, "a.py", tail);
+        let mut r = working_file("a.py", tail.as_bytes(), "a.f", [1, 2]);
+        r.add_nodes.retain(|_, n| n.kind == gg_extract::Kind::File);
+        // `graph::diff` gives a changed node as a remove and an add of its id.
+        r.remove_nodes.extend(r.add_nodes.keys().copied());
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let f = id_of(&s, "f").await.unwrap();
+        let t = call(&s, "get_text", json!({"id": f})).await;
+        assert_eq!(t["view"]["working"], json!("applied"), "{t}");
+        assert_eq!(t["text"], json!("def f():\n    return 1\n"), "{t}");
+
+        // A rejected delta: the read goes to the blob at `graph_source`.
+        write(&src, "a.py", "def f():\n    return 9\n");
+        let f = id_of(&s, "f").await.unwrap();
+        let mut bad = working_file("a.py", b"def f():\n    return 9\n", "a.f", [1, 2]);
+        bad.remove_nodes.insert(giraph::graph::model::NodeId([0xee; 16]));
+        std::fs::write(&path, working_delta(&head, &g, bad)).unwrap();
+        let t = call(&s, "get_text", json!({"id": f})).await;
+        assert_eq!(t["view"]["working"], json!("invalid"), "{t}");
+        assert_eq!(t["text"], json!("def f():\n    return 1\n"), "{t}");
+
+        // Spec "Unsafe path": no read.
+        for bad_path in ["../secret.txt", "a\nb.py"] {
+            let r = working_file(bad_path, b"x", "s.s", [1, 1]);
+            let id = first_id(&r);
+            std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+            let err = text_err(&s, json!({"id": id})).await;
+            assert!(err.contains("unsafe path"), "{bad_path:?}: {err}");
+        }
+    });
+}
+
+/// `add-rationale-and-section-nodes` D8 recipes through the MCP server:
+/// `impact` with `kinds: ["ANNOTATES"]` and `depth: 1` gives the Note of a
+/// function, `get_text` gives its comment group, and `file_graph` with
+/// `edge_kinds: ["ANNOTATES"]` gives the edge to the function.
+#[test]
+fn rationale_recipes_end_to_end() {
+    let e = Env::new();
+    let (src, _graph) = repo_with(
+        &e,
+        &[(
+            "a.py",
+            "def g():\n    # SAFETY: the lock is held\n    # by the caller\n    return 1\n",
+        )],
+    );
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let g = id_of(&s, "g").await.unwrap();
+        let v = call(&s, "impact", json!({"id": g, "kinds": ["ANNOTATES"], "depth": 1})).await;
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{v}");
+        let note = &items[0]["node"];
+        assert_eq!(note["kind"], json!("Note"), "{v}");
+        assert_eq!(note["name"], json!("SAFETY"), "{v}");
+        let t = call(&s, "get_text", json!({"id": note["id"]})).await;
+        assert_eq!(
+            t["text"],
+            json!("    # SAFETY: the lock is held\n    # by the caller\n"),
+            "{t}"
+        );
+
+        let fg = call(&s, "file_graph", json!({"path": "a.py", "edge_kinds": ["ANNOTATES"]})).await;
+        let out = fg["out_edges"]["items"].as_array().unwrap();
+        assert_eq!(out.len(), 1, "{fg}");
+        assert_eq!(out[0]["kind"], json!("ANNOTATES"), "{fg}");
+        assert_eq!(out[0]["from"], note["id"], "{fg}");
+        assert_eq!(out[0]["to"], json!(g), "{fg}");
+        s.close().await;
+    });
+}

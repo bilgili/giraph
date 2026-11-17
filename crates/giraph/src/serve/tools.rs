@@ -75,6 +75,14 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
             ),
         ),
         (
+            GET_TEXT,
+            "The source lines of the span of one node (any kind but Folder): the working tree file when the working delta changed the file, else the blob at the source commit of the graph commit (graph_source). text holds whole lines up to max_chars characters (only the start of the first line when it alone is longer), and truncated is true when it cut. An error, and no text, when the file changed after the last watcher cycle: retry. The rationale comments of a function: impact with kinds [\"ANNOTATES\"] and depth 1, then get_text of each Note. The text of a Markdown or RST heading: get_text of its Section node.",
+            obj(
+                json!({"id": id, "max_chars": {"type": "integer", "minimum": 1, "maximum": TEXT_MAX_CHARS, "default": TEXT_DEFAULT_CHARS}}),
+                &["id"],
+            ),
+        ),
+        (
             "callers",
             "CALLS edges to a node (proven); with include_unproven, USAGE edges whose name matches (unproven) and whose source node is in a file of the language family of the node (for example C with C++, or Java with Kotlin); cross_language true also keeps the other languages. With include_unproven, same_name is the number of other nodes with the name, a kind of the same class (Function or Method, Class, Variable, Table or View, Package), and the same family; it stops at 100 and is absent when 0 or for a File, Folder, or Module node. The node: id; or qn (as in get_node) with optional file, kind, and line, which must name one node; or file with kind Module or File. shape \"names\": {kind, id, name, file} of the caller (kind: the edge kind), plus to_name for USAGE. shape \"brief\": groups [{file, hits: [[name inside the file, first line]]}], [name, line, \"?\"] for USAGE, no ids; ask about a hit again with qn: name, file: its group, and line: its line (<module>: file with kind Module; <file>: file with kind File).",
             obj(
@@ -96,7 +104,7 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "impact",
-            "The nodes that reach a node through reverse edges of the given kinds, with their smallest depth. The node as in callers; kind is a node kind, kinds are edge kinds. kinds absent: CALLS, INHERITS, IMPLEMENTS, IMPORTS; kinds []: every kind. With include_unproven, also through USAGE, INHERITS, IMPLEMENTS, TYPE_REF, and REFERENCES edges that match the node name, for the kinds that kinds names (USAGE also for CALLS), from the language family of each node as in callers; cross_language true also keeps the other languages. With include_unproven, DEPENDS_ON edges match a Package by name only from a Package of the same ecosystem (the label) with an equal package key (Python: the PEP 503 form), with no dotted-suffix match. One call reads at most 8,000 of these name edges; then the walk stops and truncated is true. same_name of the start node as in callers. The implementors of a trait: kinds [\"IMPLEMENTS\"], include_unproven true. In C#, the first base of a class is an INHERITS edge unless the same file defines that base as an interface, so name both kinds to list the implementors of a C# interface. The functions, methods, fields, and types that take, return, or hold a type: kinds [\"TYPE_REF\"], include_unproven true, depth 1; TYPE_REF edges are name-only, so without include_unproven that call is empty. The readers of a Python module-level variable: kinds [\"READS\"], depth 1. The packages that depend on a Package: kinds [\"DEPENDS_ON\"]; add include_unproven true for a dependency by an ambiguous name. The tables that reference a Table: kinds [\"REFERENCES\"], include_unproven true for a table of another file. shape \"full\" (default) gives each item as {depth, node} with every node field. shape \"names\" gives each item as {id, name, kind, file, depth}: use it for the affected symbols. shape \"files\" gives one item {file, depth, count} per file of the reached nodes (\"<dir>/\" for a folder), with their smallest depth and their number, by depth then file: use it for the paths of the affected files or tests. shape \"brief\": groups [{file, hits: [[name inside the file, first line, depth]]}], no ids. The 1,000-node limit applies before the grouping; when truncated is true, a count is a lower bound and a file can be absent.",
+            "The nodes that reach a node through reverse edges of the given kinds, with their smallest depth. The node as in callers; kind is a node kind, kinds are edge kinds. kinds absent: CALLS, INHERITS, IMPLEMENTS, IMPORTS; kinds []: every kind. With include_unproven, also through USAGE, INHERITS, IMPLEMENTS, TYPE_REF, and REFERENCES edges that match the node name, for the kinds that kinds names (USAGE also for CALLS), from the language family of each node as in callers; cross_language true also keeps the other languages. With include_unproven, DEPENDS_ON edges match a Package by name only from a Package of the same ecosystem (the label) with an equal package key (Python: the PEP 503 form), with no dotted-suffix match. One call reads at most 8,000 of these name edges; then the walk stops and truncated is true. same_name of the start node as in callers. The implementors of a trait: kinds [\"IMPLEMENTS\"], include_unproven true. In C#, the first base of a class is an INHERITS edge unless the same file defines that base as an interface, so name both kinds to list the implementors of a C# interface. The functions, methods, fields, and types that take, return, or hold a type: kinds [\"TYPE_REF\"], include_unproven true, depth 1; TYPE_REF edges are name-only, so without include_unproven that call is empty. The readers of a Python module-level variable: kinds [\"READS\"], depth 1. The rationale notes (NOTE, WHY, SAFETY, HACK, ADR-<digits> comments) of a definition: kinds [\"ANNOTATES\"], depth 1; get_text gives the comment text. The packages that depend on a Package: kinds [\"DEPENDS_ON\"]; add include_unproven true for a dependency by an ambiguous name. The tables that reference a Table: kinds [\"REFERENCES\"], include_unproven true for a table of another file. shape \"full\" (default) gives each item as {depth, node} with every node field. shape \"names\" gives each item as {id, name, kind, file, depth}: use it for the affected symbols. shape \"files\" gives one item {file, depth, count} per file of the reached nodes (\"<dir>/\" for a folder), with their smallest depth and their number, by depth then file: use it for the paths of the affected files or tests. shape \"brief\": groups [{file, hits: [[name inside the file, first line, depth]]}], no ids. The 1,000-node limit applies before the grouping; when truncated is true, a count is a lower bound and a file can be absent.",
             obj(
                 node_ref(
                     json!({"kinds": edge_kinds, "include_unproven": {"type": "boolean", "default": false}, "cross_language": cross_language,
@@ -118,7 +126,7 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "file_graph",
-            "The nodes of a file partition (\"<dir>/\" for a folder), their outgoing edges, the incoming edges from other partitions, and the deps. shape \"full\" (default) gives every node field and every edge. shape \"names\" gives each node as {id, kind, name, qn, span} and out_edges and in_edges as {count, truncated}. shape \"edges\": nodes as {count, truncated}, edges in full, plus to_file on an out edge to a node and from_file on an in edge; with edge_kinds [\"IMPORTS\"] it lists what a file imports (to_file: a proven import, to_name: an unproven one). deps: in full only in shape \"full\", else {count}. shape \"outline\": nodes as {outline, truncated}, outline as {kind: {name inside the file: first line}} (Group.adopt for a method), a list of two or more lines when a kind and name repeat, no File, Folder, or file Module node, no ids; edges as in \"names\". Use it to list the members of a file. edge_kinds keeps only those kinds in out_edges and in_edges, before the 500-item limit; it does not filter deps. edge_kinds [\"TYPE_REF\"] lists the type names that the signature of each node of the file names. edge_kinds [\"READS\"] lists the module-level variables that the nodes of the file read. edge_kinds [\"DEPENDS_ON\"] lists the dependencies of the package of a manifest file; edge_kinds [\"REFERENCES\"] lists the foreign keys of the tables of a SQL file.",
+            "The nodes of a file partition (\"<dir>/\" for a folder), their outgoing edges, the incoming edges from other partitions, and the deps. shape \"full\" (default) gives every node field and every edge. shape \"names\" gives each node as {id, kind, name, qn, span} and out_edges and in_edges as {count, truncated}. shape \"edges\": nodes as {count, truncated}, edges in full, plus to_file on an out edge to a node and from_file on an in edge; with edge_kinds [\"IMPORTS\"] it lists what a file imports (to_file: a proven import, to_name: an unproven one). deps: in full only in shape \"full\", else {count}. shape \"outline\": nodes as {outline, truncated}, outline as {kind: {name inside the file: first line}} (Group.adopt for a method), a list of two or more lines when a kind and name repeat, no File, Folder, or file Module node, no ids; edges as in \"names\". Use it to list the members of a file. edge_kinds keeps only those kinds in out_edges and in_edges, before the 500-item limit; it does not filter deps. edge_kinds [\"TYPE_REF\"] lists the type names that the signature of each node of the file names. edge_kinds [\"READS\"] lists the module-level variables that the nodes of the file read. edge_kinds [\"DEPENDS_ON\"] lists the dependencies of the package of a manifest file; edge_kinds [\"REFERENCES\"] lists the foreign keys of the tables of a SQL file. edge_kinds [\"ANNOTATES\"] lists the definition of each rationale note of the file.",
             obj(
                 json!({"path": {"type": "string"}, "shape": {"enum": ["full", "names", "edges", "outline"], "default": "full"},
                        "edge_kinds": file_kinds}),
@@ -377,6 +385,106 @@ pub fn branch_json(b: &history::BranchImpact, shape: BranchShape, limit: usize) 
         v["base_moved"] = json!(true);
     }
     v
+}
+
+/// The text tool (`add-rationale-and-section-nodes` D6). `Server::call_once`
+/// dispatches it: the blob read needs the repository and the view.
+pub const GET_TEXT: &str = "get_text";
+pub const TEXT_DEFAULT_CHARS: usize = 8_000;
+pub const TEXT_MAX_CHARS: usize = 64_000;
+
+/// `(id, max_chars)` of a `get_text` call.
+pub fn text_args(args: &Map<String, Value>) -> Result<(NodeId, usize)> {
+    let max = match usize_arg(args, "max_chars") {
+        Ok(None) => TEXT_DEFAULT_CHARS,
+        Ok(Some(n)) if (1..=TEXT_MAX_CHARS).contains(&n) => n,
+        _ => {
+            return Err(ToolError(format!(
+                "max_chars must be an integer from 1 to {TEXT_MAX_CHARS}"
+            )));
+        }
+    };
+    Ok((id_arg(args)?, max))
+}
+
+/// A graph path is untrusted input (D6 step 4): relative, with no empty,
+/// `.`, or `..` component, no backslash, and no ASCII control character.
+pub fn safe_path(p: &str) -> bool {
+    !p.is_empty()
+        && !p.bytes().any(|b| b == b'\\' || b < 0x20 || b == 0x7f)
+        && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+/// The node of `id` and the body hash of the File node of its file, through
+/// the view `r` (D6 steps 2 to 4).
+pub async fn text_target<R: GraphRead>(r: &mut R, id: NodeId) -> Result<(Node, crate::graph::model::Hash16)> {
+    let n = r
+        .nodes(&[id])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ToolError(format!("unknown node {id}")))?;
+    if n.kind == Kind::Folder || n.span[0] == 0 {
+        return Err(ToolError(format!("node {id} has no text span")));
+    }
+    if !safe_path(&n.file) {
+        return Err(ToolError(format!("node {id} has an unsafe path")));
+    }
+    let file = crate::graph::build::file_id(&n.file);
+    let hash = r
+        .nodes(&[file])
+        .await?
+        .into_iter()
+        .next()
+        .map(|f| f.body_hash)
+        .ok_or_else(|| ToolError(format!("file of node {id} is not in the source tree")))?;
+    Ok((n, hash))
+}
+
+/// The `get_text` result from the read blob (D6 steps 7 to 9). Bytes that do
+/// not match the File node hash never leave the server.
+pub fn text_result(
+    n: &Node,
+    file_hash: crate::graph::model::Hash16,
+    blob: Option<crate::graph::build::Blob>,
+    max_chars: usize,
+) -> Result<Value> {
+    use crate::graph::build::Blob;
+    let id = n.id;
+    let bytes = match blob {
+        None => return Err(ToolError(format!("file of node {id} is not in the source tree"))),
+        Some(Blob::Large(_)) => return Err(ToolError(format!("file of node {id} is over 1 MiB"))),
+        Some(Blob::Bytes(b)) => b,
+    };
+    if crate::graph::build::hash16(&bytes) != file_hash {
+        return Err(ToolError(format!(
+            "file of node {id} changed since the last watcher cycle; retry"
+        )));
+    }
+    let (text, truncated) = text_of(&bytes, n.span, max_chars)
+        .ok_or_else(|| ToolError(format!("span of node {id} is outside its file")))?;
+    Ok(json!({"id": id.to_string(), "file": n.file, "span": n.span, "text": text, "truncated": truncated}))
+}
+
+/// The lines of `span` of `bytes` as lossy UTF-8, cut to at most
+/// `max_chars` Unicode scalar values (D6 step 9): whole lines while they fit,
+/// else the start of the first line. `None` for a span outside the bytes.
+pub fn text_of(bytes: &[u8], span: [u32; 2], max_chars: usize) -> Option<(String, bool)> {
+    let all = String::from_utf8_lossy(gg_extract::span_lines(bytes, span)?);
+    let mut out = String::new();
+    let mut used = 0;
+    for l in all.split_inclusive('\n') {
+        let c = l.chars().count();
+        if used + c > max_chars {
+            if out.is_empty() {
+                out = l.chars().take(max_chars).collect();
+            }
+            return Some((out, true));
+        }
+        out.push_str(l);
+        used += c;
+    }
+    Some((out, false))
 }
 
 /// The read tool of add-work-memory D6.
@@ -1265,6 +1373,35 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
 
 #[cfg(test)]
 mod tests {
+    /// `add-rationale-and-section-nodes` D6 step 9: the character cut.
+    #[test]
+    fn text_of_cuts_whole_lines_then_the_first_line() {
+        use super::text_of;
+        let b = "ab\ncd\nef\n".as_bytes();
+        assert_eq!(text_of(b, [1, 3], 100), Some(("ab\ncd\nef\n".into(), false)));
+        assert_eq!(text_of(b, [1, 3], 6), Some(("ab\ncd\n".into(), true)));
+        assert_eq!(text_of(b, [2, 2], 3), Some(("cd\n".into(), false)));
+        assert_eq!(text_of(b, [1, 3], 2), Some(("ab".into(), true)));
+        assert_eq!(text_of(b, [4, 9], 2), None);
+        // CRLF lines keep their line ends; a multi-byte character counts once.
+        assert_eq!(text_of(b"a\r\nb\r\n", [1, 1], 3), Some(("a\r\n".into(), false)));
+        let m = "\u{e9}\u{e9}\u{e9}\n".as_bytes();
+        assert_eq!(text_of(m, [1, 1], 2), Some(("\u{e9}\u{e9}".into(), true)));
+    }
+
+    #[test]
+    fn safe_path_rule() {
+        use super::safe_path;
+        for ok in ["a.rs", "src/a.rs", "a b/c.md", "..a/b"] {
+            assert!(safe_path(ok), "{ok}");
+        }
+        for bad in [
+            "", "/etc/x", "../x", "a/../b", "a/./b", "a//b", "a/", "a\\b", "a\nb", "a\u{7f}b",
+        ] {
+            assert!(!safe_path(bad), "{bad:?}");
+        }
+    }
+
     use super::*;
 
     /// `commit_changes` shape (add-commit-changes-tool D5): `qn` without the

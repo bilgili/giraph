@@ -203,6 +203,7 @@ This section is a short overview. `docs/cli.md` describes every command, option,
 | `giraph push [<remote>]` | Sends the graph tags and the notes to a remote (default `origin`). |
 | `giraph fetch [<remote>]` | Fetches graph tags and notes from a remote and adopts the tags that pass the checks. |
 | `giraph mcp [--store <url>] [--vectors <url>] [--model <name>]` | Runs the MCP server on standard input and output. |
+| `giraph q <tool> [<key>=<value>]... [--format json\|text]` | Runs one tool of the MCP server and prints the result. Exit status 3 means no match. |
 | `giraph embed [--rev <rev>] [--model <name>] [--vectors <url>]` | Embeds the nodes of a graph. Needs the feature `embed`. |
 | `giraph embed --queue` | Embeds the commits that the hooks queued. Needs the feature `embed`. |
 | `giraph search <text> [--rev <rev>] [--k <n>]` | Prints the nodes nearest in meaning to `<text>`. Needs the feature `embed`. |

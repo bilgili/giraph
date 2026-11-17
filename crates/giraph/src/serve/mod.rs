@@ -13,6 +13,7 @@ pub mod frame;
 pub mod protocol;
 #[cfg(feature = "embed")]
 pub mod semantic;
+pub mod text;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
@@ -444,7 +445,7 @@ impl Server {
 /// Strict tool arguments (query-answer-economy D1): every key of `args` is a
 /// property of `schema`. A known key with the value `null` passes; the
 /// readers of `tools` treat it as absent.
-fn check_args(schema: &Value, args: &Map<String, Value>) -> Result<(), ToolError> {
+pub fn check_args(schema: &Value, args: &Map<String, Value>) -> Result<(), ToolError> {
     let props = schema["properties"].as_object();
     let Some(bad) = args.keys().find(|k| !props.is_some_and(|p| p.contains_key(*k))) else {
         return Ok(());

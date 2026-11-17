@@ -8,6 +8,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add the command `giraph q <tool> [<key>=<value>]... [--json <object>] [--format json|text]`. It runs one tool of the MCP server in the same process, with the same argument check, view rule, working overlay, deadline, and limits. `--format text` prints one line per hit for `search_nodes`, `callers`, `callees`, and `impact`. Exit status: 0 for a result, 3 for no match, 1 for a tool error, and 2 for a usage error. `giraph q --list` prints the tools and their arguments. See `docs/cli.md`, section "q".
 - Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.
@@ -24,6 +25,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `giraph mcp` ends the runtime with `shutdown_background`, so a blocking fold does not keep the process alive after standard input closes.
 - A Python call in a parameter default, a decorator, or a class base resolves in the scope around the definition. Before, a nested function of the same name could take the call.
 - A Python call directly in a class body looks up the class first: `y = f()` in `class C` calls `C.f`. A lambda body or a comprehension in a class body does not see the class, except in the first iterable of the comprehension. A lambda default sees the class, as a method default does.
 - A Python class binding counts only when it starts on a line before the call or the read. Before it, Python reads the module name, so `y = q()` before `def q()` in a class body calls the module `q`.

@@ -188,3 +188,10 @@ Cross-change outcomes:
 - `record_finding` (add-work-memory) runs through `giraph q` on the stdio rule of that change. `giraph q` has no transport, so the HTTP rule does not apply.
 - Merge order: no change must merge before this change. Its tests use only the tools of `main`. The `path` exit test runs when add-shortest-path-tool is in the build.
 
+
+## Deviations
+
+- The test `only_the_mcp_command_builds_a_runtime` (task 6.8 of add-mcp-query-server) guards that one command builds a runtime. `giraph q` builds a second runtime by D4 step 2. The test is now `only_the_mcp_commands_build_a_runtime`: it requires exactly one builder in `fn mcp` and one in `fn q`.
+- `giraph q --list` reads `serve::tools::list()` and does not start a session. The list of an open session adds `semantic_search` when the build has the feature `embed` and a vector store is open. A call of `giraph q` has no `--vectors` option, so the tool list is the same in practice.
+- An unknown tool is found after `Session::start`, so the `giraph mcp:` log lines can come before the `usage: ` line on standard error.
+- No `assets/tools.md` exists in this base and this change adds no tool, so it adds no line there.

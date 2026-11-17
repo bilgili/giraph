@@ -5,11 +5,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use serde_json::{Map, Value};
+
 use giraph::graph::{build, codec, model::Delta};
 use giraph::repo::resolve_commit;
 use giraph::repo::tree::GitTree;
 
-const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8]>";
+const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8]>";
 
 fn index(args: &[String]) -> Result<(), String> {
     let (mut path, mut rev, mut out): (Option<PathBuf>, String, Option<PathBuf>) = (None, "HEAD".into(), None);
@@ -131,7 +133,7 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    rt.block_on(async {
+    let res = rt.block_on(async {
         // mcp-serve-without-graph D1: a bad option ends the start; a missing
         // graph repository gives a closed session.
         let session = giraph::serve::Session::start(cwd, flag, vectors, model).await?;
@@ -139,7 +141,257 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
         giraph::serve::protocol::run(session, tokio::io::stdin(), tokio::io::stdout(), deadline)
             .await
             .map_err(|e| e.to_string())
+    });
+    // add-cli-queries D4 step 9: the `Drop` of a runtime waits for each
+    // blocking task, so a long fold would keep the process alive.
+    rt.shutdown_background();
+    res
+}
+
+/// The text of the usage line of `giraph q`.
+const Q_USAGE: &str =
+    "usage: giraph q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | giraph q --list";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Format {
+    Json,
+    Text,
+}
+
+/// The parsed command line of `giraph q` (add-cli-queries D2).
+#[derive(Debug, PartialEq)]
+enum Q {
+    List,
+    Call {
+        tool: String,
+        pairs: Vec<(String, String)>,
+        json: Option<Map<String, Value>>,
+        format: Option<Format>,
+    },
+}
+
+fn parse_q(args: &[String]) -> Result<Q, String> {
+    let Some(first) = args.first() else {
+        return Err("usage: missing tool name".into());
+    };
+    if first == "--list" {
+        return if args.len() == 1 {
+            Ok(Q::List)
+        } else {
+            Err("usage: --list takes no other word".into())
+        };
+    }
+    if first.starts_with('-') {
+        return Err(format!("usage: unknown option {first}"));
+    }
+    let mut pairs = Vec::new();
+    let mut json: Option<Map<String, Value>> = None;
+    let mut format = None;
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => {
+                let v = it.next().ok_or("usage: --json needs a value")?;
+                let parsed: Value = serde_json::from_str(v).map_err(|e| format!("usage: --json is not JSON: {e}"))?;
+                let Value::Object(m) = parsed else {
+                    return Err("usage: --json must be a JSON object".into());
+                };
+                if json.replace(m).is_some() {
+                    return Err("usage: --json twice".into());
+                }
+            }
+            "--format" => {
+                format = Some(match it.next().map(String::as_str) {
+                    Some("json") => Format::Json,
+                    Some("text") => Format::Text,
+                    _ => return Err("usage: --format takes json or text".into()),
+                });
+            }
+            w if w.starts_with("--") => return Err(format!("usage: unknown option {w}")),
+            w => {
+                let (k, v) = w
+                    .split_once('=')
+                    .ok_or_else(|| format!("usage: {w:?} is not <key>=<value>"))?;
+                if pairs.iter().any(|(p, _)| p == k) {
+                    return Err(format!("usage: key {k} twice"));
+                }
+                pairs.push((k.to_owned(), v.to_owned()));
+            }
+        }
+    }
+    if json.is_some() && !pairs.is_empty() {
+        return Err("usage: --json together with <key>=<value> words".into());
+    }
+    Ok(Q::Call {
+        tool: first.clone(),
+        pairs,
+        json,
+        format,
     })
+}
+
+/// D3: a string schema keeps the text; else JSON when it parses, else text.
+fn q_value(schema: &Value, key: &str, text: &str) -> Value {
+    let prop = &schema["properties"][key];
+    let strings = prop["type"] == "string"
+        || prop["enum"]
+            .as_array()
+            .is_some_and(|e| !e.is_empty() && e.iter().all(Value::is_string));
+    if strings {
+        return Value::String(text.to_owned());
+    }
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+}
+
+/// D6: no match is an empty top-level list that `tools::cap` did not cut, or
+/// `found` false. One rule for every result shape.
+fn no_match(v: &Value) -> bool {
+    if v.get("found") == Some(&Value::Bool(false)) {
+        return true;
+    }
+    if v.get("truncated") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    ["items", "groups", "nodes"]
+        .iter()
+        .any(|k| v.get(*k).and_then(Value::as_array).is_some_and(Vec::is_empty))
+}
+
+/// Writes `lines` to standard output. A closed pipe is success (D5).
+fn out_lines(lines: &[String]) -> u8 {
+    let mut o = std::io::stdout().lock();
+    for l in lines {
+        match writeln!(o, "{l}") {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return 0,
+            Err(e) => {
+                eprintln!("giraph q: {e}");
+                return 1;
+            }
+        }
+    }
+    match o.flush() {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            eprintln!("giraph q: {e}");
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// `giraph q` (add-cli-queries D4): one tool call through `Session::call`.
+fn q(cwd: &Path, args: &[String]) -> ExitCode {
+    use std::io::IsTerminal;
+    let usage = |m: &str| {
+        eprintln!("{m}");
+        eprintln!("{Q_USAGE}");
+        ExitCode::from(2)
+    };
+    let (tool, pairs, json, format) = match parse_q(args) {
+        Ok(Q::List) => return ExitCode::from(out_lines(&q_list(&giraph::serve::tools::list()))),
+        Ok(Q::Call {
+            tool,
+            pairs,
+            json,
+            format,
+        }) => (tool, pairs, json, format),
+        Err(m) => return usage(&m),
+    };
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("giraph q: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let code = rt.block_on(async {
+        let session = match giraph::serve::Session::start(cwd, None, None, None).await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("giraph q: {e}");
+                return 1;
+            }
+        };
+        let tools = session.tools();
+        let Some((_, _, schema)) = tools.iter().find(|(n, _, _)| *n == tool) else {
+            let names: Vec<&str> = tools.iter().map(|(n, _, _)| *n).collect();
+            eprintln!("usage: unknown tool {tool}; tools: {}", names.join(", "));
+            return 2;
+        };
+        let call_args: Map<String, Value> =
+            json.unwrap_or_else(|| pairs.iter().map(|(k, v)| (k.clone(), q_value(schema, k, v))).collect());
+        if let Err(e) = giraph::serve::check_args(schema, &call_args) {
+            eprintln!("usage: {}", e.0);
+            return 2;
+        }
+        let deadline = giraph::serve::protocol::deadline_from_env();
+        let code = match tokio::time::timeout(deadline, session.call(&tool, &call_args)).await {
+            Err(_) => {
+                eprintln!("giraph q: timed out");
+                1
+            }
+            Ok(Err(e)) => {
+                eprintln!("giraph q: {}", e.0);
+                1
+            }
+            Ok(Ok(v)) => q_print(
+                &tool,
+                &v,
+                format.unwrap_or_else(|| {
+                    if std::io::stdout().is_terminal() {
+                        Format::Text
+                    } else {
+                        Format::Json
+                    }
+                }),
+            ),
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), session.close()).await;
+        code
+    });
+    // D4 step 9: do not wait for blocking tasks of a call that timed out.
+    rt.shutdown_background();
+    ExitCode::from(code)
+}
+
+/// D5 and D6: print the result, then the exit status from the result only.
+fn q_print(tool: &str, v: &Value, format: Format) -> u8 {
+    let lines = match format {
+        Format::Text => giraph::serve::text::lines(tool, v),
+        Format::Json => None,
+    };
+    let lines = lines.unwrap_or_else(|| vec![v.to_string()]);
+    if format == Format::Text && v["truncated"] == Value::Bool(true) {
+        eprintln!("giraph q: truncated");
+    }
+    match out_lines(&lines) {
+        0 if no_match(v) => 3,
+        c => c,
+    }
+}
+
+/// D7: `<name>\t<required> [<optional>]...`.
+fn q_list(tools: &[(&'static str, &'static str, Value)]) -> Vec<String> {
+    tools
+        .iter()
+        .map(|(name, _, schema)| {
+            let mut args: Vec<String> = schema["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.as_str().map(str::to_owned))
+                .collect();
+            let mut optional: Vec<&str> = schema["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|p| p.keys().map(String::as_str))
+                .filter(|k| !args.iter().any(|a| a == k))
+                .collect();
+            optional.sort_unstable();
+            args.extend(optional.into_iter().map(|k| format!("[{k}]")));
+            format!("{name}\t{}", args.join(" "))
+        })
+        .collect()
 }
 
 fn print_lines(lines: Vec<String>) {
@@ -184,6 +436,7 @@ fn main() -> ExitCode {
         Some("fetch") => share(&cwd, false, &args[1..]),
         Some("push") => share(&cwd, true, &args[1..]),
         Some("mcp") => mcp(&cwd, &args[1..]),
+        Some("q") => return q(&cwd, &args[1..]),
         // Always exit 0 (D10).
         Some("hook") if args.get(1).is_some_and(|a| a == "--worker") => {
             return giraph::hook::worker(&cwd, &args[2..]);
@@ -197,5 +450,67 @@ fn main() -> ExitCode {
             eprintln!("giraph: {e}");
             ExitCode::from(if e == USAGE { 2 } else { 1 })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn w(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parse_rules() {
+        assert_eq!(parse_q(&w(&["--list"])), Ok(Q::List));
+        let Ok(Q::Call {
+            tool, pairs, format, ..
+        }) = parse_q(&w(&["callers", "id=a=b", "--format", "text"]))
+        else {
+            panic!()
+        };
+        assert_eq!((tool.as_str(), format), ("callers", Some(Format::Text)));
+        assert_eq!(pairs, [("id".to_owned(), "a=b".to_owned())]);
+        for bad in [
+            &["x", "k"][..],
+            &["x", "k=1", "k=2"],
+            &["x", "--json", "{}", "k=1"],
+            &["x", "--json", "[]"],
+            &["x", "--format", "xml"],
+            &["--list", "x"],
+            &["x", "--nope"],
+            &[],
+        ] {
+            let e = parse_q(&w(bad)).unwrap_err();
+            assert!(e.starts_with("usage: "), "{bad:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn value_rule_reads_the_schema() {
+        let s = json!({"properties": {"id": {"type": "string"}, "depth": {"type": "integer"},
+                                      "mode": {"enum": ["a", "b"]}}});
+        assert_eq!(
+            q_value(&s, "id", "12345678901234567890123456789012"),
+            json!("12345678901234567890123456789012")
+        );
+        assert_eq!(q_value(&s, "depth", "2"), json!(2));
+        assert_eq!(q_value(&s, "mode", "a"), json!("a"));
+        assert_eq!(q_value(&s, "other", "true"), json!(true));
+        assert_eq!(q_value(&s, "other", "x y"), json!("x y"));
+    }
+
+    #[test]
+    fn no_match_rule() {
+        assert!(no_match(&json!({"items": [], "truncated": false})));
+        assert!(no_match(&json!({"groups": []})));
+        assert!(no_match(&json!({"nodes": [], "seeds": []})));
+        assert!(no_match(&json!({"found": false})));
+        assert!(!no_match(&json!({"items": [], "truncated": true})));
+        assert!(!no_match(&json!({"items": [1]})));
+        assert!(!no_match(&json!({"changes": {"items": []}, "untagged": 0})));
+        assert!(!no_match(&json!({"found": true})));
     }
 }

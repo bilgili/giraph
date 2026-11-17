@@ -17,6 +17,7 @@ For an overview, read `README.md`. For the MCP (Model Context Protocol) server, 
   - [fetch](#fetch)
   - [push](#push)
   - [mcp](#mcp)
+  - [q](#q)
   - [embed](#embed)
   - [embed --queue](#embed---queue)
   - [search](#search)
@@ -482,6 +483,40 @@ printf '%s\n' \
 ```
 
 The second response lists the tools `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, `file_graph`, `commit_changes`, and `history`.
+
+### q
+
+Runs one tool of the MCP server in the same process and prints the result.
+
+```
+giraph q <tool> [<key>=<value>]... [--json <object>] [--format json|text]
+giraph q --list
+```
+
+| Option | Meaning |
+|---|---|
+| `<key>=<value>` | One argument of the tool. If the input schema of the tool declares the argument as a string, the value is that text. Otherwise a value that parses as JSON (JavaScript Object Notation) is that JSON value, and any other value is a string. |
+| `--json <object>` | The whole argument object. Do not use it with a `<key>=<value>` word. |
+| `--format json\|text` | `json` prints the tool result as one line. `text` prints one line per hit for `search_nodes`, `callers`, `callees`, and `impact`, and JSON for other tools. Default: `json` when standard output is not a terminal, and `text` otherwise. |
+| `--list` | Prints each tool name and its arguments. It needs no graph repository. |
+
+The command uses the same dispatch, argument check, view rule, working overlay, deadline, and limits as `giraph mcp`. It never writes to the graph repository. It writes only to the slot of the index store, which is a cache. The deadline is `GIRAPH_MCP_DEADLINE_SECS` seconds (60 by default). The command does not wait for blocking work after the deadline.
+
+**Example.**
+
+```sh
+giraph q search_nodes query=parse --format text
+giraph q callers id=3f2a… include_unproven=true
+```
+
+**Exit status.**
+
+| Status | Meaning |
+|---|---|
+| 0 | A result with items. Also `--list`. |
+| 3 | No match: a top-level `items`, `groups`, or `nodes` list is empty and `truncated` is not true, or `found` is false. |
+| 1 | A tool error, a timeout, or a startup error. Status 1 with `index busy`: run the command again. |
+| 2 | A usage error, an unknown tool, or an unknown argument name. The message starts with `usage: `. |
 
 ### embed
 

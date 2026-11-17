@@ -291,17 +291,26 @@ fn server_modules_never_take_the_graph_lock() {
     }
 }
 
-/// Task 6.8: only `giraph mcp` builds an async runtime; the hooks, the
-/// watcher, and the other commands keep the v1 start path.
+/// Task 6.8: only `giraph mcp` and `giraph q` (add-cli-queries D4) build an
+/// async runtime; the hooks, the watcher, and the other commands keep the v1
+/// start path.
 #[test]
-fn only_the_mcp_command_builds_a_runtime() {
+fn only_the_mcp_commands_build_a_runtime() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let main = std::fs::read_to_string(root.join("main.rs")).unwrap();
-    assert_eq!(main.matches("runtime::Builder").count(), 1);
-    let at = main.find("runtime::Builder").unwrap();
-    let mcp = main.find("fn mcp(").expect("fn mcp");
-    let next = main[mcp + 1..].find("\nfn ").map_or(main.len(), |i| mcp + 1 + i);
-    assert!(mcp < at && at < next, "the runtime is built inside fn mcp only");
+    assert_eq!(main.matches("runtime::Builder").count(), 2);
+    let body = |name: &str| {
+        let at = main.find(name).unwrap_or_else(|| panic!("{name}"));
+        let next = main[at + 1..].find("\nfn ").map_or(main.len(), |i| at + 1 + i);
+        &main[at..next]
+    };
+    for f in ["fn mcp(", "fn q("] {
+        assert_eq!(
+            body(f).matches("runtime::Builder").count(),
+            1,
+            "the runtime is built inside {f}"
+        );
+    }
     for f in ["hook.rs", "supervise.rs", "backfill.rs", "init.rs", "install.rs"] {
         let text = std::fs::read_to_string(root.join(f)).unwrap();
         assert!(!text.contains("tokio"), "{f} uses tokio");

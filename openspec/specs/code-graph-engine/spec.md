@@ -224,7 +224,7 @@ For a file of the `cpp` or `cuda` row, a call whose function is a `qualified_ide
 - **THEN** the delta has an INHERITS edge from `V` with the target name `vector`
 
 ### Requirement: Declared implementations
-When the syntax of a file declares that a class-like type implements a named type, the engine SHALL record an IMPLEMENTS edge from the Class node of that type to the named type: to the node when the resolver proves it, whatever its label, else to the name reduced the same way the bases of that language are reduced. The declaring syntax is: the `implements` clause of a Java or Apex class, record, or enum; the `implements` clause of a PHP class or enum; the `implements` clause of a TypeScript, TSX, or ArkTS class; a Kotlin delegation specifier of a class or object that is a type or a delegation (`Store by impl`), not a constructor call or a function type, except in a class that has no primary constructor and has a secondary constructor; every base of a C# struct or `record struct` and every base but the first of a C# class or record; every inheritance entry of a Swift struct, enum, actor, or extension, and every entry but the first of a Swift class; every parent after the first of a Scala class, object, or enum; and the arguments of `include` and `prepend` calls that are direct statements of a Ruby class or module body. A base that no declaration names SHALL keep the existing rule: a proven `Interface` gives IMPLEMENTS to the node, another proven target gives INHERITS to the node, and an unproven base gives INHERITS to the name. A base SHALL give exactly one edge. A Scala `extends A with B` SHALL give the bases `A` and `B`. A Swift type with several inheritance entries SHALL give one base per entry, without type arguments. A Ruby base or included name SHALL be the text after the last `::`.
+When the syntax of a file declares that a class-like type implements a named type, the engine SHALL record an IMPLEMENTS edge from the Class node of that type to the named type: to the node when the resolver proves it, whatever its label, else to the name reduced the same way the bases of that language are reduced. The declaring syntax is: the `implements` clause of a Java or Apex class, record, or enum; the `implements` clause of a PHP class or enum; the `implements` clause of a TypeScript, TSX, or ArkTS class; a Kotlin delegation specifier of a class or object that is a type or a delegation (`Store by impl`), not a constructor call or a function type, except in a class that has no primary constructor and has a secondary constructor; every base of a C# struct or `record struct`, every base but the first of a C# class or record, and the first base of a C# class or record when the same file defines exactly one class, struct, record, or interface with the last name of that base and that definition is an interface; every inheritance entry of a Swift struct, enum, actor, or extension, and every entry but the first of a Swift class; every parent after the first of a Scala class, object, or enum; and the arguments of `include` and `prepend` calls that are direct statements of a Ruby class or module body. A base that no declaration names SHALL keep the existing rule: a proven `Interface` gives IMPLEMENTS to the node, another proven target gives INHERITS to the node, and an unproven base gives INHERITS to the name. A base SHALL give exactly one edge. A Scala `extends A with B` SHALL give the bases `A` and `B`. A Swift type with several inheritance entries SHALL give one base per entry, without type arguments. A Ruby base or included name SHALL be the text after the last `::`.
 
 #### Scenario: Java implements
 - **WHEN** `src/Mem.java` defines `class Mem extends Base implements Store, Runnable {}`
@@ -261,6 +261,18 @@ When the syntax of a file declares that a class-like type implements a named typ
 #### Scenario: Ruby include
 - **WHEN** a Ruby file defines `class Mem < ActiveRecord::Base; include ActiveSupport::Concern; extend Util; end`
 - **THEN** the delta has an INHERITS edge from `Mem` with the target name `Base`, an IMPLEMENTS edge with the target name `Concern`, and no edge with the name `Util`
+
+#### Scenario: C# interface in the same file
+- **WHEN** `Widget.cs` defines `interface IShape` and `class Widget : IShape`
+- **THEN** the delta has an `IMPLEMENTS` edge from the Class node `Widget` with the target name `IShape`
+
+#### Scenario: C# interface after the class
+- **WHEN** `Widget.cs` defines `class Widget : IShape` and then `interface IShape`
+- **THEN** the delta has an `IMPLEMENTS` edge from the Class node `Widget` with the target name `IShape`
+
+#### Scenario: C# interface in another file
+- **WHEN** `Widget.cs` defines `class Widget : IShape` and no definition of `IShape`
+- **THEN** the delta has an `INHERITS` edge from the Class node `Widget` with the target name `IShape`
 
 ### Requirement: Callees with type arguments
 For a C# file, a call whose function carries type arguments (`Helper<int>(..)`, `Enumerable.Empty<string>(..)`) SHALL record the callee the same call without the type arguments records (`Helper`, `Enumerable.Empty`). For a Scala file, a call whose function is a `generic_function` (`foo[Int](..)`, `Mem.make[Int](..)`) SHALL record the callee of the function without the type arguments (`foo`, `Mem.make`).
@@ -508,4 +520,523 @@ The Slang resolver SHALL prove an unqualified call only when the Slang candidate
 #### Scenario: Base cycle
 - **WHEN** `struct A : B` and `struct B : A` are in `a.slang`, and a method of `A` calls `k()`, and no type and no module defines `k`
 - **THEN** the resolver terminates, and the call gives a `USAGE` edge
+
+### Requirement: Member call callees
+For a file of the `python`, `typescript`, `tsx`, `arkts`, `javascript`, `java`, `c`, `cpp`, `cuda`, or `kotlin` row, a method call whose receiver is a name chain SHALL record the chain as its callee, with the parts joined by `.` and no white space. A name chain is an identifier, the receiver keyword of the row (`self`, `this`, `super`), a path of names with `::`, or a member access on a name chain. A member access with `->`, with `?.`, or with a non-null assertion SHALL be part of a name chain, and the callee SHALL join it with `.`. A member name SHALL have no template or type arguments. A method call on any other receiver SHALL record the method name as its callee, unless the method name is a keyword of the row; such a call SHALL record no callee. A C++ member call whose member is a destructor or an operator SHALL record no callee. A callee text SHALL NOT hold a `(`, a `[`, a `<`, a `?`, the text `->`, a comment, or a white space character. The rows `html`, `vue`, `svelte`, and `astro` SHALL apply the rule of the `javascript` row to their embedded scripts. A chain of any length SHALL NOT end the index run.
+
+A call whose callee is only the method name, because its receiver is not a name chain, SHALL give no proven target. It SHALL give a `USAGE` edge.
+
+#### Scenario: Python call on a call result
+- **WHEN** a Python function contains `os.path.join("a", "b").strip()`
+- **THEN** the delta has `USAGE` edges from that function with the callee texts `os.path.join` and `strip`
+- **AND** no edge of the delta has a callee text with a `(`
+
+#### Scenario: Dropped receiver and a function of the same name
+- **WHEN** `m.py` defines `def strip(x)` at module level, and a function of `m.py` contains `os.path.join(a, b).strip()`
+- **THEN** the call gives a `USAGE` edge with the callee text `strip`
+- **AND** the delta has no `CALLS` edge from that function to the node of `strip`
+
+#### Scenario: Java chain
+- **WHEN** a Java method contains `Paths.get("a", "b").toString().trim()`
+- **THEN** the delta has `USAGE` edges with the callee texts `Paths.get`, `toString`, and `trim`
+
+#### Scenario: Call through a pointer
+- **WHEN** a C++ function contains `p->bump();`, a method contains `this->bump();`, and a C function contains `s->ops->read();`
+- **THEN** the delta has `USAGE` edges with the callee texts `p.bump`, `this.bump`, and `s.ops.read`
+
+#### Scenario: Member with template arguments
+- **WHEN** a C++ function contains `a.b<int>();` and `obj.template get<int>();`
+- **THEN** the delta has `USAGE` edges with the callee texts `a.b` and `obj.get`
+
+#### Scenario: Kotlin safe call and call result
+- **WHEN** a Kotlin function contains `w?.bump()` and `f().g()`
+- **THEN** the delta has `USAGE` edges with the callee texts `w.bump`, `f`, and `g`
+
+#### Scenario: Kotlin non-null assertion and super
+- **WHEN** a Kotlin method contains `a!!.b!!.c()` and `super.m()`
+- **THEN** the delta has `USAGE` edges with the callee texts `a.b.c` and `super.m`
+
+#### Scenario: Destructor and operator call
+- **WHEN** a C++ function contains `p->~W();` and `obj.operator()();`
+- **THEN** the delta has no edge whose callee text holds `->` or `(`
+
+#### Scenario: Script in a Vue file
+- **WHEN** the script block of `a.vue` contains `path.join("a").trim()` inside a function
+- **THEN** the delta has `USAGE` edges from that function with the callee texts `path.join` and `trim`
+
+#### Scenario: Very long chain
+- **WHEN** a Python function contains a call on a member chain of 50,000 links
+- **THEN** the index run ends with no error
+
+#### Scenario: Chain on several lines
+- **WHEN** a TypeScript function contains `a.b` and, on the next line with an indent, `.c()`
+- **THEN** the delta has a `USAGE` edge with the callee text `a.b.c`
+
+#### Scenario: Rust output unchanged
+- **WHEN** a Rust function contains `Foo::BAR.m()` and `a.b().c()`
+- **THEN** the delta has `USAGE` edges with the callee texts `Foo::BAR.m`, `a.b`, and `c`, as before this change
+
+### Requirement: Parameters as arguments
+For a file of a row that records the parameters of the enclosing functions, a call argument that is the bare name of such a parameter SHALL NOT record a `USAGE` edge, as a positional argument, as the value of a keyword argument, and in parentheses. An argument that is a member access SHALL keep its edge. A call of a parameter SHALL keep its `USAGE` edge. The `python` row records the parameters.
+
+#### Scenario: Parameter passed on
+- **WHEN** a Python function `run(args, prog)` calls `check(args)` and `apply(helper)`, and `helper` is a function of the module
+- **THEN** the delta has a `USAGE` edge from `run` with the name `helper`
+- **AND** the delta has no `USAGE` edge from `run` with the name `args`
+
+#### Scenario: Member of the same name as a parameter
+- **WHEN** a Python function `run(cb, obj)` calls `apply(obj.cb)`
+- **THEN** the delta has a `USAGE` edge from `run` with the name `cb`
+
+### Requirement: Rust use declarations
+For a file of the `rust` or `rustai` row, each leaf of a `use` tree SHALL record one import with the full path of the leaf, joined by `::`, with no visibility prefix and no leading `::`. A `use` declaration at any depth of the file SHALL record its imports. An `extern crate` declaration SHALL record one import of the crate name. A call whose function is a plain identifier that is an alias of a `use` leaf at the top level of the same file SHALL record the last name of that leaf as its callee, unless the file has a definition with the alias name. A path call SHALL keep its callee. The cost of the alias rule SHALL be linear in the size of the file.
+
+#### Scenario: Use list
+- **WHEN** `src/main.rs` contains `use util::{helper, Widget};`
+- **THEN** the delta has two `IMPORTS` edges from the Module node of the file, with the target names `util::helper` and `util::Widget`
+
+#### Scenario: Self in a use list
+- **WHEN** a Rust file contains `use std::io::{self, Write};`
+- **THEN** the delta has `IMPORTS` edges with the target names `std::io` and `std::io::Write`
+
+#### Scenario: Public use
+- **WHEN** a Rust file contains `pub(crate) use j::k;`
+- **THEN** the delta has an `IMPORTS` edge with the target name `j::k`
+
+#### Scenario: Use inside a function
+- **WHEN** a function of `src/main.rs` contains `use crate::other::helper;`
+- **THEN** the delta has an `IMPORTS` edge from the Module node of the file with the target name `crate::other::helper`
+
+#### Scenario: Call through an alias
+- **WHEN** a Rust file contains `use crate::other::helper as h2;` at the top level, and a function calls `h2(3)`
+- **THEN** the delta has a `USAGE` edge from that function with the callee text `helper`
+- **AND** the delta has no edge with the callee text `h2`
+
+#### Scenario: Path call with an alias name
+- **WHEN** a Rust file contains `use crate::other::helper as h2;` at the top level, and a function calls `x::h2()`
+- **THEN** the delta has a `USAGE` edge from that function with the callee text `h2`
+
+#### Scenario: Alias with a definition of the same name
+- **WHEN** a Rust file contains `use crate::other::helper as h2;` and also defines `fn h2()`, and a function calls `h2()`
+- **THEN** the delta has a `USAGE` edge with the callee text `h2`
+
+### Requirement: Kotlin member names
+For a file of the `kotlin` row, the member name of a member access SHALL give a `USAGE` edge of its own only when the member access is a direct call argument, also in parentheses. A call on a member access SHALL give exactly one `USAGE` edge.
+
+#### Scenario: Call on this
+- **WHEN** a Kotlin method contains `this.bump()`
+- **THEN** the delta has exactly one `USAGE` edge from that method for that statement
+
+#### Scenario: Chain of members
+- **WHEN** a Kotlin function contains `a.b.c()`
+- **THEN** the delta has exactly one `USAGE` edge from that function for that statement, and none with the name `b`
+
+#### Scenario: Member as an argument
+- **WHEN** a Kotlin function contains `other(x.y)`
+- **THEN** the delta has a `USAGE` edge from that function with the name `y`
+
+### Requirement: Go method names
+For a file of the `go` or `templ` row, the qualified name of a method SHALL be the qualified name of its receiver type, then `.`, then the method name. The receiver type name SHALL have no pointer star, no parentheses, and no type parameters. The receiver type segment SHALL come after the definition scope of the file. Two methods of one name on different receiver types SHALL be two nodes. A call inside a method SHALL give an edge from the node of that method.
+
+#### Scenario: One method name on two types
+- **WHEN** `util/util.go` defines `func (w *Widget) Bump() int` and `func (b *Box) Bump() int`
+- **THEN** the delta has two Method nodes with the qualified names `util.Widget.Bump` and `util.Box.Bump`
+- **AND** each node has the span of its own declaration
+
+#### Scenario: Generic receiver
+- **WHEN** a Go file defines `func (s *Stack[T]) Push(v T)`
+- **THEN** the qualified name of the method ends with `Stack.Push`
+
+#### Scenario: Call inside a method
+- **WHEN** `util/util.go` defines `func (w *Widget) Grow() int { return w.Bump() }`
+- **THEN** the delta has a `USAGE` edge with the callee text `w.Bump` from the Method node `util.Widget.Grow`
+- **AND** the Module node of the file is not the source of that edge
+
+### Requirement: TypeScript overload sets
+For a file of the `typescript`, `tsx`, or `arkts` row, the overload signatures of one function name in one scope and the implementation of that name SHALL give one node. The scope SHALL be a module, a namespace, or an ambient block; an `export` and a `declare` keyword SHALL NOT split a set. The node SHALL have the signature of the implementation, or the signature of the first overload when the set has no implementation. The node SHALL start at the first line of the set and SHALL have the union of the spans. The body hash of the node SHALL cover the text of the whole set. The node SHALL have the type references of every member of the set. A call whose callee resolves to that name SHALL give a `CALLS` edge to that node.
+
+#### Scenario: Overloaded function
+- **WHEN** `util.ts` declares `export function over(a: number): number;`, `export function over(a: string): string;`, and `export function over(a: any): any { return a; }`
+- **THEN** the delta has one Function node with the name `over`, and its span covers the three declarations
+
+#### Scenario: Call of an overloaded function
+- **WHEN** `main.ts` contains `import { over } from "./util"` and a function of `main.ts` calls `over(1)`
+- **THEN** the graph has a `CALLS` edge from that function to the node of `over`
+
+#### Scenario: Type references of the overloads
+- **WHEN** `util.ts` declares `function load(p: Plan): Result;`, `function load(p: string): Result;`, and `function load(p: any): any { return p; }`
+- **THEN** the node of `load` has `TYPE_REF` edges with the target names `Plan` and `Result`
+
+#### Scenario: Edit of an overload signature
+- **WHEN** a commit changes only the second overload signature of `over` in `util.ts`
+- **THEN** the node of `over` differs between the two commits, and `commit_changes` lists `over` in `changed`
+
+#### Scenario: Parenthesised receiver
+- **WHEN** `util/util.go` defines `func (w (*Widget)) Same() {}` and `func (b (*Box)) Same() {}`
+- **THEN** the delta has two Method nodes with the qualified names `util.Widget.Same` and `util.Box.Same`
+
+#### Scenario: Ambient set
+- **WHEN** `types.d.ts` declares `declare function dd(a: number): void;` and `declare function dd(a: string): void;`
+- **THEN** the delta has one Function node with the name `dd`
+
+### Requirement: Data rows
+Each language plugin SHALL say if it is a data row. One table in `gg-extract`, keyed by row name, SHALL list the data rows. The table SHALL hold `json`, `json5`, `yaml`, `toml`, `ini`, `csv`, `xml`, `properties`, `dotenv`, `markdown`, `rst`, `po`, `kdl`, `ron`, `requirements`, `gitignore`, `gitattributes`, `sshconfig`, `diff`, `bibtex`, `hyprlang`, and `kconfig`. Each name of the table SHALL be a row of the registry. The value SHALL NOT enter the engine fingerprint.
+
+#### Scenario: JSON and Python
+- **WHEN** a caller asks if the plugin of `a.json` and the plugin of `a.py` are data rows
+- **THEN** the answer is yes for `a.json` and no for `a.py`
+
+#### Scenario: Row with embedded code
+- **WHEN** a caller asks if the plugin of `comp.vue` is a data row
+- **THEN** the answer is no
+
+### Requirement: Language families
+Each language plugin SHALL name one language family. One table in `gg-extract`, keyed by row name, SHALL hold the families. A row that is not in the table SHALL be its own family, with the name of the plugin. The table SHALL give these families: `c` for `c`, `cpp`, and `cuda`; `ecmascript` for `javascript`, `typescript`, `tsx`, `arkts`, `vue`, `svelte`, `astro`, `html`, and `qml`; `jvm` for `java`, `kotlin`, `scala`, and `groovy`; `dotnet` for `csharp` and `fsharp`; `shader` for `glsl`, `hlsl`, `slang`, and `wgsl`; `rust` for `rust` and `rustai`; `go` for `go` and `templ`; `php` for `php` and `blade`; `lua` for `lua`, `luau`, `teal`, and `fennel`; `beam` for `erlang`, `elixir`, and `gleam`; `cfml` for `cfml` and `cfscript`; `objectscript` for `objectscript_routine` and `objectscript_udl`; and `verilog` for `verilog` and `systemverilog`. Each name of the table SHALL be a row of the registry of a build with the feature `all-languages`. The family SHALL NOT enter the engine fingerprint.
+
+#### Scenario: Family of a path
+- **WHEN** a caller asks for the family of `src/a.tsx` and of `src/b.js`
+- **THEN** both answers are `ecmascript`
+
+#### Scenario: Row with no shared family
+- **WHEN** a caller asks for the family of `a.py` and of `a.swift`
+- **THEN** the answers are `python` and `swift`
+
+### Requirement: Proven variable reads
+For a Python file, a read of a name inside a function, a method, or a class body SHALL give a `READS` edge from the node of the nearest enclosing function, method, or class to a `Variable` node when the resolver proves that the name is exactly that one node of a module scope. A read that is a call argument SHALL count. The resolver SHALL look up the name in the enclosing scopes by the rule of "Function-scope bindings", with the class scope first for a read directly in a class body. A lambda body, or a comprehension except its first iterable, between the read and the class body SHALL skip the class scope. A lambda default SHALL be read in the context around the lambda. A class binding SHALL count only when the last line of its statement is before the read. A class binding under an `if`, a loop, a `match`, or a `with` SHALL give no edge. A name that an enclosing scope binds with a parameter or an assignment SHALL give no edge. A read that the resolver does not prove SHALL give no edge. Two reads of one variable in one function SHALL give one edge. A module-level assignment of one name SHALL prove the `Variable` node of that name. A parameter default, a decorator, and a class base SHALL be read in the scope that encloses the definition. The edge SHALL come from the node of the definition that holds the read.
+
+#### Scenario: Read in a comparison and as an operand
+- **WHEN** `r.py` defines `LIMIT = 2` at module level, `def a(n): return n < LIMIT + 1`, and `def b(f): return (f + 1) % LIMIT`
+- **THEN** the delta has a `READS` edge from `a` to the Variable node `LIMIT` and one from `b` to it
+
+#### Scenario: Read as a call argument
+- **WHEN** `r.py` defines `LIMIT = 2` at module level and `def c(): return make(LIMIT)`
+- **THEN** the delta has a `READS` edge from `c` to the Variable node `LIMIT`
+- **AND** the delta has a `USAGE` edge from `c` with the name `LIMIT`
+
+#### Scenario: Read through an import
+- **WHEN** `c.py` defines `LIMIT = 2`, `d.py` contains `from c import LIMIT` at module level, and a function of `d.py` reads `LIMIT`
+- **THEN** the graph has a `READS` edge from that function to the Variable node `LIMIT` of `c.py`
+
+#### Scenario: Local name of the same spelling
+- **WHEN** `r.py` defines `LIMIT = 2` at module level and `def c(): LIMIT = 5; return LIMIT`
+- **THEN** the delta has no `READS` edge from `c`
+
+#### Scenario: Class attribute of the same spelling
+- **WHEN** `r.py` defines `LIMIT = 2` at module level and `class K:` with the body `LIMIT = 5` and `x = LIMIT`
+- **THEN** the delta has no `READS` edge from `K`
+
+#### Scenario: Two reads in one function
+- **WHEN** a function reads `LIMIT` on two lines
+- **THEN** the delta has exactly one `READS` edge from that function to `LIMIT`
+
+#### Scenario: Parameter default and a local import of the same name
+- **WHEN** `q.py` defines `LIMIT = 1` at module level and `def f(n=LIMIT):` with the body `from c import LIMIT`
+- **THEN** the delta has a `READS` edge from `f` to the Variable node `LIMIT` of `q.py`, and none to `c.LIMIT`
+
+#### Scenario: Class base and a class-body import
+- **WHEN** `q.py` defines `class KB(CX):` with the body `from c import CX`, and the module defines no `CX`
+- **THEN** the delta has no `READS` edge from `KB`
+
+#### Scenario: Lambda in a comprehension
+- **WHEN** `q.py` defines `LIMIT = 1` at module level and `def f(): return [lambda: LIMIT for LIMIT in range(3)]`
+- **THEN** the delta has no `READS` edge from `f`
+
+#### Scenario: Property setter
+- **WHEN** a class defines a property getter `v` and a setter `v` that reads `OTHER`
+- **THEN** the `READS` edge to `OTHER` comes from the node of the setter
+
+#### Scenario: Lambda in a class body
+- **WHEN** `r.py` defines `V = 0` at module level and `class C:` with the body `from m import V` and `f = lambda: V`
+- **THEN** the delta has a `READS` edge from `C` to the Variable node `V` of `r.py`, and none to `m.V`
+
+#### Scenario: Class binding after the read
+- **WHEN** `r.py` defines `LIMIT = 2` at module level and `class E:` with the body `z = LIMIT` and then `LIMIT = 3`
+- **THEN** the delta has a `READS` edge from `E` to the Variable node `LIMIT` of `r.py`
+
+#### Scenario: Conditional class import
+- **WHEN** `c.py` defines `LIMIT = 10`, and `class K:` in `r.py` holds `if X:` with `from c import LIMIT`, and then `z = LIMIT`
+- **THEN** the delta has no `READS` edge from `K`
+
+### Requirement: Python class and decorated bindings
+For a Python file, a top-level `class` statement SHALL bind its name to the class node, with any base list and any body. A decorator on a top-level `def` or `class` statement SHALL NOT withhold the proof of the name. A call whose callee resolves to such a name SHALL give a `CALLS` edge to the node of the definition. A call `Cls.m()` SHALL give a `CALLS` edge to the member `m` of the class when the class defines exactly one member of that name.
+
+#### Scenario: Class with a base and an attribute
+- **WHEN** `b.py` defines `class W(Base):` with a class attribute `n = 1`, and `a.py` contains `from b import W` and calls `W()`
+- **THEN** the graph has a `CALLS` edge from the caller to the Class node of `W`
+
+#### Scenario: Decorated class
+- **WHEN** `b.py` defines `@dataclass class Plan:` and a function of `b.py` calls `Plan(n=1)`
+- **THEN** the graph has a `CALLS` edge from that function to the Class node of `Plan`
+
+#### Scenario: Call through the class name
+- **WHEN** `b.py` defines `class W:` with a `@classmethod def make(cls)`, and `a.py` imports `W` and calls `W.make()`
+- **THEN** the graph has a `CALLS` edge from the caller to the node of `W.make`
+
+### Requirement: Function-scope bindings
+For a Python file, an import statement at any depth SHALL give an `IMPORTS` edge from the Module node of the file. The resolver SHALL look up the head of a callee in the enclosing function scopes, innermost first, before the module scope. A scope that binds the name exactly one time, with a nested definition or with an import statement, SHALL give that definition or the target of that import. A scope that binds the name in any other way, or more than one time, SHALL give no proven target, and the resolver SHALL NOT look in an outer scope. A parameter, an assignment target, a loop target, a `with` or `except` target, a walrus target, a `match` capture, and a `del` target SHALL each be a binding. A name of a `global` or `nonlocal` statement SHALL NOT be a binding of that scope, unless the scope also assigns it. A call whose callee starts with a variable of an enclosing comprehension SHALL give no proven target. An import statement of an `if TYPE_CHECKING:` block, of each branch, SHALL give an `IMPORTS` edge. A call in a parameter default, a decorator, or a class base SHALL be resolved in the scope that encloses the definition. A base SHALL be resolved there too. A lambda default SHALL be resolved in the context around the lambda. A call directly in a class body SHALL see the class scope first. A lambda body, or a comprehension except its first iterable, between the call and the class body SHALL skip it. A class binding SHALL count only when the last line of its statement is before the call. When it is after the call, the module scope SHALL decide. A class binding under an `if`, a loop, a `match`, or a `with` SHALL give no proven target. A walrus target in the header of a nested definition or lambda SHALL be a binding of the enclosing scope. Two definitions with one qualified name, such as a property getter and setter, SHALL be two scopes.
+
+#### Scenario: Import inside a function
+- **WHEN** `a.py` defines `def run():` with the body `from b import f` and `f()`, and `b.py` defines `f`
+- **THEN** the graph has an `IMPORTS` edge from the Module node of `a.py` to the Module node of `b.py`
+- **AND** the graph has a `CALLS` edge from `run` to the node of `b.f`
+
+#### Scenario: Alias inside a function
+- **WHEN** a function contains `from b import f as g` and calls `g()`
+- **THEN** the graph has a `CALLS` edge from the function to the node of `b.f`
+
+#### Scenario: Function import differs from the module import
+- **WHEN** `a.py` contains `from impl import f` at the top level, and `def run():` contains `from b import f` and `f()`
+- **THEN** the graph has a `CALLS` edge from `run` to the node of `b.f` and none to `impl.f`
+
+#### Scenario: Two imports of one name
+- **WHEN** a function contains `from b import f` in one branch of an `if` and `from c import f` in the other, and calls `f()`
+- **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Assignment in the function
+- **WHEN** `a.py` contains `from b import f` at the top level, and `def shadow(flag):` contains `f = None` and `return f()`
+- **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Import in an inner function
+- **WHEN** `def outer():` defines a nested `def f():` and a nested `def g():` with the body `from b import f` and `f()`
+- **THEN** the graph has a `CALLS` edge from `g` to the node of `b.f`
+
+#### Scenario: Comprehension variable
+- **WHEN** `a.py` contains `from b import f` at the top level and `def g(fs): return [f() for f in fs]`
+- **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Global name that the function assigns
+- **WHEN** `a.py` contains `from b import f` at the top level, and `def h(g):` contains `global f`, `f = g`, and `f()`
+- **THEN** the call gives a `USAGE` edge with the callee text `f`
+
+#### Scenario: Call in a parameter default
+- **WHEN** `r.py` defines `def helper():` at the top level and `def g(a=helper()):`, whose body defines a nested `def helper():`
+- **THEN** the graph has a `CALLS` edge from `g` to the node of `r.helper` and none to `r.g.helper`
+
+#### Scenario: Call in a class body
+- **WHEN** `r.py` defines `def f():` at the top level and `class C:` with a method `def f():` and the statement `y = f()`
+- **THEN** the call gives a `CALLS` edge from the Module node of `r.py` to the node of `r.C.f`
+
+#### Scenario: Property getter and setter
+- **WHEN** a class defines a property getter `x` with a nested `def helper():`, and a setter `x` that calls `helper()`, and the module defines `helper`
+- **THEN** the call of the setter gives a `CALLS` edge to the node of the module `helper`
+
+#### Scenario: Base in a class body
+- **WHEN** `r.py` defines `class Base:` at the top level, and `class Outer:` with a nested `class Base:` and `class D(Base):`
+- **THEN** the graph has an `INHERITS` edge from `D` to the node of `r.Outer.Base`
+
+#### Scenario: Class binding after the call
+- **WHEN** `r.py` defines `def q():` at the top level and `class E:` with the statement `y = q()` and then a method `def q():`
+- **THEN** the call gives a `CALLS` edge to the node of the module `q`
+
+#### Scenario: Default in a multi-line method header
+- **WHEN** `r.py` defines `def r():` at the top level and `class H:` with a method `def r(self,` whose next line holds `a=r()):`
+- **THEN** the call gives a `CALLS` edge to the node of the module `r`
+
+#### Scenario: Conditional class import
+- **WHEN** `class K:` holds `if not X:` with `from m import t`, and then `b = t()`, and `m.py` and the module define `t`
+- **THEN** the call gives a `USAGE` edge with the callee text `t`
+
+#### Scenario: Imports of a type-checking block
+- **WHEN** `a.py` contains `if TYPE_CHECKING:` with `from x import A`, and an `else:` branch with `from y import A`, and the tree has `x.py` and `y.py`
+- **THEN** the graph has `IMPORTS` edges from the Module node of `a.py` to the Module nodes of `x.py` and `y.py`
+
+### Requirement: Receiver calls inside a class
+For a Python file, a receiver call is a call `r.m()` whose direct receiver `r` is the first parameter of the nearest enclosing method of a class `C`, also from a function nested in that method. A call SHALL NOT be a receiver call when the method has a `staticmethod` decorator, when the method binds `r` a second time, or when a function between the method and the call binds `r`. A receiver call SHALL give a `CALLS` edge to the member `m` of `C` when the body of `C` binds `m` exactly one time and that binding is a method or function definition. When the body of `C` binds `m` in another way, the call SHALL give a `USAGE` edge. When the body of `C` does not bind `m`, the resolver SHALL apply the rule to the bases of `C` only if it proves every base, and SHALL give a `CALLS` edge only if the bases give exactly one distinct node. In every other case the call SHALL give a `USAGE` edge.
+
+For a TypeScript, TSX, or JavaScript file, the same rule SHALL apply to a call `this.m()` with a direct receiver when the nearest enclosing function that is not an arrow function is an instance method of a class body, or when the call is in an instance field initializer of a class. A call `this.m()` inside an object-literal method, a `function` declaration, a `function` expression, a static method, a static field initializer, or a static block SHALL give a `USAGE` edge. A class field that is not a method definition SHALL be a binding of the class body that is not a definition. A base that the class only declares as an implementation SHALL NOT count as a base for this rule.
+
+#### Scenario: Method of the same class
+- **WHEN** a Python class `W` defines `grow` and `bump`, and `grow` calls `self.bump()`
+- **THEN** the graph has a `CALLS` edge from `W.grow` to `W.bump`
+
+#### Scenario: Method of a proven base
+- **WHEN** `class D(B)` calls `self.m()`, `D` does not bind `m`, and the resolver proves `B`, which defines `m`
+- **THEN** the graph has a `CALLS` edge from the caller to `B.m`
+
+#### Scenario: Unproven base
+- **WHEN** `class D(lib.Base)` calls `self.m()`, `D` does not bind `m`, and the resolver does not prove `lib.Base`
+- **THEN** the call gives a `USAGE` edge with the callee text `self.m`
+
+#### Scenario: Assignment in a class between
+- **WHEN** `class A` defines `m`, `class B(A)` contains `m = staticmethod(helper)`, and a method of `class C(B)` calls `self.m()`
+- **THEN** the call gives a `USAGE` edge, and the graph has no `CALLS` edge from that method to `A.m`
+
+#### Scenario: TypeScript this
+- **WHEN** a TypeScript class `W` defines `grow` and `bump`, and `grow` calls `this.bump()`
+- **THEN** the graph has a `CALLS` edge from `W.grow` to `W.bump`
+
+#### Scenario: Object-literal method
+- **WHEN** the method `W.grow` of a TypeScript class contains `const o = { run() { this.bump(); } };`, and `W` defines `bump`
+- **THEN** the call `this.bump()` gives a `USAGE` edge
+
+#### Scenario: Static method with a parameter named self
+- **WHEN** a Python class `P` defines `m` and `@staticmethod def st(self): self.m()`
+- **THEN** the call gives a `USAGE` edge with the callee text `self.m`
+
+#### Scenario: Nested function with its own receiver
+- **WHEN** a method `def outer(self):` of a Python class contains `def helper(self): self.m()`
+- **THEN** the call in `helper` gives a `USAGE` edge
+
+#### Scenario: Receiver assigned again
+- **WHEN** a method `def r(self, other):` contains `self = other` and `self.build()`
+- **THEN** the call gives a `USAGE` edge
+
+#### Scenario: Renamed first parameter
+- **WHEN** a Python class `W` defines `n` and `def m(this): this.n()`
+- **THEN** the graph has a `CALLS` edge from `W.m` to `W.n`
+
+#### Scenario: Field that hides a base method
+- **WHEN** a TypeScript class `Base` defines the method `m`, and `class Shadow extends Base` has the field `m = 1` and a method `run` that calls `this.m()`
+- **THEN** the call gives a `USAGE` edge, and the graph has no `CALLS` edge from `Shadow.run` to `Base.m`
+
+#### Scenario: Static method
+- **WHEN** a TypeScript class `W` defines the instance method `bump` and `static s() { this.bump(); }`
+- **THEN** the call gives a `USAGE` edge
+
+#### Scenario: Interface that the class implements
+- **WHEN** a TypeScript class `C extends B implements OnInit` calls `this.m()` in a method, `B` defines `m`, the resolver proves `B`, and no file defines `OnInit`
+- **THEN** the graph has a `CALLS` edge from the caller to `B.m`
+
+#### Scenario: Deep class lattice
+- **WHEN** a Python class has two bases, each base has two bases, down to 16 levels, and a method calls `self.missing()`
+- **THEN** the resolution ends, and the call gives a `USAGE` edge
+
+### Requirement: Probes of a call site
+A call site SHALL NOT add a probe for a callee segment unless an import statement on its binding chain names the dotted path that gives that probe. The binding chain SHALL be the import statements of the file under resolution and of each module file that the resolution reads. The resolver SHALL take the submodule step for a module value only when an import statement of the file under resolution, or of the `__init__.py` of that package, names the submodule. Every probe SHALL stay a resolution dependency of the file. A callee with a segment that holds a white space character, a bracket, `<`, `>`, a comma, `=`, a quote, or a backtick SHALL give no proven target and SHALL cause no probe.
+
+#### Scenario: Call chain on an external module
+- **WHEN** `a.py` contains `import numpy as np` and calls `np.array(n, dtype=np.float32).copy()`, and the tree has no `numpy` directory
+- **THEN** the resolution dependencies of `a.py` are the candidate paths of the module `numpy` and the manifest `pyproject.toml`
+- **AND** no dependency path holds a `(` or a white space character
+
+#### Scenario: Submodule that an import of the file names
+- **WHEN** `a.py` contains `import pkg.sub` and calls `pkg.sub.f()`, and `pkg/sub.py` defines `f`
+- **THEN** the graph has a `CALLS` edge from the caller to the node of `pkg.sub.f`
+
+#### Scenario: Submodule that the package imports
+- **WHEN** `pkg/__init__.py` contains `from .sub import h`, and `a.py` contains `import pkg` and calls `pkg.sub.h()`
+- **THEN** the graph has a `CALLS` edge from the caller to the node of `h` in `pkg/sub.py`
+
+#### Scenario: Submodule that no import names
+- **WHEN** `pkg/__init__.py` is empty, `pkg/sub.py` defines `g`, and `a.py` contains `import pkg` and calls `pkg.sub.g()`
+- **THEN** the call gives a `USAGE` edge, and `a.py` has no resolution dependency on `pkg/sub.py`
+
+#### Scenario: Package that imports its own submodule
+- **WHEN** `pkg/__init__.py` contains `from . import sub`, `pkg/sub.py` defines `g`, and `a.py` contains `from pkg import sub` and calls `sub.g()`
+- **THEN** the graph has a `CALLS` edge from the caller to the node of `g` in `pkg/sub.py`
+
+#### Scenario: Re-export target changes
+- **WHEN** `a.py` contains `from b import f` and calls `f()`, `b.py` contains `from impl import f`, and a later commit deletes `impl.py`
+- **THEN** the delta of that commit replaces the partition of `a.py`
+- **AND** the fold at that commit equals a full index of that commit
+
+#### Scenario: Method call on a call result
+- **WHEN** `a.py` contains `from util import update`, and a function calls `d.items().update()`
+- **THEN** the graph has no `CALLS` edge from that function to the node of `util.update`
+
+### Requirement: JavaScript resolution
+The TypeScript resolver SHALL resolve the files of the `javascript` row by the rules it applies to TypeScript files. For a file of the `javascript`, `typescript`, or `tsx` row, a top-level variable whose value is a `require` call with exactly one argument that is a string literal SHALL bind the module for an identifier, and SHALL bind each shorthand property and each renamed property of an object pattern to the export of that name. A `require` variable inside a function or a block SHALL bind no name of the module scope, and a call of a name that it binds SHALL give no proven target. Such a variable SHALL give no `Variable` node. A name that a top-level statement declares with its own definition and that also has an import binding SHALL give no proven target. A call of a parameter of an enclosing function SHALL give no proven target. A definition with the QN of a module-level name SHALL be a proven target only when each top-level statement that declares that name has that definition as its declaring node; a call of a name that an enclosing function body, block, `catch` clause, `for` header, or named expression declares SHALL give the definition of that declaring node or no proven target.
+
+The `javascript` row SHALL record `module.exports = { .. }`, `module.exports = f`, `module.exports.a = x`, and `exports.a = x` at the top level as exports of the module, in source order. A statement `module.exports = ..` SHALL remove each CommonJS export of an earlier statement. `exports.a = x` SHALL NOT be an export in a file that has a statement `module.exports = ..`. A file SHALL be a CommonJS file when it writes to `module.exports` or to a member of `module.exports` or `exports` at any depth, or calls `Object.assign` on one of them. In a CommonJS file, a top-level definition SHALL be an export only when a statement exports it, and an ES `export` declaration SHALL be such a statement. A call of a name that a `require` binds to a module SHALL give a `CALLS` edge to the function that the module assigns to `module.exports`, and to nothing else.
+
+The candidates of a module path SHALL be, in this order: the path itself with a TypeScript extension; the stem with `.ts`, `.tsx`, `.d.ts`, `.mts`, `.cts`; the path itself with a JavaScript extension; the stem with `.js`, `.jsx`, `.mjs`, `.cjs`; the TypeScript `index` files of the stem; the JavaScript `index` files of the stem. For an importer of the `javascript` row, the list SHALL hold no `.d.ts` candidate. A specifier that resolves to a file without the JavaScript candidates SHALL keep its target. A specifier that resolved to a directory index MAY resolve to a JavaScript file of the same stem.
+
+#### Scenario: Named require
+- **WHEN** `util.js` contains `function helper(x) { return x; }` and `module.exports = { helper };`, and `main.js` contains `const { helper } = require("./util");` and a function that calls `helper(2)`
+- **THEN** the graph has a `CALLS` edge from that function to the node of `helper` in `util.js`
+- **AND** the graph has an `IMPORTS` edge from the Module node of `main.js` to the Module node of `util.js`
+- **AND** `main.js` has no `Variable` node with the name `helper`
+
+#### Scenario: Named require in a TypeScript file
+- **WHEN** `main.ts` contains `const { helper } = require("./util");` and a function that calls `helper(2)`, and `util.ts` exports `helper`
+- **THEN** the graph has a `CALLS` edge from that function to the node of `helper` in `util.ts`
+
+#### Scenario: Namespace require
+- **WHEN** `main.js` contains `const u = require("./util");` and a function that calls `u.helper(3)`
+- **THEN** the graph has a `CALLS` edge from that function to the node of `helper` in `util.js`
+
+#### Scenario: Whole-module require
+- **WHEN** `m.js` contains `function run() {}` and `module.exports = run;`, and `main.js` contains `const f = require("./m");` and a function that calls `f()`
+- **THEN** the graph has a `CALLS` edge from that function to the node of `run` in `m.js`
+
+#### Scenario: Exports alias after a replacement
+- **WHEN** `m.js` contains `exports.b = b;` and `module.exports = { a };`, and `main.js` contains `const { b } = require("./m");` and calls `b()`
+- **THEN** the call gives a `USAGE` edge with the callee text `b`
+
+#### Scenario: TypeScript imports JavaScript
+- **WHEN** `a.ts` contains `import { helper } from "./util"` and calls `helper(1)`, and the tree has `util.js` and no `util.ts`
+- **THEN** the graph has a `CALLS` edge from the caller to the node of `helper` in `util.js`
+
+#### Scenario: TypeScript candidate wins
+- **WHEN** the tree has `util.ts` and `util.js`, and `a.ts` imports `./util`
+- **THEN** the `IMPORTS` edge of `a.ts` goes to the Module node of `util.ts`
+
+#### Scenario: JavaScript extension in a TypeScript import
+- **WHEN** the tree has `util.ts` and `util.js`, and `a.ts` contains `import { helper } from "./util.js"`
+- **THEN** the `IMPORTS` edge of `a.ts` goes to the Module node of `util.ts`
+
+#### Scenario: Object-literal method with an imported namesake
+- **WHEN** `wrap.js` contains `const { log } = require('./logger');` and `module.exports = { log(msg) { log(msg); } };`
+- **THEN** the graph has no `CALLS` edge from the method `log` to itself
+
+#### Scenario: Require inside a function
+- **WHEN** `a.js` defines `function f() {}` and `function g() { const { f } = require('./b'); f(); }`
+- **THEN** the call `f()` in `g` gives a `USAGE` edge
+
+#### Scenario: CommonJS export in a branch
+- **WHEN** `native.js` defines `function nat() {}`, `function natC() {}`, and `function natJs() {}`, and assigns `module.exports` in both branches of an `if`, and `main.js` contains `const { nat } = require('./native');` and calls `nat()`
+- **THEN** the call gives a `USAGE` edge
+
+#### Scenario: ES export in a CommonJS file
+- **WHEN** `m.js` contains `export function h() {}` and `module.exports.z = h;`, and `a.js` contains `import { h } from './m'` and calls `h()`
+- **THEN** the graph has a `CALLS` edge from the caller to the node of `h` in `m.js`
+
+#### Scenario: File before a directory index
+- **WHEN** the tree has `one.js` and `one/index.ts`, and `a.ts` contains `import { p } from './one'`
+- **THEN** the `IMPORTS` edge of `a.ts` goes to the Module node of `one.js`
+
+#### Scenario: Declaration file and a JavaScript importer
+- **WHEN** the tree has `typed.js` and `typed.d.ts`, and `main.js` contains `const t = require('./typed');`
+- **THEN** the `IMPORTS` edge of `main.js` goes to the Module node of `typed.js`
+
+#### Scenario: Call of a parameter
+- **WHEN** `a.js` defines `function f() {}` and `function h(f) { f(); }`
+- **THEN** the call `f()` in `h` gives no `CALLS` edge
+
+#### Scenario: Object-literal method and a global of the same name
+- **WHEN** `a.js` or `a.ts` contains `const handlers = { fetch(u) { return u; } };` and `function go() { return fetch('x'); }`
+- **THEN** the call `fetch('x')` gives no `CALLS` edge
+
+#### Scenario: Nested function outside its scope
+- **WHEN** `n.js` contains `function a() { function helper() {} helper(); }` and `function b() { helper(); }`
+- **THEN** the call `helper()` in `b` gives no `CALLS` edge
+- **AND** the call `helper()` in `a` gives a `CALLS` edge to the node of `helper`
+
+#### Scenario: Object-literal method that calls its own name
+- **WHEN** `n.js` contains `const api = { load(x) { return load(x); } };`
+- **THEN** the graph has no `CALLS` edge from the method `load` to itself
+
+#### Scenario: Block declaration hides a module name
+- **WHEN** `b.js` defines `function f() {}` and `function g() { const f = make(); f(); }`
+- **THEN** the call `f()` in `g` gives no `CALLS` edge
+
+#### Scenario: Declaration without its own definition
+- **WHEN** `a.js` contains `const h = function () {};`, `const o = { h(a) {} };`, and `function go() { h(); }`
+- **THEN** the call `h()` gives no `CALLS` edge
+
+#### Scenario: Import beside a nested definition
+- **WHEN** `a.js` contains `import { h } from './d';`, `function f() { function h() {} }`, and `function g() { h(); }`, and `d.js` exports `function h() {}`
+- **THEN** the call `h()` in `g` gives a `CALLS` edge to the node of `h` in `d.js`
+
+#### Scenario: Anonymous class body
+- **WHEN** `a.js` contains `const X = class { m(){ function h(){} h(); } }; const o = {h(){}};` on one line
+- **THEN** the call `h()` gives no `CALLS` edge
+
+#### Scenario: Declarator value that is a call of a named function
+- **WHEN** `a.js` contains `function w() { const h = function f() { return 1; }(); h(); }`
+- **THEN** the call `h()` gives no `CALLS` edge
+
+#### Scenario: Function declaration and an assignment of one name
+- **WHEN** `a.js` contains `var h = function () {};`, `function h() {}`, and `function g() { h(); }`
+- **THEN** the call `h()` gives no `CALLS` edge
 

@@ -18,22 +18,36 @@ A corpus SHALL be a JSONL file. Each question SHALL have `id`, `type`, `question
 - **THEN** the script skips it
 
 ### Requirement: One recipe per backend and question type
-Each backend SHALL answer a question type with one fixed sequence of calls that depends only on `args`. A backend with no recipe for a type SHALL record the row with `supported: false` and a reason, and SHALL make no call. The giraph backend SHALL have a recipe for every history type (`commit`, `history`, `first`, `removed`, `renamed`, `at_rev`).
+Each backend SHALL answer a question type with one fixed sequence of calls that depends only on `args`. A backend with no recipe for a type SHALL record the row with `supported: false` and a reason, and SHALL make no call. The giraph backend SHALL have a recipe for every history type (`commit`, `history`, `first`, `removed`, `renamed`, `at_rev`). The giraph recipes of `callers`, `callees`, `impact`, `tests`, `inherits`, `typeref`, and `at_rev` SHALL name the node with `qn` and `file`, and SHALL make no `search_nodes` call. The giraph recipe of `importers` SHALL name the file with `file`. The recipes of `callers`, `impact`, `tests`, and `inherits` SHALL send proven edges only, unless the header of the corpus has `"include_unproven": true`. The recipe of `typeref` SHALL always send unproven edges, because a `TYPE_REF` edge targets a name. A question with a `skip` field SHALL get `supported: false` with that reason and no call. A question of one of these types, or of the type `importers`, with no `args.file` SHALL be a corpus error, which the script SHALL report before it calls a backend.
 
 #### Scenario: Unsupported type
 - **WHEN** the GitNexus backend gets a question of type `history`
 - **THEN** the row has `supported: false`, `calls: 0`, and `hit: false`
 
-#### Scenario: Two-step recipe
+#### Scenario: One-call recipe
 - **WHEN** the giraph backend gets a question of type `callers`
-- **THEN** it calls `search_nodes` and then `callers`, and the row has `calls: 2`
+- **THEN** it calls `callers` with `qn`, `file`, and `shape` `brief`, with no `include_unproven`, and the row has `calls: 1`
+
+#### Scenario: Question with no file
+- **WHEN** a corpus has a `callers` question with no `args.file`
+- **THEN** the script stops with an error that names the question id, and calls no backend
 
 ### Requirement: Cost record
-For each call the script SHALL record the wall time, the input bytes and tokens (the command line or the tool name with its arguments), the output bytes and tokens (the text an agent would read), whether it failed, and whether it is a lookup (a call whose output only feeds the next call). The row SHALL hold the sums and the count of failed calls. The token method SHALL be `tiktoken:cl100k_base` when `tiktoken` is importable, else `bytes/4`, and `setup.json` SHALL name it.
+For each call the script SHALL record the wall time, the input bytes and tokens (the command line or the tool name with its arguments), the output bytes and tokens (the text an agent would read), whether it failed, and whether it is a lookup (a call whose output only feeds the next call). The row SHALL hold the sums and the count of failed calls. The token method SHALL be `tiktoken:cl100k_base`, and `setup.json` SHALL name it. When `tiktoken` is not importable, or its encoding does not load, the script SHALL stop before the setup with an error that names the package and the option `--allow-byte-estimate`. With that option, and when `tiktoken` or its encoding does not load, the token method SHALL be `bytes/4`, `setup.json` SHALL say `bytes/4 (estimate)`, and the report SHALL start with a line that says the token numbers are estimates.
 
 #### Scenario: No tiktoken
-- **WHEN** `tiktoken` is not installed
-- **THEN** every token count is the byte count divided by four, rounded up, and `setup.json` says `bytes/4`
+- **WHEN** `tiktoken` is not installed and the command line has no `--allow-byte-estimate`
+- **THEN** the script stops with an error before it clones the repository
+- **AND** the error names `tiktoken` and `--allow-byte-estimate`
+
+#### Scenario: Encoding does not load
+- **WHEN** `tiktoken` is installed, its encoding `cl100k_base` cannot load, and the command line has no `--allow-byte-estimate`
+- **THEN** the script stops with an error before it clones the repository
+
+#### Scenario: Byte estimate on request
+- **WHEN** `tiktoken` is not installed and the command line has `--allow-byte-estimate`
+- **THEN** every token count is the byte count divided by four, rounded up, and `setup.json` says `bytes/4 (estimate)`
+- **AND** the first line of `summary.md` says that the token numbers are estimates
 
 ### Requirement: Quality score
 The script SHALL extract the distinct candidates of the key kind, in order of first appearance, from the concatenated output of all calls that are not lookups. With `rank`, only the first `rank` candidates count. Recall SHALL be the share of key items that a candidate matches. A question with `absent` items SHALL be a miss when any of them appears. Precision SHALL be the share of candidates that match a key item, and SHALL be absent for `symbol` keys. A `match: all` question SHALL be a hit when recall is 1; a `match: any` question SHALL be a hit when recall is above 0. A path matches when the two are equal or one ends with a slash and the other. A sha matches when one is a prefix of the other; a sha candidate SHALL have 7 to 12 or exactly 40 hex characters.
@@ -57,7 +71,7 @@ The script SHALL extract the distinct candidates of the key kind, in order of fi
 - **THEN** the per-type cell says `n/a`
 
 ### Requirement: Type-reference questions
-The corpus SHALL be able to ask which functions take or return a type, with the question type `typeref` and the arguments `name` (the type) and an optional `file` (the file that defines the type). The key SHALL be the set of function and method names whose signature names the type, including generic bounds and `where` clauses. Each backend SHALL answer `typeref` with one fixed recipe: the git backend with `git grep -n -w -p` of the name, the GitNexus backend with `impact` upstream of the name, and the giraph backend with a `search_nodes` lookup followed by `impact` over `TYPE_REF` edges with unproven edges and depth 1.
+The corpus SHALL be able to ask which functions take or return a type, with the question type `typeref` and the arguments `name` (the type) and `file` (the file that defines the type). The argument `file` SHALL be required. The key SHALL be the set of function and method names whose signature names the type, including generic bounds and `where` clauses. Each backend SHALL answer `typeref` with one fixed recipe: the git backend with `git grep -n -w -p` of the name, the GitNexus backend with `impact` upstream of the name, and the giraph backend with one `impact` call that has `qn` and `file`, the edge kind `TYPE_REF`, unproven edges, and depth 1.
 
 #### Scenario: A trait used through generic bounds
 - **WHEN** the question asks which functions take the trait `IndexStore`
@@ -70,10 +84,33 @@ The corpus SHALL be able to ask which functions take or return a type, with the 
 - **THEN** the git recipe still names the function, because `-p` prints the function header above the match
 - **AND** for a line inside a method body, `-p` can print the `impl` line instead, so the recipe does not name every function that uses the type
 
+#### Scenario: Giraph recipe of a type question
+- **WHEN** the giraph backend gets a `typeref` question with `name` and `file`
+- **THEN** it makes one `impact` call with `qn`, `file`, `kinds` `["TYPE_REF"]`, `include_unproven` true, and `depth` 1, and no `search_nodes` call
+
 ### Requirement: Commit questions through the history tool
 The giraph backend SHALL answer the question type `commit` with one call of the MCP tool `commit_changes` with `rev` set to the `sha` argument of the question. The recipe SHALL make no shell call.
 
 #### Scenario: Commit recipe
 - **WHEN** the giraph backend gets a question of type `commit` with `sha` `fec7dbe`
 - **THEN** it calls `commit_changes` with `rev` `fec7dbe`, and the row has `calls: 1`
+
+### Requirement: Python corpus
+The repository SHALL hold a corpus `bench/questions/skinny.jsonl` for the Python repository `skinny` at one named commit. The corpus SHALL have at least 24 questions. It SHALL have a `callers` question for each of these cases: a call through a module-level import, a call through an import inside a function, a call through `self`, and a class instantiation. It SHALL have a question of the type `importers`, whose key is the set of the files that import one module. The keys SHALL come from the source and from `git`, not from giraph output.
+
+#### Scenario: Importers question
+- **WHEN** the giraph backend gets a question of type `importers` for `src/skinny/backend_select.py`
+- **THEN** it calls `impact` with `file` `src/skinny/backend_select.py`, `kind` `Module`, `kinds` `["IMPORTS"]`, `depth` 1, and `shape` `files`
+- **AND** the row is a hit only when the output holds every file of the key
+
+#### Scenario: Call through self
+- **WHEN** the corpus asks for the callers of `Renderer._apply_camera_override` with the key `src/skinny/renderer.py`
+- **THEN** a backend whose output does not hold that file gets `hit: false`
+
+### Requirement: Proven share
+After the giraph setup, the script SHALL count the `CALLS` edges and the `USAGE` edges of a full index of the clone, in total and for each file extension of the source file of the edge. `setup.json` SHALL hold `calls`, `usage`, and `proven_share`, which is `calls` divided by the sum of both, rounded to three decimals, in total and for each extension (`by_extension`). A failure of the count SHALL give `proven_share_error` and SHALL NOT stop the setup. The setup table of the report SHALL show the three total numbers.
+
+#### Scenario: Proven share of a Python repository
+- **WHEN** the full index of the clone has 5,589 `CALLS` edges and 46,637 `USAGE` edges
+- **THEN** `setup.json` has `calls` 5589, `usage` 46637, and `proven_share` 0.107
 

@@ -261,3 +261,83 @@ fn the_skill_text_names_every_tool_and_only_real_tools_in_the_block() {
     }
     assert!(skill().starts_with("---\nname: giraph\n"));
 }
+
+#[test]
+fn mcp_servers_outside_the_markers_is_found_at_top_level_only() {
+    use block::Style::Hash;
+    assert!(defines_mcp_servers("[mcp_servers.giraph]\n", Hash).unwrap());
+    assert!(defines_mcp_servers("[mcp_servers]\n", Hash).unwrap());
+    assert!(defines_mcp_servers("mcp_servers = {}\n", Hash).unwrap());
+    assert!(defines_mcp_servers("x = 1\nmcp_servers.giraph.command = \"a\"\n", Hash).unwrap());
+    assert!(!defines_mcp_servers("[mcp_servers.other]\n", Hash).unwrap());
+    // Under another table, the key is not top level.
+    assert!(!defines_mcp_servers("[tui]\nmcp_servers.giraph.command = \"a\"\n", Hash).unwrap());
+    let inside = block::upsert("", Hash, "mcp_servers.giraph.command = \"giraph\"").unwrap();
+    assert!(!defines_mcp_servers(&inside, Hash).unwrap());
+}
+
+#[test]
+fn codex_user_config_with_a_bare_array_item_stays_valid_toml() {
+    let r = repo();
+    let home = tempfile::TempDir::new().unwrap();
+    fs::create_dir(home.path().join(".codex")).unwrap();
+    let cfg = home.path().join(".codex/config.toml");
+    let t = "x = [\n  [1, 2]\n]\n[\"a#b\"]\nk = 1\n";
+    fs::write(&cfg, t).unwrap();
+    go(r.path(), home.path(), "install --platform codex --scope user").unwrap();
+    let new = fs::read_to_string(&cfg).unwrap();
+    let doc = <toml_edit::DocumentMut as std::str::FromStr>::from_str(&new).unwrap();
+    assert_eq!(doc["mcp_servers"]["giraph"]["command"].as_str(), Some("giraph"));
+    go(r.path(), home.path(), "uninstall --platform codex --scope user").unwrap();
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), t);
+}
+
+#[cfg(unix)]
+#[test]
+fn project_scope_does_not_follow_links_out_of_the_worktree() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, "mine\n").unwrap();
+    // A file link.
+    let r = repo();
+    symlink(&victim, r.path().join("CLAUDE.md")).unwrap();
+    let err = go(r.path(), home.path(), "install --platform claude").unwrap_err();
+    assert!(err.contains("CLAUDE.md") && err.contains("link"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n");
+    assert!(!r.path().join(".mcp.json").exists(), "a refusal changes no file");
+    // A directory link: `.claude` points outside.
+    let r = repo();
+    let dir = outside.path().join("dotclaude");
+    fs::create_dir(&dir).unwrap();
+    symlink(&dir, r.path().join(".claude")).unwrap();
+    let err = go(r.path(), home.path(), "install --platform claude").unwrap_err();
+    assert!(err.contains("outside the worktree"), "{err}");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    // Uninstall refuses too: it must not delete the file behind a link.
+    let r = repo();
+    fs::create_dir_all(dir.join("skills/giraph")).unwrap();
+    fs::write(dir.join("skills/giraph/SKILL.md"), "---\nname: giraph\n---\n").unwrap();
+    symlink(&dir, r.path().join(".claude")).unwrap();
+    assert!(go(r.path(), home.path(), "uninstall --platform claude").is_err());
+    assert!(dir.join("skills/giraph/SKILL.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn user_scope_follows_a_link_to_a_dotfile() {
+    let r = repo();
+    let home = tempfile::TempDir::new().unwrap();
+    let store = tempfile::TempDir::new().unwrap();
+    fs::create_dir(home.path().join(".claude")).unwrap();
+    fs::write(store.path().join("CLAUDE.md"), "# Mine\n").unwrap();
+    std::os::unix::fs::symlink(store.path().join("CLAUDE.md"), home.path().join(".claude/CLAUDE.md")).unwrap();
+    go(r.path(), home.path(), "install --platform claude --scope user").unwrap();
+    assert!(home.path().join(".claude/CLAUDE.md").is_symlink());
+    assert!(
+        fs::read_to_string(store.path().join("CLAUDE.md"))
+            .unwrap()
+            .contains("giraph:begin")
+    );
+}

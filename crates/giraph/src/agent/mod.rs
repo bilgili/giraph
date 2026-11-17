@@ -32,16 +32,7 @@ pub const TOOLS: &str = include_str!("../../assets/tools.md");
 
 const DESCRIPTION: &str = "Use the giraph code graph before grep or file reads to find who calls a symbol, what a change breaks, and what a commit changed.";
 
-const NEWER: &str = "
-Newer versions of giraph add more tools. When the server lists them, use:
-
-- `path`: how X reaches Y through calls, inheritance, or imports.
-- `query`: a ranked answer to a question in words, within a token budget.
-- `branch_impact`: what a branch changed against its base, and what that touches.
-- `hubs`: the most connected symbols.
-- `cycles`: groups of symbols that depend on each other in a loop.
-- `record_finding` and `findings`: note what a search found, and read earlier notes.
-
+const TAIL: &str = "
 The graph needs `giraph init` once in the repository. Run `giraph agent uninstall` to remove this skill.
 ";
 
@@ -118,6 +109,39 @@ fn ours(v: &Value) -> bool {
         .is_some_and(|a| a.iter().any(|h| h["command"] == NUDGE_COMMAND))
 }
 
+/// True when `text`, outside the giraph markers, defines `mcp_servers` or
+/// `mcp_servers.giraph` at the top level (D2): TOML forbids a second
+/// definition. A key under another `[table]` is not top level.
+// ponytail: line-based; a bare `[x]` item that ends a multi-line array reads as a table header, which can hide a top-level definition that follows (no refusal). Use `toml_edit` if that matters.
+fn defines_mcp_servers(text: &str, style: Style) -> Result<bool, String> {
+    let rest = block::remove(text, style)?;
+    let mut top = true;
+    for l in rest.lines() {
+        let t = l.trim_start();
+        if t.starts_with('[') && !t.contains('=') && !t.ends_with(',') {
+            if ["[mcp_servers]", "[mcp_servers.giraph"]
+                .iter()
+                .any(|p| t.starts_with(p))
+            {
+                return Ok(true);
+            }
+            top = false;
+        } else if top && ["mcp_servers =", "mcp_servers.giraph"].iter().any(|p| t.starts_with(p)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The note for an existing member whose value is not ours (D5): a user may
+/// add `--store` or an `env` key, and a second install must keep it.
+fn kept_note(text: &str, path: &[&str], value: &str, shown: &str) -> Option<String> {
+    let now: Value = serde_json::from_str(text).ok()?;
+    let at = path.iter().try_fold(&now, |v, k| v.get(k))?;
+    (Some(at) != serde_json::from_str::<Value>(value).ok().as_ref())
+        .then(|| format!("kept existing {} in {shown}", path.join(".")))
+}
+
 /// The frontmatter of an owned file has the line `name: giraph` (D7).
 fn is_owned(text: &str) -> bool {
     let mut lines = text.lines();
@@ -128,11 +152,11 @@ fn is_owned(text: &str) -> bool {
 }
 
 fn skill() -> String {
-    format!("---\nname: giraph\ndescription: {DESCRIPTION}\n---\n{TOOLS}{NEWER}")
+    format!("---\nname: giraph\ndescription: {DESCRIPTION}\n---\n{TOOLS}{TAIL}")
 }
 
 fn mdc() -> String {
-    format!("---\nname: giraph\ndescription: {DESCRIPTION}\nalwaysApply: false\n---\n{TOOLS}{NEWER}")
+    format!("---\nname: giraph\ndescription: {DESCRIPTION}\nalwaysApply: false\n---\n{TOOLS}{TAIL}")
 }
 
 /// The three-line body of the instruction block (D7).
@@ -347,7 +371,7 @@ fn apply(
     };
     Ok(match (edit, install) {
         (Edit::Block { style, body }, true) => {
-            if *style == Style::Hash && block::defines_mcp_servers(text, *style).map_err(at)? {
+            if *style == Style::Hash && defines_mcp_servers(text, *style).map_err(at)? {
                 return Err(at(
                     "defines mcp_servers outside the giraph markers; remove it or add the entry by hand".into(),
                 ));
@@ -358,14 +382,7 @@ fn apply(
         (Edit::Member { path, value }, true) => match json::set_member(text, path, value).map_err(at)? {
             Some(t) => Some(t),
             None => {
-                // A value that differs from ours is the choice of the user (D5).
-                let now = serde_json::from_str::<Value>(text).ok();
-                let same = now.is_some_and(|v| {
-                    path.iter().try_fold(&v, |v, k| v.get(k)) == serde_json::from_str::<Value>(value).ok().as_ref()
-                });
-                if !same {
-                    out.push(format!("kept existing {} in {shown}", path.join(".")));
-                }
+                out.extend(kept_note(text, path, value, shown));
                 cur.clone()
             }
         },
@@ -399,7 +416,11 @@ enum External {
     Remove,
 }
 
-fn run_external(x: &External, out: &mut Vec<String>) -> Result<(), String> {
+/// Runs `claude mcp add` or `remove`. Returns whether it changed anything.
+/// `claude mcp add` that says "already exists" is no change: a
+/// `CLAUDE_CONFIG_DIR` override puts the entry in a file that giraph does
+/// not read (D6).
+fn run_external(x: &External, out: &mut Vec<String>) -> Result<bool, String> {
     let cmd = match x {
         External::Add => CLAUDE_ADD,
         External::Remove => CLAUDE_REMOVE,
@@ -413,9 +434,16 @@ fn run_external(x: &External, out: &mut Vec<String>) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => out.push(format!("run: {cmd}")),
         Err(e) => return Err(format!("{cmd}: {e}")),
         Ok(o) if o.status.success() => out.push(format!("ran: {cmd}")),
-        Ok(o) => return Err(format!("{cmd} failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let said = format!("{err}{}", String::from_utf8_lossy(&o.stdout));
+            if matches!(x, External::Add) && said.contains("already exists") {
+                return Ok(false);
+            }
+            return Err(format!("{cmd} failed: {}", err.trim()));
+        }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Removes the empty directories above `path`, up to but not including `root`.
@@ -431,6 +459,34 @@ fn prune(path: &Path, root: &Path) {
 
 /// The command (D6, D9). Returns the lines for standard output.
 pub fn run(cwd: &Path, home: Option<&Path>, o: &Options) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    run_into(cwd, home, o, &mut out).map(|()| out)
+}
+
+/// In project scope the worktree comes from a clone, which is untrusted: a
+/// target that is a link, or whose parent leaves the worktree through a
+/// link, is refused (D6 step 0). User scope follows links on purpose.
+fn confine(path: &Path, root: &Path, shown: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("{shown}: {why}; giraph does not follow links in project scope"));
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return bad("is a symbolic link");
+    }
+    let root = std::fs::canonicalize(root).map_err(|e| format!("{shown}: {e}"))?;
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        match std::fs::canonicalize(d) {
+            Ok(c) if c.starts_with(&root) => return Ok(()),
+            Ok(_) => return bad("is outside the worktree"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => dir = d.parent(),
+            Err(e) => return Err(format!("{shown}: {e}")),
+        }
+    }
+    bad("is outside the worktree")
+}
+
+/// Like [`run`], with the lines in `out`, so a failure after the first write
+/// still has the lines that name the changed files (D6, D10).
+pub fn run_into(cwd: &Path, home: Option<&Path>, o: &Options, out: &mut Vec<String>) -> Result<(), String> {
     let root = match o.scope {
         Scope::Project => crate::repo::toplevel(cwd)
             .map_err(|e| e.to_string())?
@@ -472,11 +528,12 @@ pub fn run(cwd: &Path, home: Option<&Path>, o: &Options) -> Result<Vec<String>, 
         .filter_map(|p| targets(p, o.scope, &root, false).ok().map(|s| (p, s)))
         .collect();
 
-    let mut out = Vec::new();
+    // Lines of the plan step. They reach `out` only when the plan succeeds.
+    let mut plan_out = Vec::new();
     let mut plan: Vec<Planned> = Vec::new();
     for (_, spec) in &specs {
         if install {
-            out.extend(spec.notes.iter().cloned());
+            plan_out.extend(spec.notes.iter().cloned());
         }
         for t in &spec.targets {
             match plan.iter_mut().find(|p| p.path == t.path) {
@@ -497,10 +554,13 @@ pub fn run(cwd: &Path, home: Option<&Path>, o: &Options) -> Result<Vec<String>, 
         }
     }
     for p in &mut plan {
+        if o.scope == Scope::Project {
+            confine(&p.path, &root, &p.shown)?;
+        }
         p.orig = read(&p.path, &p.shown)?;
         let mut cur = p.orig.clone();
         for e in &p.edits {
-            cur = apply(e, &cur, install, &p.shown, &mut out)?;
+            cur = apply(e, &cur, install, &p.shown, &mut plan_out)?;
         }
         p.new = cur;
     }
@@ -511,12 +571,13 @@ pub fn run(cwd: &Path, home: Option<&Path>, o: &Options) -> Result<Vec<String>, 
         let present = json::has_member(&text, MCP_PATH).map_err(|e| format!("{shown}: {e}"))?;
         match (install, present) {
             (true, false) => external = Some(External::Add),
-            (true, true) => out.push(format!("kept existing {} in {shown}", MCP_PATH.join("."))),
+            (true, true) => plan_out.extend(kept_note(&text, MCP_PATH, MCP_VALUE, shown)),
             (false, true) => external = Some(External::Remove),
             (false, false) => {}
         }
     }
 
+    out.append(&mut plan_out);
     let mut changed = 0;
     for p in plan.iter().filter(|p| p.new != p.orig) {
         // D6 step 3: a file that changed since the read is not ours to replace.
@@ -554,19 +615,18 @@ pub fn run(cwd: &Path, home: Option<&Path>, o: &Options) -> Result<Vec<String>, 
         changed += 1;
     }
     if let Some(x) = &external {
-        run_external(x, &mut out)?;
-        changed += 1;
+        changed += usize::from(run_external(x, out)?);
     }
     if changed == 0 {
         out.push("no change".into());
     }
-    Ok(out)
+    Ok(())
 }
 
-/// `giraph agent <install|uninstall> ...`.
-pub fn cli(cwd: &Path, args: &[String]) -> Result<Vec<String>, String> {
+/// `giraph agent <install|uninstall> ...`. The lines go to `out` also on an error.
+pub fn cli(cwd: &Path, args: &[String], out: &mut Vec<String>) -> Result<(), String> {
     let o = parse(args)?;
-    run(cwd, std::env::home_dir().as_deref(), &o)
+    run_into(cwd, std::env::home_dir().as_deref(), &o, out)
 }
 
 #[cfg(test)]

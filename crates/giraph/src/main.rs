@@ -169,7 +169,13 @@ fn main() -> ExitCode {
             giraph::agent::nudge::main(&cwd);
             return ExitCode::SUCCESS;
         }
-        Some("agent") => giraph::agent::cli(&cwd, &args[1..]).map(print_lines),
+        // The lines that name the changed files print also when a later step fails (add-agent-install D6).
+        Some("agent") => {
+            let mut lines = Vec::new();
+            let r = giraph::agent::cli(&cwd, &args[1..], &mut lines);
+            print_lines(lines);
+            r
+        }
         Some("init") => init(&cwd, &exe, &args[1..]),
         Some("backfill") => backfill(&cwd, &args[1..]),
         // One supervised watcher cycle (D12); its exit status is the result.

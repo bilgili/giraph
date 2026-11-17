@@ -70,15 +70,6 @@ fn eol(text: &str) -> &'static str {
     }
 }
 
-/// True for a TOML table header line. A line that ends in `,` (the item of a
-/// multi-line array) is not a header.
-// ponytail: line-based; a bare `[x]` item that ends a multi-line array reads as a header.
-fn is_header(line: &str) -> bool {
-    let t = line.trim_start();
-    let code = t.split('#').next().unwrap_or("").trim_end();
-    t.starts_with('[') && code.ends_with(']')
-}
-
 /// Puts `body` between the markers of `text`. See D4 steps 1 to 4.
 pub fn upsert(text: &str, style: Style, body: &str) -> Result<String, String> {
     let nl = eol(text);
@@ -87,10 +78,11 @@ pub fn upsert(text: &str, style: Style, body: &str) -> Result<String, String> {
     if let Some([_, inner, end_line, _]) = find(text, style)? {
         return Ok(format!("{}{body}{nl}{}", &text[..inner], &text[end_line..]));
     }
-    if style == Style::Hash
-        && let Some(&(s, _)) = lines(text).iter().find(|l| is_header(content(text, **l)))
-    {
-        return Ok(format!("{}{block}{}", &text[..s], &text[s..]));
+    // A Hash block goes at offset 0: before the first table header by
+    // definition, so it has top-level scope and cannot fall inside a
+    // multi-line array or string. `remove` deletes only the block lines.
+    if style == Style::Hash {
+        return Ok(format!("{block}{text}"));
     }
     if text.is_empty() {
         return Ok(block);
@@ -110,27 +102,11 @@ pub fn remove(text: &str, style: Style) -> Result<String, String> {
     Ok(format!("{}{}", &text[..start], &text[e..]))
 }
 
-/// True when `text`, outside the markers, defines `mcp_servers` or
-/// `mcp_servers.giraph` (D2): TOML forbids a second definition.
-pub fn defines_mcp_servers(text: &str, style: Style) -> Result<bool, String> {
-    let rest = remove(text, style)?;
-    Ok(rest.lines().any(|l| {
-        let t = l.trim_start();
-        [
-            "[mcp_servers]",
-            "[mcp_servers.giraph",
-            "mcp_servers =",
-            "mcp_servers.giraph",
-        ]
-        .iter()
-        .any(|p| t.starts_with(p))
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use Style::*;
+    use std::str::FromStr;
 
     const BODY: &str = "one\ntwo";
     fn up(t: &str) -> String {
@@ -184,24 +160,23 @@ mod tests {
     }
 
     #[test]
-    fn hash_block_goes_before_the_first_header() {
-        let t = "x = 1\n[a]\ny = 2\n";
-        let u = upsert(t, Hash, "k = 1").unwrap();
-        assert_eq!(u, "x = 1\n# giraph:begin\nk = 1\n# giraph:end\n[a]\ny = 2\n");
-        assert_eq!(remove(&u, Hash).unwrap(), t);
-        let v = format!("{u}z = 3\n");
-        assert!(v.contains("# giraph:end\n[a]"));
-        // A multi-line array item is not a header.
-        let t = "x = [\n  [1, 2],\n]\n";
-        assert!(upsert(t, Hash, "k").unwrap().starts_with(t));
-    }
-
-    #[test]
-    fn mcp_servers_outside_the_markers_is_found() {
-        assert!(defines_mcp_servers("[mcp_servers.giraph]\n", Hash).unwrap());
-        assert!(defines_mcp_servers("mcp_servers = {}\n", Hash).unwrap());
-        assert!(!defines_mcp_servers("[mcp_servers.other]\n", Hash).unwrap());
-        let inside = upsert("", Hash, "mcp_servers.giraph.command = \"giraph\"").unwrap();
-        assert!(!defines_mcp_servers(&inside, Hash).unwrap());
+    fn hash_block_goes_first_and_stays_top_level() {
+        for t in [
+            "x = 1\n[a]\ny = 2\n",
+            "x = [\n  [1, 2]\n]\n",
+            "[\"a#b\"]\nk = 1\n",
+            "",
+            "k = 1",
+        ] {
+            let u = upsert(t, Hash, "gv.x = 1").unwrap();
+            assert!(u.starts_with("# giraph:begin\n"), "{u:?}");
+            assert_eq!(remove(&u, Hash).unwrap(), t);
+            assert_eq!(upsert(&u, Hash, "gv.x = 1").unwrap(), u);
+            if !t.is_empty() {
+                // The block is valid TOML and its key is top level.
+                let v = toml_edit::DocumentMut::from_str(&u).unwrap();
+                assert!(v.as_table().contains_key("gv"), "{u:?}");
+            }
+        }
     }
 }

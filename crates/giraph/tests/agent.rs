@@ -50,6 +50,12 @@ fn exit_codes() {
     assert!(!src.join("CLAUDE.md").exists(), "a refusal changes no file");
     let o = e.giraph(&e.root().join("home"), &["agent", "install"], &[]);
     assert_eq!(o.status.code(), Some(1), "outside a worktree");
+    #[cfg(feature = "embed")]
+    assert_eq!(
+        e.giraph(&src, &["search"], &[]).status.code(),
+        Some(2),
+        "search needs text"
+    );
 }
 
 /// A fake `claude` that records its arguments (D6).
@@ -162,4 +168,67 @@ fn nudge_install_adds_and_removes_the_hook_item() {
         fs::read_to_string(src.join(".claude/settings.local.json")).unwrap(),
         "{\n  \"permissions\": {\"allow\": [\"Bash(ls)\"]}\n}\n"
     );
+}
+
+/// A `claude` stub with the given exit status and message on standard error.
+#[cfg(unix)]
+fn stub_claude(e: &Env, status: i32, msg: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = e.root().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("claude");
+    fs::write(&fake, format!("#!/bin/sh\necho '{msg}' >&2\nexit {status}\n")).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+}
+
+/// A failure after the first write still prints the `wrote` lines (D6, D10).
+#[cfg(unix)]
+#[test]
+fn a_failing_claude_keeps_the_wrote_lines() {
+    let e = Env::new();
+    let src = e.bare_source();
+    let path = stub_claude(&e, 1, "boom");
+    let args = ["agent", "install", "--platform", "claude", "--scope", "user"];
+    let o = e.giraph(&src, &args, &[("PATH", &path)]);
+    assert_eq!(o.status.code(), Some(1));
+    let out = text(&o);
+    assert!(
+        out.contains("wrote ~/.claude/CLAUDE.md") && out.contains("wrote ~/.claude/skills/giraph/SKILL.md"),
+        "{out}"
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("boom"));
+}
+
+/// `claude mcp add` that reports an existing entry is no change (D6).
+#[cfg(unix)]
+#[test]
+fn claude_already_exists_is_no_change() {
+    let e = Env::new();
+    let src = e.bare_source();
+    let path = stub_claude(&e, 1, "MCP server giraph already exists in user config");
+    let args = ["agent", "install", "--platform", "claude", "--scope", "user"];
+    let o = e.giraph(&src, &args, &[("PATH", &path)]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = e.giraph(&src, &args, &[("PATH", &path)]);
+    assert!(o.status.success());
+    assert_eq!(text(&o), "no change\n");
+}
+
+/// A project that commits a link must not reach a file outside it.
+#[cfg(unix)]
+#[test]
+fn a_committed_link_is_not_followed() {
+    let e = Env::new();
+    let src = e.bare_source();
+    let victim = e.root().join("victim");
+    fs::write(&victim, "mine\n").unwrap();
+    std::os::unix::fs::symlink(&victim, src.join("CLAUDE.md.giraph-tmp")).unwrap();
+    std::os::unix::fs::symlink(&victim, src.join("AGENTS.md")).unwrap();
+    let o = e.giraph(&src, &["agent", "install", "--platform", "agents"], &[]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n");
+    let o = e.giraph(&src, &["agent", "install", "--platform", "claude"], &[]);
+    assert!(o.status.success());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n");
 }

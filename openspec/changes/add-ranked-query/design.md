@@ -118,7 +118,9 @@ With the feature `embed`, `call_once` handles the name `query` before it calls `
 
 When add-multi-repo-graph lands, `query` becomes an `on_view` closure, and the `applied` condition moves with it. A semantic error does not fail `query`: the server logs it and sends `extra = []`. Without `embed`, `extra` is always empty.
 
-With meaning seeds, the result also depends on the vector store. The determinism rule of D11 holds only for a build without `embed`, or for an unchanged vector store.
+Cost (pre-merge review): `call_once` parses the arguments with `tools::query_ask` before the semantic step. A bad argument or a question with no search words then costs no semantic call. `call_once` calls the semantic tool only when `semantic::Tool::ready` is true, that is, when the model and the vector store are loaded. Otherwise it calls `Tool::warm` and sends `extra = []`. `warm` starts one background load and returns at once. Thus `query` never waits for the model load (up to 8 GB) or for a retry of a cold vector store. Trade-off: the first `query` calls of a session have no meaning seeds. Discarded: a `tokio::time::timeout` around the semantic step. A cancel can drop a `sqlx` read of the overlay transaction mid-statement, and `ranked::run` then reads the same transaction. A vector store that fails after a load still costs one pool acquire timeout (5 s) per call, inside the 60 s deadline.
+
+With meaning seeds, the result also depends on the vector store and on the model load. The determinism rule of D11 holds only for a build without `embed`, or for an unchanged vector store with a loaded model.
 
 ### D9. Order and budget
 
@@ -138,7 +140,7 @@ Thus the serialized `nodes` and `edges` arrays together are at most `4 × budget
 
 ```json
 {
-  "seeds": [{"id": "…", "name": "stop", "score": 52}],
+  "seeds": [[0, 52]],
   "nodes": [{"id": "…", "name": "stop", "kind": "Method", "file": "src/watch.rs", "span": [10, 30]}],
   "edges": [[0, 3, "CALLS"]],
   "truncated": false,
@@ -146,7 +148,8 @@ Thus the serialized `nodes` and `edges` arrays together are at most `4 × budget
 }
 ```
 
-- `seeds` lists every seed with its score. It is outside the byte budget. It has at most 8 items.
+- `seeds` lists every seed as `[index into nodes, score]`. The fill adds the seeds first, so a seed that fits is in the head of `nodes`. A seed that the budget cut is `{id, name, score}`. Such seeds are the last items, and `truncated` is true. `seeds` is outside the byte budget. It has at most 8 items.
+- Pre-merge review: the first shape `{id, name, score}` repeated the 32-character id and the name of each seed, which `nodes` already holds. The index pair removes that repeat before the shape becomes a client contract.
 - `nodes` lists the selected nodes in candidate order.
 - `edges` lists each selected edge as `[from index, to index, kind]`, with indexes into `nodes`, sorted by `(from, to, kind)`. An index pair costs less than two 32-character ids.
 - `nodes` and `edges` are plain arrays and not `{items, truncated}` pages. Thus `tools::cap` never cuts them, and no index points past the list. The byte budget is far below `MAX_RESULT`.
@@ -220,6 +223,19 @@ The five changes of the group share these parts. Each change owns the rows that 
 - [`dfs` can fill the budget with one long chain] → The client chooses `dfs`. The default stays `bfs`.
 - [The constants come from one benchmark] → `findings.md` records them, so a later change can tune them on evidence.
 
+## Deviations
+
+The implementation follows this design with these changes. Each row gives the reason.
+
+| Deviation | Reason |
+|---|---|
+| `ranked.rs` owns the item shapes `node_item` and `edge_item` of D10, and `tools.rs` uses them. D1 gave all JSON to `tools.rs`. | The budget fill of D9 measures the serialized bytes of each item. One owner of the shape and of its size keeps the bound of D9 true. |
+| `query::Error` has a new variant `Arg`. `ranked::run` returns `question has no search words` with it. | The word split of D2 lives in `ranked.rs`, so only `ranked.rs` can see a question with no search words. |
+| When a walk level has more new nodes than the room under `WALK_NODES`, the walk keeps the nodes of that level by score (high first), then node id. | D6 sets the limit but not which nodes stay. This rule is deterministic and keeps the best nodes. |
+| `query` is the last row of `tools::list()`. | D1 does not name a place. The last row changes no position of an existing tool. |
+| `call_once` parses the arguments with `tools::query_ask` first, and asks for meaning hits only for a question with search words and a loaded semantic tool. | A bad call then gives the tool error of D12 and costs no semantic step (D8). |
+| Task 4.2 measures the time of the variant reads and of `counts()` through the wall time of the MCP calls. `query` holds both. `graph_status` holds the same `counts()`. | `GraphRead` has no timer. The wall time of the whole call is an upper bound of each part. |
+
 ## Review outcome
 
 Design review: no TLA+ model. `query` is a pure function of one read snapshot inside the existing `call_once` pipeline. It has no state across calls, no concurrency, no retry, and no write. TLC: not run (no state machine).
@@ -241,3 +257,15 @@ Cross-change outcomes:
 - add-multi-repo-graph D5: `query` becomes an `on_view` closure, and the `applied` gate moves with it (D8). The change that lands second does the merge.
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 5.1 adds the `query` line there.
 - Merge order: no change must merge before this change.
+
+## Pre-merge review
+
+The pre-merge review read `git diff main...gf/add-ranked-query`.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| Task 4.2 is open, and `findings.md` does not exist. The 500 ms trigger evidence is only in a hand-off. | major | Fixed. `findings.md` records the run, the hits, the tokens, and the timing. It states that no constant changed and that the Rust corpus does not test the walk. Task 4.2 is done. |
+| The meaning-seed step runs before the argument check, and a cold or down vector store makes each `query` wait for the model load or the acquire timeout. | minor | Fixed. `tools::query_ask` parses the arguments first. `call_once` uses meaning seeds only from a loaded tool, and `Tool::warm` starts the load in the background (D8). The timeout is discarded: a cancel can drop a `sqlx` read of the shared overlay transaction (D8). |
+| No test covers the embed glue in `call_once`, and CI does not build `embed`. | minor | Fixed for the tests: `tests/embed.rs` `mcp_query_meaning_seeds` covers a down store, a cold tool, and the meaning seeds of a loaded tool. The CI gap is recorded, not fixed: an `embed` job downloads the ONNX (Open Neural Network Exchange) runtime and belongs to a CI change. The gates of this change ran `clippy` and `tests/embed.rs` with `--features embed` on the local machine. |
+| `seeds` repeats the id and the name that `nodes` already holds. | minor | Fixed. `seeds` is `[index into nodes, score]`, and only a seed that the budget cut is `{id, name, score}` (D10). The spec, `docs/mcp-server.md`, the tool description, and `tests/serve.rs` follow. |
+| The test-path assert in `ranked_query_tool` passes when the node is absent, and the `dfs` check compares only lengths. | minor | Fixed. The assert uses `expect("tests stop is a seed")`. The `dfs` check compares the id sets. A new check covers a seed that the budget cut. |

@@ -8,6 +8,7 @@
 pub mod analysis;
 pub mod overlay;
 pub mod path;
+pub mod ranked;
 pub mod semantic;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +40,9 @@ pub enum Error {
     /// A node reference that names no node, or more than one
     /// (query-answer-economy D2).
     Ref(String),
+    /// A bad argument that only the tool semantics can see, such as a
+    /// question with no search words (add-ranked-query D12).
+    Arg(String),
 }
 
 impl fmt::Display for Error {
@@ -46,7 +50,7 @@ impl fmt::Display for Error {
         match self {
             Error::Read(e) => e.fmt(f),
             Error::UnknownNode(id) => write!(f, "unknown node {id}"),
-            Error::Ref(m) => f.write_str(m),
+            Error::Ref(m) | Error::Arg(m) => f.write_str(m),
         }
     }
 }

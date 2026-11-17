@@ -16,7 +16,7 @@ An MCP (Model Context Protocol) server gives programs and agents queries over th
 - **More than 150 languages.** Tree-sitter grammars parse them. `docs/port-status.md` lists each language.
 - **Calls that an import or a definition proves.** This works for Python, TypeScript, and JavaScript only. A call with no proof is a separate edge kind, so you can tell facts from guesses.
 - **Deterministic output.** The same source commit and the same giraph version give the same bytes. The fold of all deltas equals a full index.
-- **An MCP server with ten tools.** They give search, callers, callees, impact, the shortest path between two nodes, the graph of one file, the changes of one commit, and the history of one symbol. A build with the feature `embed` adds the tool `semantic_search`.
+- **An MCP server with thirteen tools.** They give search, callers, callees, impact, the shortest path between two nodes, hubs and dependency cycles, the graph of one file, the changes of one commit, the history of one symbol, and a small subgraph for a question in plain words. A build with the feature `embed` adds the tool `semantic_search`.
 - **Search by meaning.** An optional embedding store finds the nodes nearest to a text. It uses SQLite or Postgres. The release packages have default features only, so they lack the commands `embed` and `search`. Build from source with the feature `embed` to get them.
 - **Sharing.** `giraph push` and `giraph fetch` move a graph between clones. Each fetched tag passes a check first.
 - **Hooks and linked worktrees.** Four git hooks keep the graph current. Each linked worktree has its own state.
@@ -317,6 +317,7 @@ The server has these tools:
 | `cycles` | The dependency cycles: files that import each other (`level: "file"`, default) or symbols that call each other (`level: "symbol"`). A cycle is `{size, members}`, largest first. |
 | `commit_changes` | What one commit added, changed, and removed, by name and grouped by file. A function that only moved lines is a count, not a change. |
 | `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file, with the subject and the date of each commit. |
+| `query` | A small subgraph for a question in plain words, such as "how does the watcher stop". It finds the best matching functions, methods, classes, and variables by the words of the question, walks their proven edges, and stops at a token `budget` (default 2,000). No exact name is necessary, and the feature `embed` is not necessary. |
 | `semantic_search` | The nodes nearest in meaning to a text. Needs the feature `embed`. |
 
 `callers`, `callees`, and `impact` take one node reference. The reference is a node `id`, or a `qn` with the optional `file`, `kind`, and `line`. It can also be a `file` with `kind: "Module"` (the module of the file) or `kind: "File"` (the File node). A `qn` also matches as a suffix after a `.`, so the import path of a symbol works. `search_nodes`, `callers`, `callees`, and `impact` accept `shape: "brief"`. This gives the hits grouped by file, each hit as the name inside the file and its first line, with no ids. To ask about a hit, give its name as `qn`, its group as `file`, and its line as `line`. A tool call with an unknown argument name is an error.

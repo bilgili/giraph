@@ -161,7 +161,8 @@ fn handshake_tools_and_line_rules() {
             "hubs",
             "cycles",
             "commit_changes",
-            "history"
+            "history",
+            "query"
         ]
     );
 

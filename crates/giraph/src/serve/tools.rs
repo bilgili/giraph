@@ -12,7 +12,7 @@ use crate::graph::changes::Status;
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
 use crate::history::{self, CommitChanges};
 use crate::query::analysis;
-use crate::query::{self, FileGraph, Hit, Impact, Lookup, NodeInfo, NodeRef, Page, Search, Strength};
+use crate::query::{self, FileGraph, Hit, Impact, Lookup, NodeInfo, NodeRef, Page, Search, Strength, ranked};
 use crate::read::{Field, GraphRead, Match};
 
 /// A tool error: the MCP layer sends it as a result with `isError` (D12).
@@ -161,12 +161,61 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
                 &[],
             ),
         ),
+        (
+            "query",
+            "Answer a question in plain words with a small subgraph, no exact name needed. The words of question (lower case, split on non-alphanumeric characters and camel case, no stopwords, at most 8) score each Function, Method, Class, and Variable: exact name, name prefix, a word of a qn segment, substring of the qn, each weighted by how rare the word is; a node in a test path gets half unless the question says test. The best 5 are the seeds; the walk follows proven CALLS, READS, INHERITS, and IMPLEMENTS edges both ways up to depth, each step halving the score. nodes: {id, name, kind, file, span} in order (seeds by score, then mode bfs: by depth and score, or dfs: depth first under each seed) until budget tokens (4 bytes each) are used; edges: [from index, to index, kind] into nodes; seeds: [index into nodes, score], or {id, name, score} for a seed that the budget cut. Then ask about a node with callers, callees, or impact.",
+            obj(
+                json!({"question": {"type": "string"},
+                       "budget": {"type": "integer", "minimum": 1, "maximum": ranked::BUDGET_MAX, "default": ranked::BUDGET_DEFAULT},
+                       "depth": {"type": "integer", "minimum": 1, "maximum": ranked::DEPTH_MAX, "default": ranked::DEPTH_DEFAULT},
+                       "mode": {"enum": ["bfs", "dfs"], "default": "bfs"}}),
+                &["question"],
+            ),
+        ),
     ]
 }
 
 /// The default `limit` of `hubs` and `cycles` (add-hub-and-cycle-analysis D6).
 const HUBS_LIMIT_DEFAULT: usize = 10;
 const CYCLES_LIMIT_DEFAULT: usize = 50;
+/// The arguments of `query` (add-ranked-query D12). The server checks
+/// them before the meaning seeds (D8), so a bad call costs no semantic step.
+pub fn query_ask(args: &Map<String, Value>) -> Result<ranked::Ask> {
+    let question = need(args, "question")?;
+    let mode = match str_arg(args, "mode")?.as_deref() {
+        None | Some("bfs") => ranked::Mode::Bfs,
+        Some("dfs") => ranked::Mode::Dfs,
+        Some(v) => return Err(ToolError(format!("mode must be bfs or dfs: {v}"))),
+    };
+    Ok(ranked::Ask::new(
+        question,
+        usize_arg(args, "budget")?,
+        usize_arg(args, "depth")?,
+        mode,
+    ))
+}
+
+/// The tool `query` (add-ranked-query D1, D10): `extra` holds the meaning
+/// seeds of `semantic_search`, empty without the feature `embed` (D8).
+pub async fn query_tool<R: GraphRead>(r: &mut R, ask: &ranked::Ask, extra: &[NodeId]) -> Result<Value> {
+    let q = ranked::run(r, ask, extra).await?;
+    // D10: the fill adds the seeds first, so a seed is `[index into nodes,
+    // score]`; only a seed that the budget cut repeats its id and name.
+    let head = &q.nodes[..q.nodes.len().min(q.seeds.len())];
+    let seeds: Vec<Value> = q
+        .seeds
+        .iter()
+        .map(|(n, s)| match head.iter().position(|m| m.id == n.id) {
+            Some(i) => json!([i, s]),
+            None => json!({"id": n.id.to_string(), "name": n.name, "score": s}),
+        })
+        .collect();
+    // Plain arrays, not pages: `cap` never cuts them (D10).
+    Ok(
+        json!({"seeds": seeds, "nodes": q.nodes.iter().map(ranked::node_item).collect::<Vec<_>>(),
+              "edges": q.edges.iter().map(ranked::edge_item).collect::<Vec<_>>(), "truncated": q.truncated}),
+    )
+}
 
 /// The history tool (add-commit-changes-tool). It reads the graph repository
 /// through the fold cache, not the index store, so the server runs it apart.
@@ -987,6 +1036,7 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
             });
             Ok(json!({"cycles": cycles}))
         }
+        "query" => query_tool(r, &query_ask(args)?, &[]).await,
         other => Err(ToolError(format!("unknown tool {other}"))),
     }
 }

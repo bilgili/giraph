@@ -50,7 +50,9 @@ fn same_result_as_the_server_and_statuses() {
         .build()
         .unwrap();
     let want = rt.block_on(async {
-        let s = giraph::serve::Session::start(&src, None, None, None, giraph::serve::Writes::Local).await.unwrap();
+        let s = giraph::serve::Session::start(&src, None, None, None, giraph::serve::Writes::Local)
+            .await
+            .unwrap();
         let args: Map<String, Value> = json!({"query": "parse"}).as_object().unwrap().clone();
         s.call("search_nodes", &args).await.unwrap()
     });

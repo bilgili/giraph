@@ -21,6 +21,10 @@ pub struct Def {
     /// The type names that the type positions of the def name, in source
     /// order, each once (`signature-type-edges` D2). Not an upstream field.
     pub type_refs: Vec<String>,
+    /// The referenced table names of a SQL `Table` def, in source order,
+    /// each once (`add-schema-and-package-nodes` D3). Empty for other defs.
+    /// Not an upstream field.
+    pub references: Vec<String>,
     pub exported: bool,
     /// blake3 of the definition node text, first 16 bytes (D4 "body hash").
     pub body_hash: [u8; 16],
@@ -374,6 +378,23 @@ pub struct FileFacts {
     /// The Slang file exports names of other files: an `__exported import`,
     /// an `#include`, an `__include` (D4).
     pub slang_exports_open: bool,
+    /// The package of a manifest file (`add-schema-and-package-nodes` D4):
+    /// `None` for any other file and for a manifest without a package name.
+    pub package: Option<PackageFact>,
     /// `root.has_error()`; upstream `error_ranges` is dropped.
     pub parse_incomplete: bool,
+}
+
+/// The package that a manifest file names (`add-schema-and-package-nodes`
+/// D4). Not an upstream fact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageFact {
+    /// `cargo`, `go`, `maven`, `npm`, or `python` ([`crate::manifest::ecosystem`]).
+    pub ecosystem: &'static str,
+    /// The package name as written.
+    pub name: String,
+    /// The dependency names as written, sorted by
+    /// [`crate::manifest::package_key`], each key once: the first spelling
+    /// in source order survives.
+    pub deps: Vec<String>,
 }

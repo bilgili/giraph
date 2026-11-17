@@ -37,7 +37,10 @@ use std::io::{self, Read};
 
 use std::sync::Arc;
 
-use gg_extract::{FileFacts, Kind, ModuleView, NodeKey, QnCtx, Resolution, Resolved, kind_for_label, registry};
+use gg_extract::manifest::{self, MANIFEST_NAMES};
+use gg_extract::{
+    FileFacts, Kind, ModuleView, NodeKey, PackageFact, QnCtx, Resolution, Resolved, kind_for_label, registry,
+};
 
 use super::diff::diff;
 use super::model::{Delta, DeltaKind, Dep, Edge, EdgeKind, Graph, Hash16, Header, Node, NodeId, Target, trunc16};
@@ -102,12 +105,35 @@ pub fn engine() -> String {
     format!("giraph {}", env!("CARGO_PKG_VERSION"))
 }
 
+/// The engine passes of the builder that are no part of one plugin, by name,
+/// with their versions (`add-schema-and-package-nodes` D8). `packages`: the
+/// package index and the package rule.
+pub const PASSES: &[(&str, u32)] = &[("packages", 1)];
+
 /// Engine fingerprint (D3): the first 16 bytes of a blake3 hash over the
-/// engine version and the `gg-extract` inputs (grammar crate versions from
-/// `Cargo.lock`, and per plugin its name, extensions, version, resolver name,
-/// and resolver version). The inputs carry no path, host data, or time.
+/// engine version and [`fingerprint_inputs`]. The inputs carry no path, host
+/// data, or time.
 pub fn fingerprint() -> Hash16 {
-    fingerprint_of(&gg_extract::fingerprint_inputs())
+    fingerprint_of(&fingerprint_inputs())
+}
+
+/// The `gg-extract` inputs (grammar crate versions from `Cargo.lock`, per
+/// plugin its name, extensions, version, resolver name, and resolver
+/// version, the routing probe, the kinds, labels, and passes), then the
+/// builder lines of [`engine_inputs`].
+pub fn fingerprint_inputs() -> Vec<String> {
+    let mut v = gg_extract::fingerprint_inputs();
+    v.extend(engine_inputs(&EdgeKind::ALL, PASSES));
+    v
+}
+
+/// The engine-wide lines of the builder (D8): the edge list, then one line
+/// per pass in name order.
+pub fn engine_inputs(edges: &[EdgeKind], passes: &[(&str, u32)]) -> Vec<String> {
+    let edges: Vec<&str> = edges.iter().map(|k| k.as_str()).collect();
+    let mut out = vec![format!("edges {}", edges.join(","))];
+    out.extend(gg_extract::pass_lines(passes));
+    out
 }
 
 /// The fingerprint of an explicit input list; [`fingerprint`] for a plugin set.
@@ -147,6 +173,12 @@ fn file_key(path: &str) -> NodeKey {
 
 fn folder_key(dir: &str) -> NodeKey {
     NodeKey::new(Kind::Folder, dir, &gg_extract::fqn_folder(&QN, dir), "")
+}
+
+/// The key of the Package node of the manifest `path` (D5): its QN is the
+/// plain package name.
+fn package_key(path: &str, name: &str) -> NodeKey {
+    NodeKey::new(Kind::Package, path, name, "")
 }
 
 /// Accumulates nodes by key and merges collisions (D2).
@@ -194,12 +226,16 @@ impl Part {
 }
 
 /// The partition of one file (D2 partition rule) from its extracted facts.
-/// `dropped` counts labels without a kind (logged by the caller).
+/// `deps_targets` is parallel to the dependencies of `facts.package`: the
+/// Package node of a dependency, or `None` for a name target
+/// (`add-schema-and-package-nodes` D5; [`file_part`] computes it). `dropped`
+/// counts labels without a kind (logged by the caller).
 pub fn file_partition(
     path: &str,
     bytes: &[u8],
     facts: &FileFacts,
     res: &Resolution,
+    deps_targets: &[Option<NodeKey>],
     dropped: &mut BTreeMap<String, usize>,
 ) -> Graph {
     let mut p = Part::default();
@@ -224,11 +260,40 @@ pub fn file_partition(
         for t in &d.type_refs {
             p.edge(EdgeKind::TypeRef, &key, Target::Name(t.clone()));
         }
+        // `add-schema-and-package-nodes` D3: a foreign key is REFERENCES to
+        // the Table node of the one `Table` def of that name in this file,
+        // else to the name. Defs, not nodes: two defs of one name merge into
+        // one node, which proves nothing.
+        for t in &d.references {
+            let mut tables = facts
+                .defs
+                .iter()
+                .filter(|o| o.name == *t && kind_for_label(&o.label) == Some(Kind::Table));
+            let to = match (tables.next(), tables.next()) {
+                (Some(o), None) => Target::Node(key_id(&NodeKey::new(Kind::Table, path, &o.qn, &o.signature))),
+                _ => Target::Name(t.clone()),
+            };
+            p.edge(EdgeKind::References, &key, to);
+        }
         def_keys.push((key, d.parent.clone()));
     }
     let module_span = p.nodes.get(&module).map_or([1, 1], |n| n.span);
     p.add(file.clone(), basename(path), "File", module_span, hash16(bytes), false);
     p.edge(EdgeKind::Contains, &file, Target::Node(key_id(&module)));
+    // `add-schema-and-package-nodes` D5: the Package of a manifest, DEFINES
+    // from the Module, one DEPENDS_ON per dependency.
+    if let Some(pk) = &facts.package {
+        let key = package_key(path, &pk.name);
+        p.add(key.clone(), &pk.name, pk.ecosystem, module_span, hash16(bytes), true);
+        p.edge(EdgeKind::Defines, &module, Target::Node(key_id(&key)));
+        for (i, dep) in pk.deps.iter().enumerate() {
+            let to = match deps_targets.get(i).cloned().flatten() {
+                Some(t) => Target::Node(key_id(&t)),
+                None => Target::Name(dep.clone()),
+            };
+            p.edge(EdgeKind::DependsOn, &key, to);
+        }
+    }
 
     // Containment and the per-def edges.
     for (key, parent) in &def_keys {
@@ -303,10 +368,11 @@ pub fn file_partition(
     }
 
     // Enclosing node of a call or usage: the first Function/Method key with
-    // that QN (key order), else the Module.
+    // that QN (key order), then a Table or View key (a view reads a table:
+    // `add-schema-and-package-nodes` D3), else the Module.
     let mut by_qn: BTreeMap<&str, &NodeKey> = BTreeMap::new();
     for k in p.nodes.keys() {
-        if matches!(k.kind, Kind::Function | Kind::Method) {
+        if matches!(k.kind, Kind::Function | Kind::Method | Kind::Table | Kind::View) {
             by_qn.entry(k.qn.as_str()).or_insert(k);
         }
     }
@@ -389,6 +455,9 @@ struct Ctx<'t> {
     indexable: BTreeSet<String>,
     facts: BTreeMap<String, Option<Arc<FileFacts>>>,
     manifests: BTreeMap<String, Option<Arc<[u8]>>>,
+    /// The package index (D5): `(ecosystem, package key)` to the Package
+    /// keys of the tree domain. Filled by the first manifest partition.
+    packages: Option<BTreeMap<(&'static str, String), Vec<NodeKey>>>,
     dropped: BTreeMap<String, usize>,
     /// First I/O error a probe hit; the build fails with it.
     err: Option<io::Error>,
@@ -401,6 +470,7 @@ impl<'t> Ctx<'t> {
             indexable: files.iter().cloned().collect(),
             facts: BTreeMap::new(),
             manifests: BTreeMap::new(),
+            packages: None,
             dropped: BTreeMap::new(),
             err: None,
         }
@@ -434,6 +504,47 @@ impl<'t> Ctx<'t> {
         };
         self.facts.insert(path.to_owned(), f.clone());
         f
+    }
+
+    /// The package index of the tree domain (D5): every indexable manifest
+    /// path in sorted order, through the facts cache, into a `BTreeMap`.
+    fn fill_packages(&mut self) {
+        if self.packages.is_some() {
+            return;
+        }
+        let manifests: Vec<String> = self
+            .indexable
+            .iter()
+            .filter(|p| MANIFEST_NAMES.contains(&basename(p)))
+            .cloned()
+            .collect();
+        let mut index: BTreeMap<(&'static str, String), Vec<NodeKey>> = BTreeMap::new();
+        for path in manifests {
+            if let Some(pk) = self.facts(&path).and_then(|f| f.package.clone()) {
+                index
+                    .entry((pk.ecosystem, manifest::package_key(pk.ecosystem, &pk.name)))
+                    .or_default()
+                    .push(package_key(&path, &pk.name));
+            }
+        }
+        self.packages = Some(index);
+    }
+
+    /// The node target of each dependency of the manifest `path` (D5): the
+    /// one Package key of the index with its key, when that is not the
+    /// Package of `path`; else `None`, a name target.
+    fn deps_targets(&self, path: &str, pk: &PackageFact) -> Vec<Option<NodeKey>> {
+        let own = package_key(path, &pk.name);
+        let index = self.packages.as_ref().expect("package index is filled");
+        pk.deps
+            .iter()
+            .map(
+                |d| match index.get(&(pk.ecosystem, manifest::package_key(pk.ecosystem, d))) {
+                    Some(keys) if keys.len() == 1 && keys[0] != own => Some(keys[0].clone()),
+                    _ => None,
+                },
+            )
+            .collect()
     }
 
     fn log_dropped(&self) {
@@ -518,7 +629,17 @@ fn file_part(cx: &mut Ctx, path: &str) -> io::Result<Graph> {
     if let Some(e) = cx.err.take() {
         return Err(e);
     }
-    let mut g = file_partition(path, &bytes, &facts, &res, &mut cx.dropped);
+    let deps_targets = match &facts.package {
+        Some(pk) => {
+            cx.fill_packages();
+            if let Some(e) = cx.err.take() {
+                return Err(e);
+            }
+            cx.deps_targets(path, pk)
+        }
+        None => Vec::new(),
+    };
+    let mut g = file_partition(path, &bytes, &facts, &res, &deps_targets, &mut cx.dropped);
     g.deps = probes
         .into_iter()
         .filter(|p| p != path)
@@ -572,4 +693,50 @@ pub fn root_delta(tree: &dyn TreeView, source_sha: &str) -> io::Result<Delta> {
         },
         records: diff(&Graph::default(), &g),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `add-schema-and-package-nodes` D5: `file_partition` reads no `Ctx`;
+    /// a literal `deps_targets` gives the node and name targets in order.
+    #[test]
+    fn package_partition_with_literal_targets() {
+        let path = "app/Cargo.toml";
+        let bytes = b"[package]\nname = \"app\"\n[dependencies]\ncore = \"1\"\nserde = \"1\"\n";
+        let facts = gg_extract::extract(path, bytes, &QN).unwrap();
+        let pk = facts.package.clone().unwrap();
+        assert_eq!(pk.deps, ["core", "serde"]);
+        let core = package_key("core/Cargo.toml", "core");
+        let g = file_partition(
+            path,
+            bytes,
+            &facts,
+            &Resolution::default(),
+            &[Some(core.clone()), None],
+            &mut BTreeMap::new(),
+        );
+        let app = key_id(&package_key(path, "app"));
+        let n = &g.nodes[&app];
+        assert_eq!(
+            (n.kind, n.qn.as_str(), n.label.as_str(), n.exported),
+            (Kind::Package, "app", "cargo", true)
+        );
+        let deps: Vec<&Target> = g
+            .edges
+            .iter()
+            .filter(|e| e.kind == EdgeKind::DependsOn && e.from == app)
+            .map(|e| &e.to)
+            .collect();
+        assert_eq!(deps.len(), 2);
+        assert!(deps.contains(&&Target::Node(key_id(&core))));
+        assert!(deps.contains(&&Target::Name("serde".into())));
+        let module = key_id(&NodeKey::new(Kind::Module, path, &facts.module_qn, ""));
+        assert!(g.edges.contains(&Edge {
+            kind: EdgeKind::Defines,
+            from: module,
+            to: Target::Node(app)
+        }));
+    }
 }

@@ -100,7 +100,7 @@ The format rules:
 
 | File | Package name | Dependencies |
 |---|---|---|
-| `Cargo.toml` | `[package] name` | the keys of `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, and the same three tables under `[target.<cfg>]`, as inline tables or dotted tables. A `package = "<real>"` value replaces the key. |
+| `Cargo.toml` | `[package] name` | the keys of `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, and the same three tables under `[target.<cfg>]`, as inline tables or dotted tables. A `package = "<real>"` value replaces the key of its own table entry, so one key in two tables can name two packages. |
 | `package.json` | top-level `"name"` string | the keys of `dependencies`, `devDependencies`, `peerDependencies`, and `optionalDependencies` |
 | `pyproject.toml` | `[project] name`, else `[tool.poetry] name` | the PEP 508 name (the leading run of letters, digits, `.`, `_`, `-`) of each string of `[project] dependencies`, of each array of `[project.optional-dependencies]`, and of each array of `[dependency-groups]`; the keys of `[tool.poetry.dependencies]`, `[tool.poetry.dev-dependencies]`, and `[tool.poetry.group.<g>.dependencies]` except `python` |
 | `go.mod` | the `module` path | the module path of each `require` line, in a single line or a block |
@@ -113,6 +113,8 @@ Maven properties: a multi-module project names a sibling module as `${project.gr
 Discarded: hooks on the four rows (`toml`, `json`, `gomod`, `xml`), each with a version bump. The rule is one rule over five file names. Four hooks split one owner over four files, and the `json` and `toml` hooks would each need a basename switch.
 
 Discarded: a TOML or XML crate. The rows already parse the file, and the tree gives the lines.
+
+Untrusted bytes: the TOML walk does not recurse once per key segment. `toml_key` reads a `dotted_key` with an explicit stack, because tree-sitter-toml nests a `dotted_key` once per `.`. `toml_pairs` descends into an inline table only while the key path has fewer than 8 segments (`MAX_KEY_PATH`). No rule of this table reads a path longer than 6 segments (`tool.poetry.group.<g>.dependencies.<dep>`). The bound keeps the walk shallow and linear in the file bytes, and the result stays a function of the bytes.
 
 ### D5. Package nodes and the tree-wide package lookup in the builder
 
@@ -167,6 +169,7 @@ Open question 2 is decided: no. The Module of the manifest `DEFINES` the Package
 - The name-matched kinds of `impact` under `include_unproven` add `DEPENDS_ON` and `REFERENCES`. So a foreign key to a table of another file and a dependency on an ambiguous package name reach the node by name, only when the request names the kind (or `kinds` is empty).
 - `REFERENCES` uses the `callers` rule (`name_hit` and the language family), as before.
 - `DEPENDS_ON` uses its own rule in `query::impact`. The source Package node and the target Package node must have equal labels (the ecosystem). `gg_extract::manifest::package_key(label, to_name)` must equal `package_key(label, node.name)`. The rule has no `.` suffix match and no file family. Reason: `name_hit` accepts `zope.interface` for a Package named `interface`, and the `toml` family joins `Cargo.toml` and `pyproject.toml`. The callers rule would then join a Python `core` to a Cargo `core`, and would miss `Foo_Bar` against `foo-bar`.
+- The read of the `DEPENDS_ON` name edges (implementation deviation). The `edges_to_last` read matches the last segment (after the last `.`) byte for byte. A key of `cargo`, `go`, `npm`, or `maven` is the name as written, so equal keys have equal last segments, and that read is complete. A PEP 503 key can have a different last segment: `Foo_Bar`, `foo.bar`, and `foo-bar` have one key. So a frontier of Python Package nodes does not use `edges_to_last`. `impact` reads every Package node (`find_nodes`, at most 8,001), keeps the Python nodes, and reads their `DEPENDS_ON` edges (`edges_from`). The rule then decides as above. Both reads count against the one name budget. Reason: the last-segment read alone misses `Foo_Bar` for the Package `foo-bar`, which the rule must match. `impact` does these two reads once per call, at the first depth level with a Python frontier, and charges the edges to the name budget once. It keeps the edges with a name target and filters them at each level with the rule. Reason: a read per level charges the same edges again at each level, and a deep walk then runs out of budget with few matches.
 - `Strength::of` gives `None` for both new kinds, as for `IMPORTS`.
 - `name_class` (the `same_name` classes) gets `Table | View` → `[Table, View]` and `Package` → `[Package]`. The match is exhaustive, so the compiler finds it.
 - `callees` has no `kinds` argument. The spec delta names `impact` and `file_graph` only.
@@ -300,3 +303,12 @@ Cross-change items:
 Implementation model: Opus. The change crosses `gg-extract`, `graph::build`, `graph::affected`, the codec, both stores, and `query`. It must keep the fold equals full index invariant through the package rule and the fingerprint mechanism.
 
 Dependencies: none. This change merges first in the group, because it owns the D8 fingerprint mechanism.
+
+## Pre-merge review
+
+The pre-merge review of `git diff main...gf/add-schema-and-package-nodes` gave four findings. All four are fixed.
+
+1. Stack overflow in the TOML walk on untrusted bytes (blocker). Fixed: `toml_key` uses an explicit stack, and `toml_pairs` descends into an inline table only below `MAX_KEY_PATH` (8) segments (D4). This also removes the O(depth^2) prefix copies. The test `deep_toml_does_not_overflow` extracts a `Cargo.toml` and a `pyproject.toml` with 100,000 nested inline tables and 100,000 dotted key segments, in a dependency table and in an unrelated table.
+2. The Python `DEPENDS_ON` read is charged at each depth level (minor). Fixed: `impact` reads the Python Package nodes and their `DEPENDS_ON` edges once per call, charges the budget once, and keeps the name targets (D7). The test `python_package_read_once_per_call` walks depth 3 over 154 Python packages with 3,003 edges and checks `truncated` is false.
+3. A Cargo rename is kept per key, not per table entry (minor). Fixed: `cargo()` maps each table entry to its real name, and `sorted_deps` removes the duplicates (D4). The test `cargo_rename_per_table_entry` renames `foo` to `a` and to `b` in two tables. `manifest::VERSION` stays 1, because no binary with this pass has shipped.
+4. The fold property misses PEP 503 collisions, Maven siblings, and the size cap (minor). Fixed: `manifest_fold_equals_index` adds two `pyproject.toml` paths with one PEP 503 key in two spellings, and two `pom.xml` sibling paths. The test `fold_after_a_manifest_crosses_the_size_cap` grows `core/Cargo.toml` past `MAX_FILE_BYTES` and back. The dependent edge turns into a name target and back, and the fold equals the full index at each step.

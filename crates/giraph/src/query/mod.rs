@@ -185,6 +185,8 @@ fn name_class(k: Kind) -> &'static [Kind] {
         Kind::Function | Kind::Method => &[Kind::Function, Kind::Method],
         Kind::Class => &[Kind::Class],
         Kind::Variable => &[Kind::Variable],
+        Kind::Table | Kind::View => &[Kind::Table, Kind::View],
+        Kind::Package => &[Kind::Package],
         Kind::File | Kind::Folder | Kind::Module => &[],
     }
 }
@@ -612,21 +614,29 @@ pub async fn impact<R: GraphRead>(
     let mut found: Vec<(NodeId, usize)> = Vec::new();
     let mut truncated = false;
     // Name-targeted edges under `include_unproven`: the USAGE, INHERITS,
-    // IMPLEMENTS, and TYPE_REF that the request names (an unresolved callee or
-    // base, a Rust trait impl, a type name: `rust-qualified-calls-and-impls`
-    // D4, `signature-type-edges` D7), and USAGE for CALLS. An empty `kinds`
-    // reads every kind, as `edges_to` does.
+    // IMPLEMENTS, TYPE_REF, and REFERENCES that the request names (an
+    // unresolved callee or base, a Rust trait impl, a type name, a foreign
+    // key: `rust-qualified-calls-and-impls` D4, `signature-type-edges` D7,
+    // `add-schema-and-package-nodes` D7), and USAGE for CALLS. An empty
+    // `kinds` reads every kind, as `edges_to` does. DEPENDS_ON has its own
+    // read and rule ([`depends_hit`]).
+    let wanted = |k: EdgeKind| kinds.is_empty() || kinds.contains(&k);
     let by_name: Vec<EdgeKind> = [
         EdgeKind::Implements,
         EdgeKind::Inherits,
+        EdgeKind::References,
         EdgeKind::TypeRef,
         EdgeKind::Usage,
     ]
     .into_iter()
-    .filter(|k| kinds.is_empty() || kinds.contains(k) || (*k == EdgeKind::Usage && kinds.contains(&EdgeKind::Calls)))
+    .filter(|k| wanted(*k) || (*k == EdgeKind::Usage && kinds.contains(&EdgeKind::Calls)))
     .collect();
+    let by_package = wanted(EdgeKind::DependsOn);
     let mut budget = IMPACT_NAME_EDGES;
     let mut stop = false;
+    // The DEPENDS_ON name edges of every Python Package and their sources,
+    // read at the first level with a Python frontier (D7).
+    let mut py_deps: Option<(Vec<Edge>, BTreeMap<NodeId, Node>)> = None;
     for d in 1..=depth {
         if stop || frontier.is_empty() || found.len() >= IMPACT_MAX {
             break;
@@ -649,28 +659,92 @@ pub async fn impact<R: GraphRead>(
                 .flat_map(|(k, v)| v.iter().map(|(_, l)| (k.clone(), l.clone())))
                 .collect();
             let names: Vec<LastName> = names.into_iter().collect();
-            let mut u = r.edges_to_last(&names, &by_name, Some(budget + 1)).await?;
-            if u.len() > budget {
-                u.truncate(budget);
-                truncated = true;
-                stop = true;
-            }
-            budget -= u.len();
+            let mut walk = NameWalk {
+                budget: &mut budget,
+                truncated: &mut truncated,
+                stop: &mut stop,
+                seen: &seen,
+                next: &mut next,
+            };
             // The read keeps an edge for some name of its key; the source
             // node decides which frontier node it reaches (D4).
-            u.retain(|e| !seen.contains(&e.from) && !next.contains(&e.from));
-            let ids: Vec<NodeId> = u.iter().map(|e| e.from).collect::<BTreeSet<_>>().into_iter().collect();
-            let src: BTreeMap<NodeId, Node> = r.nodes(&ids).await?.into_iter().map(|n| (n.id, n)).collect();
-            for e in &u {
-                let Target::Name(to) = &e.to else { continue };
-                let lang = src.get(&e.from).map(Node::lang);
-                let hit = by_key.get(last_segment(to)).is_some_and(|v| {
+            walk.read(r, &names, &by_name, |e, src| {
+                let Target::Name(to) = &e.to else { return false };
+                let lang = src.map(Node::lang);
+                by_key.get(last_segment(to)).is_some_and(|v| {
                     v.iter().any(|(name, langs)| {
                         name_hit(&e.to, name) && crate::read::langs_admit(langs.as_deref(), || lang)
                     })
-                });
-                if hit {
-                    next.insert(e.from);
+                })
+            })
+            .await?;
+        }
+        // DEPENDS_ON by name (`add-schema-and-package-nodes` D7): any
+        // language, then the package rule decides. A non-Python key is the
+        // name as written, so equal keys have equal last segments and the
+        // last-name read is complete. A PEP 503 key can differ in its last
+        // segment (`Foo_Bar`, `foo.bar`, `foo-bar`), so a Python frontier
+        // reads the DEPENDS_ON edges of every Python Package node instead.
+        let packages: Vec<&Node> = frontier.iter().filter(|n| n.kind == Kind::Package).collect();
+        if include_unproven && by_package && !stop && !packages.is_empty() {
+            let hit = |e: &Edge, src: Option<&Node>| {
+                let Target::Name(to) = &e.to else { return false };
+                src.is_some_and(|s| packages.iter().any(|n| depends_hit(s, to, n)))
+            };
+            let (py, other): (Vec<&Node>, Vec<&Node>) = packages.iter().partition(|n| n.label == "python");
+            let names: Vec<LastName> = other
+                .iter()
+                .map(|n| (last_segment(&n.name).to_owned(), None))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let mut walk = NameWalk {
+                budget: &mut budget,
+                truncated: &mut truncated,
+                stop: &mut stop,
+                seen: &seen,
+                next: &mut next,
+            };
+            if !names.is_empty() {
+                let u = r
+                    .edges_to_last(&names, &[EdgeKind::DependsOn], Some(*walk.budget + 1))
+                    .await?;
+                walk.take(r, u, hit).await?;
+            }
+            if !py.is_empty() && !*walk.stop {
+                // Read once per call and charged once (D7); each level filters.
+                if py_deps.is_none() {
+                    let q = NodeQuery {
+                        text: String::new(),
+                        field: Field::Name,
+                        mode: Match::Prefix,
+                        kinds: vec![Kind::Package],
+                        file_prefix: None,
+                        exclude_langs: Vec::new(),
+                        limit: IMPACT_NAME_EDGES + 1,
+                    };
+                    let all = r.find_nodes(&q).await?;
+                    if all.len() > IMPACT_NAME_EDGES {
+                        *walk.truncated = true;
+                    }
+                    let src: BTreeMap<NodeId, Node> = all
+                        .into_iter()
+                        .filter(|n| n.label == "python")
+                        .map(|n| (n.id, n))
+                        .collect();
+                    let ids: Vec<NodeId> = src.keys().copied().collect();
+                    let mut u = r
+                        .edges_from(&ids, &[EdgeKind::DependsOn], Some(*walk.budget + 1))
+                        .await?;
+                    walk.charge(&mut u);
+                    u.retain(|e| matches!(e.to, Target::Name(_)));
+                    py_deps = Some((u, src));
+                }
+                let (u, src) = py_deps.as_ref().expect("read above");
+                for e in u {
+                    if !walk.seen.contains(&e.from) && hit(e, src.get(&e.from)) {
+                        walk.next.insert(e.from);
+                    }
                 }
             }
         }
@@ -693,6 +767,70 @@ pub async fn impact<R: GraphRead>(
         .filter_map(|(id, d)| nodes.get(&id).cloned().map(|n| (n, d)))
         .collect();
     Ok(Impact { hits, truncated })
+}
+
+/// Whether a DEPENDS_ON edge from `src` with the name `to` reaches the
+/// Package `n` (`add-schema-and-package-nodes` D7): both are Package nodes
+/// of one ecosystem (the label), and the package keys are equal. No `.`
+/// suffix rule: `zope.interface` is not the package `interface`.
+fn depends_hit(src: &Node, to: &str, n: &Node) -> bool {
+    use gg_extract::manifest::package_key;
+    src.kind == Kind::Package && src.label == n.label && package_key(&n.label, to) == package_key(&n.label, &n.name)
+}
+
+/// The shared state of the name reads of one `impact` level: one budget of
+/// [`IMPACT_NAME_EDGES`] over all reads and depths (unproven-match-scope D4).
+struct NameWalk<'a> {
+    budget: &'a mut usize,
+    truncated: &'a mut bool,
+    stop: &'a mut bool,
+    seen: &'a BTreeSet<NodeId>,
+    next: &'a mut BTreeSet<NodeId>,
+}
+
+impl NameWalk<'_> {
+    /// One `edges_to_last` read within the budget; each new source node that
+    /// `hit` admits (with the edge and the source node) joins the next level.
+    async fn read<R: GraphRead>(
+        &mut self,
+        r: &mut R,
+        names: &[LastName],
+        kinds: &[EdgeKind],
+        hit: impl Fn(&Edge, Option<&Node>) -> bool,
+    ) -> Result<()> {
+        let u = r.edges_to_last(names, kinds, Some(*self.budget + 1)).await?;
+        self.take(r, u, hit).await
+    }
+
+    /// Charges the edges `u` of one read (at most budget + 1) to the budget;
+    /// past it, `u` is cut and the walk stops, truncated.
+    fn charge(&mut self, u: &mut Vec<Edge>) {
+        if u.len() > *self.budget {
+            u.truncate(*self.budget);
+            *self.truncated = true;
+            *self.stop = true;
+        }
+        *self.budget -= u.len();
+    }
+
+    /// The edges `u` of one read (at most budget + 1) within the budget.
+    async fn take<R: GraphRead>(
+        &mut self,
+        r: &mut R,
+        mut u: Vec<Edge>,
+        hit: impl Fn(&Edge, Option<&Node>) -> bool,
+    ) -> Result<()> {
+        self.charge(&mut u);
+        u.retain(|e| !self.seen.contains(&e.from) && !self.next.contains(&e.from));
+        let ids: Vec<NodeId> = u.iter().map(|e| e.from).collect::<BTreeSet<_>>().into_iter().collect();
+        let src: BTreeMap<NodeId, Node> = r.nodes(&ids).await?.into_iter().map(|n| (n.id, n)).collect();
+        for e in &u {
+            if hit(e, src.get(&e.from)) {
+                self.next.insert(e.from);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

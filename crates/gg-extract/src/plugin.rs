@@ -450,10 +450,16 @@ pub fn routing_probe() -> Vec<String> {
         .collect()
 }
 
-/// Fingerprint inputs of the linked plugins, then the routing probe.
+/// Fingerprint inputs of the linked plugins, the routing probe, then the
+/// engine-wide lines: kinds, labels, and passes (`add-schema-and-package-nodes` D8).
 pub fn fingerprint_inputs() -> Vec<String> {
     let mut out = fingerprint_inputs_of(registry().plugins());
     out.extend(routing_probe().into_iter().map(|l| format!("route {l}")));
+    out.extend(crate::engine_inputs(
+        &crate::Kind::ALL,
+        crate::LABEL_KINDS,
+        crate::PASSES,
+    ));
     out
 }
 

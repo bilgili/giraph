@@ -48,9 +48,12 @@ pub struct ManifestRule {
 }
 
 /// Manifest rules of the linked resolvers: one per plugin with a resolver,
-/// in registry (name) order.
+/// in registry (name) order, then the package rule
+/// (`add-schema-and-package-nodes` D5): a changed manifest makes every
+/// manifest file affected, because each manifest partition reads the
+/// package index of the whole domain.
 pub fn manifest_rules() -> Vec<ManifestRule> {
-    gg_extract::registry()
+    let mut rules: Vec<ManifestRule> = gg_extract::registry()
         .plugins()
         .iter()
         .filter_map(|p| {
@@ -59,8 +62,16 @@ pub fn manifest_rules() -> Vec<ManifestRule> {
                 extensions: p.extensions(),
             })
         })
-        .collect()
+        .collect();
+    rules.push(PACKAGE_RULE);
+    rules
 }
+
+/// The package rule of [`manifest_rules`].
+pub const PACKAGE_RULE: ManifestRule = ManifestRule {
+    manifests: &gg_extract::manifest::MANIFEST_NAMES,
+    extensions: &gg_extract::manifest::MANIFEST_NAMES,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Affected {
@@ -184,6 +195,50 @@ mod tests {
     fn fingerprint_rule_is_all() {
         let a = affected(&Graph::default(), [0; 16], [1; 16], &changes(&[], &[]), &[], &[]);
         assert_eq!(a, Affected::All);
+    }
+
+    #[test]
+    fn package_rule_takes_every_manifest() {
+        let files: Vec<String> = [
+            "Cargo.toml",
+            "a/Cargo.toml",
+            "a/x.rs",
+            "b/package.json",
+            "c/go.mod",
+            "d/pom.xml",
+            "e/pyproject.toml",
+            "f/Cargo.lock",
+        ]
+        .map(String::from)
+        .to_vec();
+        let a = affected(
+            &Graph::default(),
+            [0; 16],
+            [0; 16],
+            &changes(&["a/Cargo.toml"], &[]),
+            &[PACKAGE_RULE],
+            &files,
+        );
+        assert_eq!(
+            keys(a),
+            [
+                "Cargo.toml",
+                "a/Cargo.toml",
+                "b/package.json",
+                "c/go.mod",
+                "d/pom.xml",
+                "e/pyproject.toml"
+            ]
+        );
+        let none = affected(
+            &Graph::default(),
+            [0; 16],
+            [0; 16],
+            &changes(&["a/x.rs"], &[]),
+            &[PACKAGE_RULE],
+            &files,
+        );
+        assert_eq!(keys(none), ["a/x.rs"]);
     }
 
     #[test]

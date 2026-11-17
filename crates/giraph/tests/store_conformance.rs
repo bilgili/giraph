@@ -27,11 +27,13 @@ proptest! {
 fn filters_and_rank_conform() {
     block_on(conformance::filters_and_rank(&MemStore::default()));
     block_on(conformance::missing_source_has_no_language(&MemStore::default()));
+    block_on(conformance::schema_and_package_kinds(&MemStore::default()));
     let tmp = tempfile::tempdir().unwrap();
     let store = sqlite_in(tmp.path());
     block_on(async {
         conformance::filters_and_rank(&store).await;
         conformance::missing_source_has_no_language(&store).await;
+        conformance::schema_and_package_kinds(&store).await;
         store.close().await;
     });
 }

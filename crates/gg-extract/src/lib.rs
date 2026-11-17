@@ -8,10 +8,11 @@
 //! Slice 1 contents (later slices add `Resolver`, `ModuleView`,
 //! `Resolution`, and `PLUGINS`):
 //!
-//! - [`Kind`]: the seven node kinds of the graph model (D2). Crosses the seam
+//! - [`Kind`]: the node kinds of the graph model (D2; `Table`, `View`, and
+//!   `Package` from `add-schema-and-package-nodes` D1). Crosses the seam
 //!   inside [`NodeKey`]; `graph` hashes `Kind::as_str()`.
 //! - [`kind_for_label`]: upstream label → [`Kind`] map (D2). `Interface`, `Enum`,
-//!   and `Type` fold to `Class`. Used by the extractor and the resolver, so both
+//!   and `Type` fold to `Class` ([`LABEL_KINDS`]). Used by the extractor and the resolver, so both
 //!   build equal keys.
 //! - [`normalize_sig`]: signature normalisation (D2). One owner, so the extractor
 //!   and the resolver can never disagree on a key.
@@ -51,6 +52,7 @@ pub mod facts;
 mod helpers;
 mod imports;
 mod lang;
+pub mod manifest;
 pub mod plugin;
 mod py_resolve;
 pub mod resolve;
@@ -65,8 +67,8 @@ mod unified;
 mod usages;
 
 pub use facts::{
-    Call, ClassSite, CommonJs, Def, EsNsFact, FileFacts, Impl, Import, PyBindingKind, PyNamespace, PyNsDefKind,
-    PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus, PyScopeBinding, Read, Usage,
+    Call, ClassSite, CommonJs, Def, EsNsFact, FileFacts, Impl, Import, PackageFact, PyBindingKind, PyNamespace,
+    PyNsDefKind, PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus, PyScopeBinding, Read, Usage,
 };
 pub use helpers::{fqn_compute, fqn_file, fqn_folder, fqn_module};
 pub use plugin::{
@@ -225,6 +227,7 @@ pub(crate) fn extract_with(
     if let Some(h) = spec.hooks.post_extract {
         h(&mut ctx);
     }
+    manifest::scan(&mut ctx);
     ctx.facts.parse_incomplete =
         coverage::parse_incomplete(root, src, &ctx.facts.defs, &ctx.macros, ctx.pp_line_map.as_deref());
     Ok(ctx.facts)
@@ -323,10 +326,13 @@ pub enum Kind {
     Function,
     Method,
     Variable,
+    Table,
+    View,
+    Package,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 10] = [
         Kind::File,
         Kind::Folder,
         Kind::Module,
@@ -334,6 +340,9 @@ impl Kind {
         Kind::Function,
         Kind::Method,
         Kind::Variable,
+        Kind::Table,
+        Kind::View,
+        Kind::Package,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -345,6 +354,9 @@ impl Kind {
             Kind::Function => "Function",
             Kind::Method => "Method",
             Kind::Variable => "Variable",
+            Kind::Table => "Table",
+            Kind::View => "View",
+            Kind::Package => "Package",
         }
     }
 
@@ -360,15 +372,51 @@ impl fmt::Display for Kind {
     }
 }
 
+/// The label aliases of [`kind_for_label`], in label byte order. A fingerprint
+/// input (`add-schema-and-package-nodes` D8), so a new alias changes the
+/// engine fingerprint with no extra step.
+pub const LABEL_KINDS: &[(&str, Kind)] = &[
+    ("Constant", Kind::Variable),
+    ("Enum", Kind::Class),
+    ("Field", Kind::Variable),
+    ("Interface", Kind::Class),
+    ("Struct", Kind::Class),
+    ("Type", Kind::Class),
+];
+
+/// The engine passes of `gg-extract` that are no part of one plugin, by
+/// name, with their versions (`add-schema-and-package-nodes` D8).
+pub const PASSES: &[(&str, u32)] = &[("manifest", manifest::VERSION)];
+
 /// Upstream definition label → node kind (design D2). `None`: the label does
 /// not become a node in v1 (the caller counts and logs it; PORTING.md lists
-/// the labels). `Struct` is a class; `Field` and `Constant` are variables.
+/// the labels). [`LABEL_KINDS`] first, then the kind of the same name.
 pub fn kind_for_label(label: &str) -> Option<Kind> {
-    match label {
-        "Interface" | "Enum" | "Type" | "Struct" => Some(Kind::Class),
-        "Field" | "Constant" => Some(Kind::Variable),
-        _ => Kind::parse(label),
-    }
+    LABEL_KINDS
+        .iter()
+        .find(|(l, _)| *l == label)
+        .map(|(_, k)| *k)
+        .or_else(|| Kind::parse(label))
+}
+
+/// The engine-wide fingerprint lines of `gg-extract` (D8): the kind list,
+/// the label map, and one line per pass in name order.
+pub fn engine_inputs(kinds: &[Kind], labels: &[(&str, Kind)], passes: &[(&str, u32)]) -> Vec<String> {
+    let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+    let labels: Vec<String> = labels.iter().map(|(l, k)| format!("{l}={k}")).collect();
+    let mut out = vec![
+        format!("kinds {}", kinds.join(",")),
+        format!("labels {}", labels.join(",")),
+    ];
+    out.extend(pass_lines(passes));
+    out
+}
+
+/// One `pass <name> v<version>` line per entry, in name order (D8).
+pub fn pass_lines(passes: &[(&str, u32)]) -> Vec<String> {
+    let mut v = passes.to_vec();
+    v.sort_unstable();
+    v.into_iter().map(|(n, ver)| format!("pass {n} v{ver}")).collect()
 }
 
 /// Replace each whitespace run with one space (design D2). An absent signature

@@ -61,6 +61,7 @@ pub(crate) fn new_def(ctx: &ExtractCtx, node: Node, label: &str, name: &str, qn:
         decorators: Vec::new(),
         return_type: None,
         type_refs: ctx.spec.hooks.type_refs.map_or_else(Vec::new, |h| h(ctx, node)),
+        references: Vec::new(),
         exported: ctx.is_exported(name),
         body_hash: body_hash(node, ctx.src),
     }

@@ -564,3 +564,122 @@ fn ac16_rename_in_dependency_replaces_calls_with_usage() {
 /// keep "fold equals full index".
 #[path = "incremental_js_tests.rs"]
 mod js;
+
+// ---- `add-schema-and-package-nodes` D5: the package rule ----
+
+const APP: &str = "[package]\nname = \"app\"\n[dependencies]\ncore = { path = \"../core\" }\nserde = \"1\"\n";
+const CORE: &str = "[package]\nname = \"core\"\n";
+
+#[test]
+fn fold_after_a_new_dependency() {
+    let old = tree(&[
+        (
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\n[dependencies]\nserde = \"1\"\n",
+        ),
+        ("core/Cargo.toml", CORE),
+    ]);
+    let new = tree(&[("app/Cargo.toml", APP), ("core/Cargo.toml", CORE)]);
+    let f = fold_step(&old, &new);
+    assert!(has(
+        &f.graph,
+        EdgeKind::DependsOn,
+        "app/Cargo.toml:app",
+        "core/Cargo.toml:core"
+    ));
+    assert!(has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:serde"));
+}
+
+#[test]
+fn fold_after_a_new_workspace_package() {
+    let old = tree(&[("app/Cargo.toml", APP)]);
+    let new = tree(&[("app/Cargo.toml", APP), ("core/Cargo.toml", CORE)]);
+    let mut f = fold([&decode(&encode(&root_delta(&MemTree(old.clone()), &sha(0)).unwrap())).unwrap()]).unwrap();
+    assert!(has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:core"));
+    advance(&mut f, 1, &old, &new, BTreeMap::new());
+    assert!(has(
+        &f.graph,
+        EdgeKind::DependsOn,
+        "app/Cargo.toml:app",
+        "core/Cargo.toml:core"
+    ));
+    assert!(!has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:core"));
+    // The delete turns the edge back into a name target.
+    advance(&mut f, 2, &new, &old, BTreeMap::new());
+    assert!(has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:core"));
+}
+
+const MANIFEST_PATHS: &[&str] = &[
+    "Cargo.toml",
+    "a/Cargo.toml",
+    "b/Cargo.toml",
+    "c/package.json",
+    "d/package.json",
+    "a/x.py",
+    "p/pyproject.toml",
+    "q/pyproject.toml",
+    "m/pom.xml",
+    "n/pom.xml",
+];
+const MANIFEST_BODIES: &[&str] = &[
+    "[package]\nname = \"core\"\n",
+    "[package]\nname = \"app\"\n[dependencies]\ncore = \"1\"\napp = \"1\"\n",
+    "[workspace]\nmembers = [\"a\"]\n",
+    "{\"name\": \"core\", \"dependencies\": {\"core\": \"1\", \"web\": \"1\"}}",
+    "{\"name\": \"web\", \"devDependencies\": {\"core\": \"1\"}}",
+    "def f():\n    pass\n",
+    // Two spellings of one PEP 503 key, across files.
+    "[project]\nname = \"Foo_Bar\"\ndependencies = [\"foo.bar\", \"svc\"]\n",
+    "[project]\nname = \"svc\"\ndependencies = [\"foo-bar>=1\"]\n",
+    // Maven siblings: `g:app` depends on `g:core`.
+    "<project><groupId>g</groupId><artifactId>core</artifactId></project>",
+    "<project><groupId>g</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>core</artifactId></dependency></dependencies></project>",
+];
+
+/// A manifest that grows past the size cap (`skipped:size`) leaves the
+/// package lookup: its dependents turn into name targets, in the fold and in
+/// the full index alike, and back when it shrinks.
+#[test]
+fn fold_after_a_manifest_crosses_the_size_cap() {
+    let big = format!("{CORE}#{}\n", "x".repeat(super::build::MAX_FILE_BYTES));
+    let small = tree(&[("app/Cargo.toml", APP), ("core/Cargo.toml", CORE)]);
+    let large = tree(&[("app/Cargo.toml", APP), ("core/Cargo.toml", big.as_str())]);
+    let mut f = fold([&decode(&encode(&root_delta(&MemTree(small.clone()), &sha(0)).unwrap())).unwrap()]).unwrap();
+    assert!(has(
+        &f.graph,
+        EdgeKind::DependsOn,
+        "app/Cargo.toml:app",
+        "core/Cargo.toml:core"
+    ));
+    advance(&mut f, 1, &small, &large, BTreeMap::new());
+    assert!(has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:core"));
+    advance(&mut f, 2, &large, &small, BTreeMap::new());
+    assert!(has(
+        &f.graph,
+        EdgeKind::DependsOn,
+        "app/Cargo.toml:app",
+        "core/Cargo.toml:core"
+    ));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// The package rule as a property: manifests that appear, change their
+    /// name, and disappear keep the fold equal to the full index.
+    #[test]
+    fn manifest_fold_equals_index(
+        init in prop::collection::vec(op_in(MANIFEST_PATHS.len(), MANIFEST_BODIES.len()), 0..6),
+        commits in prop::collection::vec(prop::collection::vec(op_in(MANIFEST_PATHS.len(), MANIFEST_BODIES.len()), 1..3), 1..6),
+    ) {
+        let mut tree = BTreeMap::new();
+        step_in(&mut tree, &init, MANIFEST_PATHS, MANIFEST_BODIES);
+        let root = root_delta(&MemTree(tree.clone()), &sha(0)).unwrap();
+        let mut f = fold([&decode(&encode(&root)).unwrap()]).unwrap();
+        for (i, ops) in commits.iter().enumerate() {
+            let old = tree.clone();
+            let renames = step_in(&mut tree, ops, MANIFEST_PATHS, MANIFEST_BODIES);
+            advance(&mut f, i + 1, &old, &tree, renames);
+        }
+    }
+}

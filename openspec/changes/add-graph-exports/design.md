@@ -143,7 +143,7 @@ The data object (compact arrays, to keep the file small):
  "edges": [[from_index, to_index, edge_kind_index, proven 1 | unproven 0 | none 2], ...],
  "folder_cap": 5000,
  "folders": [[path, node_count], ...],
- "folder_edges": [[from_folder, to_folder, proven_count, unproven_count], ...]}
+ "folder_edges": [[from_folder, to_folder, proven_count, unproven_count, other_count], ...]}
 ```
 
 The size rule lives in Rust, so a unit test can check it: `view` is `folders` when the output has more than 5,000 nodes (the `Name` nodes count), else `symbols`. The folder of a node is the directory of its `file` (`.` for the root). The folder of a `Name` node is `(names)`. `folders` and `folder_edges` are in byte order of the path. `folder_cap` is the most nodes that an open folder draws. Rust writes it next to the 5,000-node view rule, so one place owns both numbers.
@@ -252,3 +252,16 @@ Cross-change findings:
 | Edge strength has no single owner | Fixed here: `Strength::of` is the one owner, and its `match` is exhaustive. `add-shortest-path-tool` D6 already uses it. `add-hub-and-cycle-analysis` calls resolved `IMPORTS` and `INHERITS` proven. That text is outside this change directory, and that change must take its strength from `Strength::of`. |
 | The status-2 rule needs one owner | D6 owns the `usage: ` rule. The first change that lands adds it. |
 | Atomic file writes | D6 uses `platform::write_atomic`, shared with `add-agent-install` D6. |
+
+## Pre-merge review
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| `write_atomic` opens a predictable temporary path and follows a planted symlink; two runs share one inode | major | Fixed in the helper. It now creates `<dest>.giraph-tmp.<pid>.<n>` with `create_new` (O_EXCL) and retries on `AlreadyExists`. Two unit tests: a planted symlink leaves its target unchanged; two concurrent fills leave one whole output. |
+| `run` buffers the whole output | minor | Fixed. `-o` streams through `write_atomic`; stdout streams through the locked handle. A failed fill (a bad `--node`) removes the temporary file, so no file remains. |
+| The spec and the D5 block disagree with the code | minor | Fixed. The spec states the mermaid `--path` seed rule, the `Name` node rule, and the mermaid node fields. The D5 block shows five `folder_edges` numbers. |
+| Strength is encoded by string matches with `_` arms | minor | Fixed. `html.rs` has one exhaustive `slot(Option<Strength>)`; mermaid compares `e.strength` to `Strength::Unproven`. |
+| Missing CLI tests for the D6 and D4 rules | minor | Fixed. New CLI tests: refusal under `<graph>.worktrees/`, refusal through a symlinked parent, a successful `mermaid --node`, `--kinds Nope` and `--path` with `--node` give status 2, and no temporary file remains. The strength test uses an explicit table. |
+| `WorkingDelta::write_atomic` is a second atomic-write owner | minor | Dismissed for this change (the reviewer marked it non-blocking). It has a fixed in-repo path, a size check, and a different failure contract. Route it through `platform::write_atomic` in a follow-up change. |
+| Doc errors | minor | Fixed. "cut" wording, the mermaid `--path` text, the README `--node` option, and the CHANGELOG now names the `giraph search` status change. |
+| Task 4.2 (browser check) is open | minor | Not done here: no real browser run in this review. Task 4.2 stays open and its text lists the checks. Run it before `openspec archive`. |

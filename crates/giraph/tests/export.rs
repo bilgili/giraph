@@ -23,6 +23,15 @@ fn run(e: &Env, src: &std::path::Path, args: &[&str]) -> std::process::Output {
     e.giraph(src, &a, &[])
 }
 
+fn assert_no_tmp(dir: &std::path::Path) {
+    let left: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|d| d.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".giraph-tmp"))
+        .collect();
+    assert!(left.is_empty(), "temporary files left: {left:?}");
+}
+
 #[test]
 fn every_format_is_deterministic_and_marks_strength() {
     let e = Env::new();
@@ -92,12 +101,63 @@ fn the_graph_repository_is_untouched_and_o_is_guarded() {
             .success()
     );
     assert_eq!(fs::read(&out).unwrap(), run(&e, &src, &["graphml"]).stdout);
-    assert!(!src.join("out.graphml.giraph-tmp").exists());
+    assert_no_tmp(&src);
     let bad = graph.join("out.json");
     let o = run(&e, &src, &["json", "-o", bad.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     assert!(!bad.exists());
+    assert_no_tmp(&graph);
     assert_eq!(before, state(&graph));
+}
+
+#[test]
+fn o_is_refused_under_the_worktrees_dir_and_through_a_symlinked_parent() {
+    let e = Env::new();
+    let (src, graph) = fixture(&e);
+    // `<graph>.worktrees/`
+    let mut w = graph.as_os_str().to_owned();
+    w.push(".worktrees");
+    let w = std::path::PathBuf::from(w);
+    fs::create_dir_all(&w).unwrap();
+    let target = w.join("out.json");
+    let o = run(&e, &src, &["json", "-o", target.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!target.exists());
+    assert_no_tmp(&w);
+    // A symlinked parent that points into the graph repository.
+    let link = src.join("into-graph");
+    std::os::unix::fs::symlink(&graph, &link).unwrap();
+    let via = link.join("out.json");
+    let o = run(&e, &src, &["json", "-o", via.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!graph.join("out.json").exists());
+    assert_no_tmp(&graph);
+}
+
+#[test]
+fn mermaid_node_succeeds_and_bad_selectors_give_status_2() {
+    let e = Env::new();
+    let (src, _) = fixture(&e);
+    let v: serde_json::Value = serde_json::from_slice(&run(&e, &src, &["json"]).stdout).unwrap();
+    let id = v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "f")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let m = run(&e, &src, &["mermaid", "--node", &id]);
+    assert!(m.status.success(), "{}", String::from_utf8_lossy(&m.stderr));
+    assert!(String::from_utf8(m.stdout).unwrap().starts_with("flowchart LR\n"));
+    assert_eq!(run(&e, &src, &["json", "--kinds", "Nope"]).status.code(), Some(2));
+    assert_eq!(
+        run(&e, &src, &["mermaid", "--path", "a.py", "--node", &id])
+            .status
+            .code(),
+        Some(2)
+    );
 }
 
 #[test]

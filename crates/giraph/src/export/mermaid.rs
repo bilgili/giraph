@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use crate::graph::model::EdgeKind;
+use crate::query::Strength;
 
 use super::{Export, NAME_KIND};
 
@@ -67,7 +68,7 @@ pub fn write(x: &Export, seeds: &[usize], w: &mut dyn Write) -> io::Result<()> {
         writeln!(w, "  n{i}[\"{}\"]", esc(&x.nodes[i].qn))?;
     }
     for e in shown {
-        let arrow = if e.strength_text() == Some("unproven") {
+        let arrow = if e.strength == Some(Strength::Unproven) {
             "-.->"
         } else {
             "-->"

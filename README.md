@@ -206,7 +206,7 @@ This section is a short overview. `docs/cli.md` describes every command, option,
 | `giraph embed [--rev <rev>] [--model <name>] [--vectors <url>]` | Embeds the nodes of a graph. Needs the feature `embed`. |
 | `giraph embed --queue` | Embeds the commits that the hooks queued. Needs the feature `embed`. |
 | `giraph search <text> [--rev <rev>] [--k <n>]` | Prints the nodes nearest in meaning to `<text>`. Needs the feature `embed`. |
-| `giraph export <format> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>]` | Writes the graph of a commit as `json`, `graphml`, `cypher`, `mermaid`, or an offline `html` page. See `docs/cli.md`. |
+| `giraph export <format> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]` | Writes the graph of a commit as `json`, `graphml`, `cypher`, `mermaid`, or an offline `html` page. See `docs/cli.md`. |
 | `giraph hook <name>` | Runs one hook. Git calls it. You do not run it. |
 
 ## The graph repository

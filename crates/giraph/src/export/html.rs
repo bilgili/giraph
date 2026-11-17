@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::{Export, Meta, folder_of};
 use crate::graph::model::EdgeKind;
+use crate::query::Strength;
 
 const TEMPLATE: &str = include_str!("../../assets/export.html");
 const PLACEHOLDER: &str = "__GIRAPH_DATA__";
@@ -16,6 +17,19 @@ const PLACEHOLDER: &str = "__GIRAPH_DATA__";
 pub const FOLDER_VIEW_ABOVE: usize = 5_000;
 /// The most nodes that an open folder draws. Same number, one owner.
 pub const FOLDER_CAP: usize = FOLDER_VIEW_ABOVE;
+
+/// The one place that maps a strength to a slot: proven 0, unproven 1, none 2.
+/// No `_` arm: a new `Strength` must choose a slot here.
+fn slot(s: Option<Strength>) -> usize {
+    match s {
+        Some(Strength::Proven) => 0,
+        Some(Strength::Unproven) => 1,
+        None => 2,
+    }
+}
+
+/// The page code of an edge by slot: proven 1, unproven 0, none 2.
+const EDGE_CODE: [u8; 3] = [1, 0, 2];
 
 fn kinds_of(x: &Export) -> Vec<&'static str> {
     let mut k: Vec<&'static str> = x.nodes.iter().map(|n| n.kind).collect();
@@ -49,11 +63,6 @@ pub fn data(x: &Export, m: &Meta) -> Value {
             json!([n.id, k, n.name, n.qn, n.file, n.span[0], n.span[1], f])
         })
         .collect();
-    let strength = |s: Option<&str>| match s {
-        Some("proven") => 1,
-        Some("unproven") => 0,
-        _ => 2,
-    };
     let edges: Vec<Value> = x
         .edges
         .iter()
@@ -62,18 +71,13 @@ pub fn data(x: &Export, m: &Meta) -> Value {
                 .iter()
                 .position(|k| *k == e.kind)
                 .expect("edge kind listed");
-            json!([e.from, e.to, k, strength(e.strength_text())])
+            json!([e.from, e.to, k, EDGE_CODE[slot(e.strength)]])
         })
         .collect();
     // [from, to, proven, unproven, other] per folder pair.
     let mut pairs: BTreeMap<(usize, usize), [u32; 3]> = BTreeMap::new();
     for e in &x.edges {
-        let slot = match e.strength_text() {
-            Some("proven") => 0,
-            Some("unproven") => 1,
-            _ => 2,
-        };
-        pairs.entry((node_folder[e.from], node_folder[e.to])).or_default()[slot] += 1;
+        pairs.entry((node_folder[e.from], node_folder[e.to])).or_default()[slot(e.strength)] += 1;
     }
     json!({
         "source": m.source,

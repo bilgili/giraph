@@ -295,17 +295,10 @@ pub fn run(repo: &GraphRepo, o: &Options) -> Result<(), String> {
     }
     let (x, m) = load(repo, o)?;
     match &o.out {
-        Some(f) => {
-            // Check the content before the file exists (a bad `--node` leaves no file).
-            let mut buf = Vec::new();
-            write(o, &x, &m, &mut buf)?;
-            crate::platform::write_atomic(f, |w| w.write_all(&buf)).map_err(|e| format!("{}: {e}", f.display()))
-        }
-        None => {
-            let mut buf = Vec::new();
-            write(o, &x, &m, &mut buf)?;
-            io::stdout().lock().write_all(&buf).map_err(|e| e.to_string())
-        }
+        // A failed fill (a bad `--node`) removes the temporary file, so no file remains.
+        Some(f) => crate::platform::write_atomic(f, |w| write(o, &x, &m, w).map_err(io::Error::other))
+            .map_err(|e| format!("{}: {e}", f.display())),
+        None => write(o, &x, &m, &mut io::stdout().lock()),
     }
 }
 
@@ -494,14 +487,20 @@ mod tests {
 
     #[test]
     fn strength_of_every_edge_kind() {
+        // An explicit table: a new kind fails the count until it is listed.
+        let table = [
+            (EdgeKind::Calls, Some(Strength::Proven)),
+            (EdgeKind::Reads, Some(Strength::Proven)),
+            (EdgeKind::Usage, Some(Strength::Unproven)),
+        ];
         for k in EdgeKind::ALL {
-            let want = match k {
-                EdgeKind::Calls | EdgeKind::Reads => Some(Strength::Proven),
-                EdgeKind::Usage => Some(Strength::Unproven),
-                _ => None,
-            };
+            let want = table.iter().find(|(t, _)| *t == k).and_then(|(_, s)| *s);
             assert_eq!(Strength::of(k), want, "{k:?}");
         }
+        assert_eq!(
+            table.len(),
+            EdgeKind::ALL.iter().filter(|k| Strength::of(**k).is_some()).count()
+        );
     }
 
     #[test]

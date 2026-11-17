@@ -8,6 +8,7 @@ pub mod build;
 pub mod cache;
 pub mod changes;
 pub mod codec;
+pub mod community;
 pub mod diff;
 pub mod fold;
 pub mod lineage;

@@ -336,3 +336,30 @@ An ad-hoc run (scratchpad only) shows that `NoStaleEviction` stays violated with
 **Findings dismissed:** none.
 
 **Cross-change items.** `add-http-mcp-transport` shares one `Session` per project, so the gate is necessary. Whichever change lands second adds `communities`, `get_community`, and `bridges` to `crates/giraph/assets/tools.md`, and the SKILL.md row "parts of the code" of `add-agent-install`.
+
+## Implementation notes
+
+The implementation follows D1 to D12. These notes record the choices that the design did not fix, and one clarification.
+
+- **The level cap (D3).** When the run reaches 32 levels, each aggregate of the last refinement is one community. The start partition of a next level can hold a community that is not connected. A refined aggregate is always connected, so the spec rule "connected communities" holds at the cap too.
+- **The edge strength (D8).** An edge item of `get_community` and of `bridges` also has `strength` (`proven` for `CALLS` and `READS`), by `query::Strength::of`. The field is the same as in the other tools. No other field changes.
+- **The route (D6).** `add-multi-repo-graph` has not landed, so `Server::on_view` does not exist. The committed-only route is in `Server::call_once`. `call_once` takes the key once from `self.base()`, runs the memo step and the gate step before `read_at`, and passes the key to `Server::communities`. The corrupt-store retry of `Server::call` runs `call_once` again, so the gate step runs again (D6). Task 3.1a applies when `add-multi-repo-graph` lands.
+- **The test counter (D7).** `Server` counts the `detect` runs only with the feature `test-seams`. `Session::detect_runs` reads the count.
+- **The skill map (task 4.2).** The skill of `add-agent-install` includes `crates/giraph/assets/tools.md`. So the lines of `communities`, `get_community`, and `bridges` in that file are also the rows of the skill. The `communities` line answers "what are the parts of the code?".
+- **No store table (D7).** The server keeps the memo in memory only, as D7 says.
+
+## D9 measurement
+
+The corpus `bench-python-corpus` is not in this checkout. So the measurement uses the synthetic graph of `add-hub-and-cycle-analysis` (its D8): 200,000 `Function` nodes and 600,000 `CALLS` links. The ignored test `d9_measure` in `graph/community/tests.rs` runs `detect` on a release build (`cargo test --release -p giraph --lib d9_measure -- --ignored --nocapture`).
+
+| Measurement | Result | Line |
+|---|---|---|
+| `detect`, 200,000 nodes, 600,000 links | 1.15 s (26 communities, 270,270 bridges) | — |
+| `Projection::new` on the same graph (`add-hub-and-cycle-analysis` D8) | 0.41 s | — |
+| Load and `detect` together, without the store read | about 1.6 s | at most 3 s: holds |
+| Cold `giraph q communities`, a clone of this repository (13,606 nodes, 60,954 edges, `sqlite:`, warm slot) | 0.16 s for the whole process | — |
+| Cold `giraph q bridges`, the same clone | 0.16 s for the whole process | — |
+
+The synthetic graph has no structure, so `detect` makes many passes and gives many bridges. A real graph has fewer bridges. Two `giraph q communities` processes on the clone gave byte-identical output.
+
+The store read of the loader is not in the numbers for 200,000 nodes. On the clone, the whole cold process takes 0.16 s, far below the load line (6 s, 1/10 of `DEADLINE`). The design state of D9 is measured for the synthetic graph and the giraph repository. Measure the store read again on `bench-python-corpus` when that corpus is in the checkout. Use the upgrade path of D7 when the load line fails there.

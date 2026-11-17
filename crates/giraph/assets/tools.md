@@ -12,6 +12,9 @@ Ask the graph before you read files or run Grep. Each line names a tool and the 
 - `file_graph`: what does this file or folder define, and what links to it?
 - `hubs`: which symbols do most others depend on?
 - `cycles`: which files import each other, or which symbols call each other, in a cycle?
+- `communities`: what are the parts of the code?
+- `get_community`: which symbols make up this part, and how do they link?
+- `bridges`: which edges join two parts of the code?
 - `commit_changes`: what did commit Z change, by symbol name?
 - `history`: which commits changed X, and when did it first appear?
 - `query`: which small subgraph answers this question in plain words?

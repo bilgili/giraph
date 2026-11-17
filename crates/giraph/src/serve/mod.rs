@@ -36,9 +36,11 @@ use crate::query::overlay::Overlay;
 use crate::read::{Error as ReadError, GraphRead};
 use crate::repo::GraphRepo;
 use crate::repo::tree::GitTree;
+use crate::store::any::AnyRead;
 use crate::store::url::{ConnectOptions, StoreUrl, select};
 use crate::store::{AnyStore, IndexStore, ReadTxn, SlotKey, connect};
 use crate::view::{Base, Skip, ViewCache, WorkingCache};
+use tokio::sync::OwnedMutexGuard;
 use tools::ToolError;
 
 /// The git config key of the index store URL (D6).
@@ -469,7 +471,8 @@ impl Server {
 
     /// Runs tool `name` with `args` on the current view (D3, D4, D8): the
     /// result object with its `view` block, or a tool error. A corrupt store
-    /// file makes the slot rebuild and the call run once more (codex 5).
+    /// file makes the slot rebuild and the call run once more (codex 5);
+    /// [`Server::on_view`] owns that retry.
     pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
         // query-answer-economy D1: the one check of the tool name and the
         // argument names, before any tool runs.
@@ -487,14 +490,7 @@ impl Server {
             docs::DOC_SEARCH => return self.doc_search(args).await,
             _ => {}
         }
-        let out = match self.call_once(name, args).await {
-            Err(e) if e.0.contains(crate::store::CORRUPT) => {
-                log(format_args!("{}; rebuilding slot {}", e.0, self.slot.worktree));
-                self.store.mark_corrupt(&self.slot).await;
-                self.call_once(name, args).await
-            }
-            other => other,
-        }?;
+        let out = self.call_once(name, args).await?;
         // add-work-memory D4: the append runs once, after the retry, so no
         // store error runs it twice. It runs on the blocking pool and
         // outlives a deadline or a cancel: the append is at least once.
@@ -708,42 +704,39 @@ impl Server {
         Ok(out)
     }
 
-    async fn call_once(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
-        // Test seam (cancel, deadline, and ping-during-call tests): live
-        // only in builds with the `test-seams` feature.
-        #[cfg(feature = "test-seams")]
-        if let Some(ms) = std::env::var("GIRAPH_MCP_PAUSE_MS").ok().and_then(|v| v.parse().ok()) {
-            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    /// The one owner of the pipeline of one view (add-multi-repo-graph D5):
+    /// the view, the gate step of a committed-only call, the step of `op`
+    /// before the read transaction (as the document side of
+    /// add-document-ingest D9), the slot advance, the working overlay, the
+    /// validator, `op`, and the view block. A corrupt store makes the slot
+    /// rebuild and every step run once more, so `op` gives its result only
+    /// as its return value.
+    pub(crate) async fn on_view<O: ViewOp>(&self, opts: ViewOpts, op: &O) -> Result<(O::Out, Value), ToolError> {
+        match self.view_attempt(opts, op).await {
+            Err(e) if e.0.contains(crate::store::CORRUPT) => {
+                log(format_args!("{}; rebuilding slot {}", e.0, self.slot.worktree));
+                self.store.mark_corrupt(&self.slot).await;
+                self.view_attempt(opts, op).await
+            }
+            other => other,
         }
-        // Test seam (add-cli-queries D4 step 9, D10): a pause inside a
-        // blocking task, so a deadline test fails if the process waits for
-        // the blocking pool at exit. Live only with `test-seams`.
-        #[cfg(feature = "test-seams")]
-        if let Some(ms) = std::env::var("GIRAPH_MCP_BLOCK_MS").ok().and_then(|v| v.parse().ok()) {
-            let _ = tokio::task::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
-        }
-        // add-community-detection D6, D7: a committed-only tool gets no
+    }
+
+    /// One attempt of [`Server::on_view`].
+    async fn view_attempt<O: ViewOp>(&self, opts: ViewOpts, op: &O) -> Result<(O::Out, Value), ToolError> {
+        // add-community-detection D6, D7: a committed-only call gets no
         // working overlay. The key is the graph commit that `read_at` pins,
         // taken once; the gate comes before `read_at`, so a call that waits
         // holds no reader connection.
-        let committed = tools::COMMITTED_ONLY.contains(&name);
         let base = self.base().await?;
-        let known = match committed {
-            true => Some(self.memo_or_gate(&base.graph_rev).await),
+        let guard = match opts.committed_only {
+            true => match self.memo_or_gate(&base.graph_rev).await {
+                Known::Hit(_) => None,
+                Known::Miss(gate) => Some(gate),
+            },
             false => None,
         };
-        // add-document-ingest D9: the document side before the read transaction.
-        let doc_snap = match name {
-            docs::DOC_LINKS => {
-                let (arg, limit) = docs::links_args(args)?;
-                let key = match &arg {
-                    docs::LinksArg::Concept(k) => Some(k.clone()),
-                    docs::LinksArg::Node(_) => None,
-                };
-                Some((self.doc_snapshot(&base, key).await?, arg, limit))
-            }
-            _ => None,
-        };
+        let prepared = op.prep(&base).await?;
         let mut txn = advance::read_at(
             &self.store,
             &self.slot,
@@ -758,74 +751,143 @@ impl Server {
             e => ToolError(e.to_string()),
         })?;
         let fold_fp = txn.rev().map(|r| r.fingerprint);
-        let (w, mut working) = match committed {
-            true => (Records::default(), "ignored".to_owned()),
+        let (mut applied, mut working) = match opts.committed_only {
+            true => (None, "ignored".to_owned()),
             false => match self.working(&base).await {
-                Ok(records) => ((*records).clone(), "applied".to_owned()),
+                Ok(records) => (Some(records), "applied".to_owned()),
                 Err(skip) => {
                     if let Skip::ProbeError(e) | Skip::Invalid(e) = &skip {
                         log(format_args!("WORKING.jsonl not applied ({}): {e}", skip.as_str()));
                     }
-                    (Records::default(), skip.as_str().to_owned())
+                    (None, skip.as_str().to_owned())
                 }
             },
         };
-        // The working delta of `semantic_search` (add-embedding-store D11
-        // step 5), also for the meaning seeds of `query` (add-ranked-query D8).
-        #[cfg(feature = "embed")]
-        let mut applied = (matches!(name, semantic::NAME | "query") && working == "applied").then(|| w.clone());
-        // add-rationale-and-section-nodes D6 step 1: the nodes of the working
-        // delta, kept only when the validator accepts it.
-        let mut working_ids: BTreeSet<NodeId> = if name == tools::GET_TEXT {
-            w.add_nodes.keys().copied().collect()
-        } else {
-            BTreeSet::new()
-        };
+        let w = applied.as_deref().cloned().unwrap_or_default();
         // D4 step 5: the validator; a rejected delta is left out.
         let mut overlay = match Overlay::new(&mut txn, w).await {
             Ok(o) => o,
             Err(e) => {
                 log(format_args!("WORKING.jsonl not applied (invalid): {e}"));
                 working = "invalid".into();
-                working_ids.clear();
-                #[cfg(feature = "embed")]
-                {
-                    applied = None;
-                }
+                applied = None;
                 Overlay::new(&mut txn, Records::default()).await?
             }
         };
-        let mut out = if let Some((s, arg, limit)) = doc_snap {
-            docs::links(&mut overlay, &s, arg, limit).await?
+        let ctx = ViewCtx {
+            base: &base,
+            fold_fp,
+            applied: applied.as_deref(),
+            fallback: self.fallback.as_deref(),
+            prep: &prepared,
+        };
+        let out = op.run(&mut overlay, &ctx, guard).await?;
+        drop(overlay);
+        Ok((out, self.view_block(&base, &working, fold_fp, opts.full_view)))
+    }
+
+    /// Tool `name` on the current view, before the size cut: the result
+    /// without `view`, and the view block (D6: one part of a fan-out).
+    pub(crate) async fn part(&self, name: &str, args: &Map<String, Value>) -> Result<(Value, Value), ToolError> {
+        let opts = ViewOpts {
+            full_view: name == "graph_status",
+            committed_only: tools::COMMITTED_ONLY.contains(&name),
+        };
+        self.on_view(
+            opts,
+            &ToolOp {
+                server: self,
+                name,
+                args,
+            },
+        )
+        .await
+    }
+
+    async fn call_once(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        // Test seam (cancel, deadline, and ping-during-call tests): live
+        // only in builds with the `test-seams` feature.
+        #[cfg(feature = "test-seams")]
+        if let Some(ms) = std::env::var("GIRAPH_MCP_PAUSE_MS").ok().and_then(|v| v.parse().ok()) {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        // Test seam (add-cli-queries D4 step 9, D10): a pause inside a
+        // blocking task, so a deadline test fails if the process waits for
+        // the blocking pool at exit. Live only with `test-seams`.
+        #[cfg(feature = "test-seams")]
+        if let Some(ms) = std::env::var("GIRAPH_MCP_BLOCK_MS").ok().and_then(|v| v.parse().ok()) {
+            let _ = tokio::task::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
+        }
+        let (mut out, view) = self.part(name, args).await?;
+        out["view"] = view;
+        tools::cap(&mut out, tools::MAX_RESULT);
+        Ok(out)
+    }
+
+    /// The `op` of a tool call (D5): every tool that reads one view.
+    async fn run_tool(
+        &self,
+        overlay: &mut Overlay<'_, AnyRead>,
+        ctx: &ViewCtx<'_, Option<docs::Snapshot>>,
+        guard: Option<OwnedMutexGuard<()>>,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, ToolError> {
+        let base = ctx.base;
+        let mut out = if let Some(s) = ctx.prep {
+            let (arg, limit) = docs::links_args(args)?;
+            docs::links(overlay, s, arg, limit).await?
         } else if name == tools::RECORD_FINDING {
-            record_finding(&mut overlay, args, &base).await?
-        } else if let Some(known) = known {
-            let c = match known {
-                Known::Hit(c) => c,
-                Known::Miss(gate) => {
-                    let proj = Arc::new(crate::query::analysis::load(&mut overlay).await?);
-                    self.communities(&base.graph_rev, proj, gate).await?.0
-                }
+            let out = record_finding(overlay, args, base).await?;
+            // Test seam (add-work-memory D11): the first try fails as a
+            // corrupt store after the finding is built.
+            #[cfg(feature = "test-seams")]
+            if self.corrupt_once.swap(false, Ordering::Relaxed) {
+                return Err(ToolError(format!("{}test seam", crate::store::CORRUPT)));
+            }
+            out
+        } else if tools::COMMITTED_ONLY.contains(&name) {
+            // D7 step 6 with the guard of `on_view`; with no guard, the memo
+            // step again (a hit, or the gate after a memo that moved on).
+            let gate = match guard {
+                Some(g) => Some(g),
+                None => match self.memo_or_gate(&base.graph_rev).await {
+                    Known::Hit(c) => return tools::community_call(overlay, &c, name, args).await,
+                    Known::Miss(g) => Some(g),
+                },
             };
-            tools::community_call(&mut overlay, &c, name, args).await?
+            let proj = Arc::new(crate::query::analysis::load(overlay).await?);
+            let c = self.communities(&base.graph_rev, proj, gate.expect("a gate")).await?.0;
+            tools::community_call(overlay, &c, name, args).await?
         } else if name == tools::FINDINGS {
-            self.findings(&mut overlay, args).await?
+            self.findings(overlay, args).await?
         } else if name == tools::GET_TEXT {
-            self.get_text(&mut overlay, args, &base, &working_ids).await?
+            // add-rationale-and-section-nodes D6 step 1: the nodes of the
+            // working delta that the validator accepted.
+            let ids: BTreeSet<NodeId> = ctx
+                .applied
+                .map(|w| w.add_nodes.keys().copied().collect())
+                .unwrap_or_default();
+            self.get_text(overlay, args, base, &ids).await?
         } else if name == "graph_status" {
             let c = overlay.counts().await?;
             let mut v = json!({
                 "counts": {"nodes": c.nodes, "edges": c.edges, "deps": c.deps},
-                "engine": {"binary": hex16(&fingerprint()), "fold": fold_fp.map(|f| hex16(&f))},
+                "engine": {"binary": hex16(&fingerprint()), "fold": ctx.fold_fp.map(|f| hex16(&f))},
             });
-            if let Some(why) = &self.fallback {
+            if let Some(why) = ctx.fallback {
                 v["store_fallback"] = json!(why);
             }
             v
         } else {
+            let overlay = &mut *overlay;
+            // The working delta of `semantic_search` (add-embedding-store D11
+            // step 5), also for the meaning seeds of `query` (add-ranked-query D8).
+            #[cfg(feature = "embed")]
+            let applied = ctx.applied;
             #[cfg(feature = "embed")]
             let semantic = match (name, self.semantic.as_ref()) {
-                (semantic::NAME, Some(t)) => Some(t.call(&mut overlay, args, &base.graph_rev, applied.as_ref()).await?),
+                (semantic::NAME, Some(t)) => Some(t.call(overlay, args, &base.graph_rev, applied).await?),
                 // add-ranked-query D8: the arguments first; then the top 3
                 // meaning hits of a loaded tool are extra seeds. A cold tool
                 // only starts its load, so `query` never waits on the model
@@ -842,7 +904,7 @@ impl Server {
                             [("text".to_owned(), json!(ask.question)), ("k".to_owned(), json!(3))]
                                 .into_iter()
                                 .collect();
-                        match t.call(&mut overlay, &a, &base.graph_rev, applied.as_ref()).await {
+                        match t.call(overlay, &a, &base.graph_rev, applied).await {
                             Ok(v) => {
                                 extra = v["items"]
                                     .as_array()
@@ -856,7 +918,7 @@ impl Server {
                             Err(e) => log(format_args!("query: meaning seeds left out: {}", e.0)),
                         }
                     }
-                    Some(tools::query_tool(&mut overlay, &ask, &extra).await?)
+                    Some(tools::query_tool(overlay, &ask, &extra).await?)
                 }
                 _ => None,
             };
@@ -864,19 +926,91 @@ impl Server {
             let semantic = None;
             match semantic {
                 Some(v) => v,
-                None => tools::call(&mut overlay, name, args).await?,
+                None => tools::call(overlay, name, args).await?,
             }
         };
         if name == "get_node" {
             self.add_finding_counts(&mut out).await;
         }
-        out["view"] = self.view_block(&base, &working, fold_fp, name == "graph_status");
-        tools::cap(&mut out, tools::MAX_RESULT);
-        #[cfg(feature = "test-seams")]
-        if name == tools::RECORD_FINDING && self.corrupt_once.swap(false, Ordering::Relaxed) {
-            return Err(ToolError(format!("{}test seam", crate::store::CORRUPT)));
-        }
         Ok(out)
+    }
+}
+
+/// What [`Server::on_view`] reads (add-multi-repo-graph D5).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ViewOpts {
+    /// The eight-key view block of `graph_status`.
+    pub full_view: bool,
+    /// No `WORKING.jsonl` read, and the gate step of the memo
+    /// (add-community-detection D6, D7).
+    pub committed_only: bool,
+}
+
+/// What the `op` of [`Server::on_view`] gets beside the overlay (D5). The
+/// state of `view.working` is in the view block.
+pub(crate) struct ViewCtx<'a, P = ()> {
+    /// The view that `read_at` pinned; the op never resolves it again.
+    pub base: &'a Base,
+    pub fold_fp: Option<[u8; 16]>,
+    /// The working records that the validator accepted.
+    pub applied: Option<&'a Records>,
+    /// Why the store fell back to `memory:` (D14).
+    pub fallback: Option<&'a str>,
+    /// The value of the step before the read transaction.
+    pub prep: &'a P,
+}
+
+/// The `op` of [`Server::on_view`] (D5). Deviation from the `AsyncFn`
+/// contract of D5: a trait with `Send` futures, because rustc cannot prove
+/// `Send` for the future of a generic async closure at the rmcp handler
+/// (E0477). The contract is the same: `run` changes no state that it
+/// captures, so the retry cannot apply a result two times.
+pub(crate) trait ViewOp: Sync {
+    /// The value of the step before the read transaction.
+    type Prep: Send + Sync;
+    type Out: Send;
+    /// The step before the read transaction, at the view `base`.
+    fn prep(&self, base: &Base) -> impl Future<Output = Result<Self::Prep, ToolError>> + Send;
+    /// The operation on the overlay of the view. `guard` is the compute
+    /// gate of a committed-only miss, else `None`.
+    fn run(
+        &self,
+        o: &mut Overlay<'_, AnyRead>,
+        ctx: &ViewCtx<'_, Self::Prep>,
+        guard: Option<OwnedMutexGuard<()>>,
+    ) -> impl Future<Output = Result<Self::Out, ToolError>> + Send;
+}
+
+/// A tool call as the op of a view (`call_once` and each part of `repo: "*"`).
+struct ToolOp<'s> {
+    server: &'s Server,
+    name: &'s str,
+    args: &'s Map<String, Value>,
+}
+
+impl ViewOp for ToolOp<'_> {
+    type Prep = Option<docs::Snapshot>;
+    type Out = Value;
+
+    /// add-document-ingest D9: the document side before the read transaction.
+    async fn prep(&self, base: &Base) -> Result<Option<docs::Snapshot>, ToolError> {
+        if self.name != docs::DOC_LINKS {
+            return Ok(None);
+        }
+        let key = match docs::links_args(self.args)?.0 {
+            docs::LinksArg::Concept(k) => Some(k),
+            docs::LinksArg::Node(_) => None,
+        };
+        Ok(Some(self.server.doc_snapshot(base, key).await?))
+    }
+
+    async fn run(
+        &self,
+        o: &mut Overlay<'_, AnyRead>,
+        ctx: &ViewCtx<'_, Option<docs::Snapshot>>,
+        guard: Option<OwnedMutexGuard<()>>,
+    ) -> Result<Value, ToolError> {
+        self.server.run_tool(o, ctx, guard, self.name, self.args).await
     }
 }
 

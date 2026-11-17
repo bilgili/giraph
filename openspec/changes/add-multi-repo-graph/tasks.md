@@ -12,7 +12,7 @@
 
 ## 3. Query
 
-- [ ] 3.1 Split `Server::call_once` into `Server::on_view` with `ViewOpts` and `ViewCtx` (design D5). Land this step first.
+- [x] 3.1 Split `Server::call_once` into `Server::on_view` with `ViewOpts` and `ViewCtx` (design D5). Land this step first.
 - [ ] 3.2 Add `serve::store_location` and the location check (design D4).
 - [ ] 3.3 Resolve one view per repository. Add the canonical-path checks and the default repository (design D3).
 - [ ] 3.4 Add the workspace schemas, the argument check, and the routing in `serve::multi` (design D6).

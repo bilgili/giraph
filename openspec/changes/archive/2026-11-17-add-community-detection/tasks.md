@@ -13,7 +13,7 @@
 ## 3. Query
 
 - [x] 3.1 Add the memo of `Communities` per graph commit in `Server`, the compute gate, and the committed-only route with `view.working` `ignored` (design D6, D7). Take the gate before `read_at`, and move the owned guard into `spawn_blocking`. Key the memo by the `graph_rev` that `read_at` pinned. Do not add a store table until a measurement of D9 fails the budget.
-- [ ] 3.1a When `add-multi-repo-graph` lands, move the committed-only route of `call_once` into `on_view` by design D6. The contract is in `add-multi-repo-graph` D5: `committed_only`, the gate step before `read_at` and again on the retry, `&Base`, and the guard argument of the op. Until then, the route is in `call_once` (design "Implementation notes").
+- [x] 3.1a When `add-multi-repo-graph` lands, move the committed-only route of `call_once` into `on_view` by design D6. The contract is in `add-multi-repo-graph` D5: `committed_only`, the gate step before `read_at` and again on the retry, `&Base`, and the guard argument of the op. Until then, the route is in `call_once` (design "Implementation notes").
 - [x] 3.2 Add the MCP tools `communities`, `get_community`, and `bridges`.
 - [x] 3.3 Add `tests/serve.rs` tests on a fixture with two clear clusters.
 

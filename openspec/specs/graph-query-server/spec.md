@@ -80,7 +80,7 @@ At the start of each tool call other than `commit_changes` and `history`, the se
 - **THEN** each tool fails with a message that names `giraph init` and `giraph backfill`
 
 ### Requirement: Working overlay
-The server SHALL apply `deltas/WORKING.jsonl` of the graph worktree of its source worktree on top of the fold only when all of these hold: `view.exact` is true; the file header has kind `working`, `base_source_sha` equal to `h`, and `parent_graph_rev` equal to the graph commit of the view; a connection to the stop channel of the watcher succeeds and its peer runs as the same user; and the records pass the shared delta validator against the fold. On Unix, the server SHALL make the connection to `watch.sock` relative to a descriptor of the state directory and not through the absolute socket path. On Windows, the server SHALL open the named pipe of the stop channel, and SHALL treat a busy pipe that gets no free instance within 100 milliseconds as no watcher. Otherwise it SHALL answer from the fold alone. `view.working` SHALL be `applied`, `absent`, `no_watcher`, `probe_error`, `stale_base`, or `invalid`. The server SHALL read the file on each tool call and SHALL decode it again only when the blake3 hash of its bytes changes. The server SHALL NOT use the device, inode, size, or modification time of the file as a cache key. The server SHALL NOT write the working delta to its index store.
+The server SHALL apply `deltas/WORKING.jsonl` of the graph worktree of its source worktree on top of the fold only when all of these hold: `view.exact` is true; the file header has kind `working`, `base_source_sha` equal to `h`, and `parent_graph_rev` equal to the graph commit of the view; a connection to the stop channel of the watcher succeeds and its peer runs as the same user; and the records pass the shared delta validator against the fold. On Unix, the server SHALL make the connection to `watch.sock` relative to a descriptor of the state directory and not through the absolute socket path. On Windows, the server SHALL open the named pipe of the stop channel, and SHALL treat a busy pipe that gets no free instance within 100 milliseconds as no watcher. Otherwise it SHALL answer from the fold alone. A tool that answers from the committed graph only SHALL NOT read the file, and SHALL set `view.working` to `ignored`. Otherwise `view.working` SHALL be `applied`, `absent`, `no_watcher`, `probe_error`, `stale_base`, or `invalid`. The server SHALL read the file on each call of another tool and SHALL decode it again only when the blake3 hash of its bytes changes. The server SHALL NOT use the device, inode, size, or modification time of the file as a cache key. The server SHALL NOT write the working delta to its index store.
 
 #### Scenario: Live edit
 - **WHEN** the watcher runs and a user adds a function `g` to a tracked Python file and saves it
@@ -101,6 +101,10 @@ The server SHALL apply `deltas/WORKING.jsonl` of the graph worktree of its sourc
 #### Scenario: Probe does not block a watcher start
 - **WHEN** the server checks the watcher many times while a user runs `giraph watch -d`
 - **THEN** `giraph watch -d` starts the watcher
+
+#### Scenario: Committed-only tool
+- **WHEN** the watcher applies a working delta that adds a call, and a client calls `communities`
+- **THEN** the result does not contain the working change and `view.working` is `ignored`
 
 ### Requirement: Query tools
 The server SHALL provide these tools: `graph_status` (the view, counts, and engine fingerprints); `search_nodes` (match on `qn` or `name` by `substring`, `prefix`, or `exact`, with optional `kinds` and `file_prefix`); `get_node` (by `id`, or by `qn` with optional `file` and `kind`, with edge counts per kind that the server computes without reading edge rows); `callers` (`CALLS` edges to a node, and with `include_unproven` the `USAGE` edges whose `to_name` equals the node name or ends with `.` and the node name); `callees` (`CALLS` and `USAGE` edges from a node); `impact` (the nodes that reach a node through reverse edges of the given kinds, each with its smallest depth; with `include_unproven` also through `USAGE`, `INHERITS`, `IMPLEMENTS`, and `TYPE_REF` edges whose `to_name` matches the node name by the `callers` rule, for each of these kinds that the request names, for `USAGE` also when the request names `CALLS`, and for all four when `kinds` is empty; an absent `kinds` SHALL mean `CALLS`, `INHERITS`, `IMPLEMENTS`, and `IMPORTS`); and `file_graph` (the nodes of a file partition, their outgoing edges, the incoming edges from other partitions, and the deps of the file). Each edge in a `full` result SHALL carry `strength` `proven` for `CALLS` and `unproven` for `USAGE`. Results SHALL be in a deterministic order that does not depend on the store backend. The server SHALL also provide `commit_changes` and `history`, which the requirements "Commit changes tool" and "History tool" describe. The server SHALL compute every other tool of this requirement from the primitive reads of `GraphRead`.
@@ -568,4 +572,19 @@ The server SHALL list the resources `giraph://status` and `giraph://tools`. With
 #### Scenario: Read status
 - **WHEN** a client reads `giraph://status`
 - **THEN** the content equals the result of `graph_status` at the same view
+
+### Requirement: Community tools
+The server SHALL list the tools `communities`, `get_community`, and `bridges`. `communities` SHALL take `limit`, and SHALL return each community with `id`, `label`, `size`, and `cohesion`, sorted by size, largest first, then by `id`, plus `total`, the count of communities. `get_community` SHALL take `id` and `limit`, and SHALL return the community with its members as `{id, name, kind, file}` and its internal edges as `{kind, from, to}`, each list under `limit`. An `id` that names no community SHALL give the tool error `unknown community <id>`. `bridges` SHALL take `limit`, and SHALL return the bridges by the bridge rule, each with its edge, both end nodes as `{id, name, file}`, both community ids, `pair_edges`, and `score`. Each result SHALL obey the result limits. Each result SHALL carry a `view` block with `working` set to `ignored`, because communities come from the committed graph only.
+
+#### Scenario: List communities
+- **WHEN** a fixture has two groups of functions that call only inside their group, and a client calls `communities`
+- **THEN** the result holds two communities, each with cohesion above 0
+
+#### Scenario: Bridge edge
+- **WHEN** one function of the first group calls one function of the second group, and a client calls `bridges`
+- **THEN** the result holds that edge with the ids of both communities
+
+#### Scenario: Unknown community
+- **WHEN** a client calls `get_community` with an id that is not the id of a community
+- **THEN** the result has `isError` true and names the id
 

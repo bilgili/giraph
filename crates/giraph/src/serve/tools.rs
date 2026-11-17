@@ -1128,6 +1128,43 @@ mod tests {
         );
     }
 
+    /// add-branch-impact-tool D7: `changes` is a page of `limit` items with
+    /// `truncated`, and `engine_changed` is present only when true.
+    #[test]
+    fn branch_json_pages_and_flags() {
+        let file = |f: &str| FileChanges {
+            file: f.into(),
+            status: Some(Status::Added),
+            ..FileChanges::default()
+        };
+        let mut b = history::BranchImpact {
+            branch: history::Branch {
+                base: "b".into(),
+                head: "h".into(),
+                merge_base: "m".into(),
+                base_graph: "bg".into(),
+                head_graph: "hg".into(),
+                merge_graph: "bg".into(),
+            },
+            files: vec![file("a.py"), file("b.py")],
+            affected: Impact {
+                hits: Vec::new(),
+                truncated: false,
+            },
+            engine_changed: true,
+            base_moved: false,
+        };
+        let v = branch_json(&b, BranchShape(ImpactShape::Files), 1);
+        assert_eq!(v["changes"]["items"].as_array().map(Vec::len), Some(1), "{v}");
+        assert_eq!(v["changes"]["truncated"], json!(true), "{v}");
+        assert_eq!(v["engine_changed"], json!(true), "{v}");
+        assert!(v.get("base_moved").is_none(), "{v}");
+        b.engine_changed = false;
+        let v = branch_json(&b, BranchShape(ImpactShape::Files), 2);
+        assert_eq!(v["changes"]["truncated"], json!(false), "{v}");
+        assert!(v.get("engine_changed").is_none(), "{v}");
+    }
+
     #[test]
     fn cap_drops_whole_items_and_marks_truncated() {
         let big = "x".repeat(10_000);

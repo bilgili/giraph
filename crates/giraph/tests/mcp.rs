@@ -274,13 +274,30 @@ fn hook_is_not_blocked_by_a_call() {
 fn apart_call_does_not_block_the_slot_advance() {
     let e = Env::new();
     let src = source(&e);
-    let mut m = Mcp::start(&e, &src, &[("GIRAPH_MCP_APART_PAUSE_MS", "8000")]);
+    let mut m = Mcp::spawn(
+        &e,
+        &src,
+        &["mcp", "--store", "memory:"],
+        &[("GIRAPH_MCP_APART_PAUSE_MS", "8000")],
+        Stdio::piped(),
+    );
+    let (tx, marks) = channel();
+    let err = m.child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(err).lines().map_while(Result::ok) {
+            if line.contains("giraph mcp: apart pause") && tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
     m.handshake();
     write(&src, "b.py", "def g():\n    pass\n");
     e.commit(&src, "new view");
+    // base HEAD~1, head HEAD: the call folds both under the apart lock.
     m.send(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call",
-                  "params": {"name": "branch_impact", "arguments": {"head": "HEAD~1"}}}));
-    std::thread::sleep(Duration::from_millis(300));
+                  "params": {"name": "branch_impact", "arguments": {"base": "HEAD~1", "head": "HEAD"}}}));
+    // Call 31 goes out only once call 30 holds the apart lock.
+    marks.recv_timeout(WAIT).expect("the apart call took the lock");
     let t0 = std::time::Instant::now();
     let v = m.call(
         31,

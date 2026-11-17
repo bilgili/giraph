@@ -59,7 +59,7 @@ The design review modelled the first layout in TLA+ (`design.tla`). With one sha
 
 Trade-off: the apart cache holds one more resident fold per server, next to the fold of the view. Thus a server holds at most 2 folds at rest, and 3 folds at the peak of an apart call (the fold of the view and 2 folds of the call). Discarded: the stop flag alone, because TLC shows the stall.
 
-`Server::branch_impact` creates the `Stop` guard of `history`. The guard sets the flag when the future drops: at the deadline, at a cancel, or at the end. The closure runs on the blocking pool and locks `apart` for the whole call. It checks the flag before each fold and between two walk levels. A set flag ends the closure with the tool error `stopped`, which no client sees.
+`Server::branch_impact` creates the `Stop` guard of `history`. The guard sets the flag when the future drops: at the deadline, at a cancel, or at the end. The closure runs on the blocking pool and locks `apart` for the whole call. It checks the flag before each fold and before the walk (see "Implementation deviations"). A set flag ends the closure with the tool error `stopped`, which no client sees.
 
 1. When the tags of `m` and `head` point to the same graph commit, `changes` and `affected` are empty. Stop.
 2. Fold `m` with `sync::fold_at`. Fold `head`.
@@ -176,7 +176,7 @@ The change reads the graph repository only. It changes no extraction output, no 
 
 ## Risks / Trade-offs
 
-- [A second apart call waits for the apart lock while a first call folds] → The stop flag ends the first call at its next check after its deadline. A fold itself does not check the flag, so one fold can run past the deadline. The advance path does not wait.
+- [A second apart call waits for the apart lock while a first call folds] → The stop flag ends the first call at its next check after its deadline. `commit_changes` and `branch_impact` both check it. A fold itself does not check the flag, so one fold can run past the deadline. The advance path does not wait.
 - [The apart cache adds one resident fold per server] → D3 states the ceiling. add-http-mcp-transport must state it for its sessions.
 - [The default `main` does not exist in a repository with `master`] → The error names the revision. The client passes `base`.
 - [Without `include_unproven`, dependents through `USAGE` are absent] → The non-goal says so. `impact` with `include_unproven` stays available per node.
@@ -209,3 +209,15 @@ Cross-change outcomes:
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 3.1 adds the `branch_impact` line there.
 - Merge order: no change must merge before this change. add-cli-queries benefits from the stop flag, but does not depend on it.
 
+## Pre-merge review
+
+A Claude review of `git diff main...gf/add-branch-impact-tool` gave six findings. The table records the outcome of each finding.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| The spec delta says that the tool stops at the next walk level, but the code checks only before each fold and before the walk | major | Fixed. The spec sentence now says "before its next fold, or before the walk". `impact_seeded` keeps its shared signature. |
+| `proposal.md` is out of date: `depth` 2, the walk in the fold of `m`, "no TLA+ model", and an incomplete Impact list | minor | Fixed. The proposal gives `depth` 3, the walk in the fold of `base` with `base_moved`, `READS`, `Server::apart`, and the full Impact list. |
+| `commit_changes` shares `Server::apart` but has no stop flag, so a call past its deadline holds the lock for two folds | minor | Fixed. `history::compare` takes `stop` and checks it before each fold. `Server::commit_changes` creates the `Stop` guard. A test shows that a set flag ends `compare` with no fold. |
+| The D4 fallback (map a start to `base` by kind, file, and QN) has no test; nor have the `changes` page and `engine_changed` | minor | Fixed. A new case: `main` changes the parameters of `parse` after `m`, and the callers stay in `affected` at depth 1. Without the fallback, the case fails. A unit test of `branch_json` covers the `changes` page and `engine_changed`. `cap_drops_whole_items_and_marks_truncated` covers the cap rule. |
+| `apart_call_does_not_block_the_slot_advance` sends call 31 after a fixed 300 ms sleep, and `head` `HEAD~1` runs no fold under the lock | minor | Fixed. The test seam writes `giraph mcp: apart pause <ms> ms` to standard error when it holds the lock. The test sends call 31 only after that line. The call uses `base` `HEAD~1` and `head` `HEAD`, so it folds under the lock. |
+| A failure of `git rev-parse --is-shallow-repository` replaces the D9 error `no merge base of <base> and <head>` | minor | Fixed. `branch_resolve` reads a failed shallow check as `false`. |

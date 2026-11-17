@@ -86,14 +86,17 @@ pub fn diff(pre: Option<&Folded>, post: &Folded, path: Option<&str>) -> (Vec<Fil
 
 /// The change of `r` against its base, at most `limit` file entries, only
 /// files under `path` when given (D3, D6, D7). Call with the cache locked
-/// for the whole call. It leaves one fold in `cache`: the base fold, so a
-/// retry or a neighbour commit folds one delta; for a root commit, its own.
+/// for the whole call. `stop` ends the call before the next fold, so a call
+/// past its deadline frees the lock (add-branch-impact-tool pre-merge
+/// review). It leaves one fold in `cache`: the base fold, so a retry or a
+/// neighbour commit folds one delta; for a root commit, its own.
 pub fn compare(
     repo: &GraphRepo,
     cache: &mut FoldCache,
     r: Resolved,
     path: Option<&str>,
     limit: usize,
+    stop: &AtomicBool,
 ) -> Result<CommitChanges> {
     let c = r.graph;
     let mut out = CommitChanges {
@@ -107,6 +110,7 @@ pub fn compare(
     let mut files = match r.base {
         None => {
             // A root commit: everything it holds is new.
+            check(stop)?;
             let post = fold_at(repo, cache, &c)?;
             let files = between(&Graph::default(), &post.graph, path);
             cache.keep_only(&c);
@@ -118,8 +122,10 @@ pub fn compare(
                 // Empty-delta alias: no graph change.
                 return Ok(out);
             }
+            check(stop)?;
             fold_at(repo, cache, &p)?;
             cache.keep_only(&p);
+            check(stop)?;
             fold_at(repo, cache, &c)?;
             let (Some(pre), Some(post)) = (cache.get(&p), cache.get(&c)) else {
                 return Err("fold cache lost a fold".into());
@@ -134,6 +140,14 @@ pub fn compare(
     files.truncate(limit);
     out.files = files;
     Ok(out)
+}
+
+/// The error `stopped` once the guard of the call set `stop`.
+fn check(stop: &AtomicBool) -> Result<()> {
+    match stop.load(Ordering::Relaxed) {
+        true => Err("stopped".into()),
+        false => Ok(()),
+    }
 }
 
 /// The commits of a `branch_impact` call and their graph commits
@@ -155,7 +169,8 @@ pub fn branch_resolve(repo: &GraphRepo, base: &str, head: &str) -> Result<Branch
         |rev: &str| crate::repo::resolve_commit(&repo.source, rev).map_err(|e| format!("unknown revision {rev}: {e}"));
     let (b, h) = (sha(base)?, sha(head)?);
     let Some(m) = crate::repo::read::merge_base(&repo.source, &b, &h)? else {
-        let shallow = match crate::repo::read::is_shallow(&repo.source)? {
+        // The shallow check only adds text: its failure keeps the D9 error.
+        let shallow = match crate::repo::read::is_shallow(&repo.source).unwrap_or(false) {
             true => "; a shallow clone can have no merge base; fetch more history",
             false => "",
         };
@@ -247,10 +262,6 @@ pub fn branch_impact(
     depth: Option<usize>,
     stop: &AtomicBool,
 ) -> Result<BranchImpact> {
-    let check = || match stop.load(Ordering::Relaxed) {
-        true => Err("stopped"),
-        false => Ok(()),
-    };
     let m = b.merge_graph.clone();
     let mut out = BranchImpact {
         base_moved: b.base_graph != m,
@@ -265,10 +276,10 @@ pub fn branch_impact(
     if out.branch.head_graph == m {
         return Ok(out);
     }
-    check()?;
+    check(stop)?;
     fold_at(repo, cache, &m)?;
     cache.keep_only(&m);
-    check()?;
+    check(stop)?;
     fold_at(repo, cache, &out.branch.head_graph)?;
     let (Some(pre), Some(post)) = (cache.get(&m), cache.get(&out.branch.head_graph)) else {
         return Err("fold cache lost a fold".into());
@@ -280,14 +291,14 @@ pub fn branch_impact(
     if starts.is_empty() {
         return Ok(out);
     }
-    check()?;
+    check(stop)?;
     let base = out.branch.base_graph.clone();
     fold_at(repo, cache, &base)?;
     let (Some(pre), Some(walk)) = (cache.get(&m), cache.get(&base)) else {
         return Err("fold cache lost a fold".into());
     };
     let starts = map_starts(&pre.graph, &walk.graph, &starts);
-    check()?;
+    check(stop)?;
     out.affected = walk_fold(&walk.graph, starts, depth)?;
     cache.keep_only(&m);
     Ok(out)

@@ -80,6 +80,8 @@ fn lock_apart(folds: &Mutex<FoldCache>) -> std::sync::MutexGuard<'_, FoldCache> 
         .ok()
         .and_then(|v| v.parse().ok())
     {
+        // The marker tells a test that this call holds the lock now.
+        log(format_args!("apart pause {ms} ms"));
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     cache
@@ -359,11 +361,14 @@ impl Server {
     /// compare run under one lock of the fold cache, on the blocking pool.
     async fn commit_changes(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
         let (rev, path, limit) = tools::commit_args(args)?;
-        let (repo, folds) = (self.repo.clone(), self.apart.clone());
+        // The guard frees the apart lock at the next fold after the
+        // deadline, so a queued `branch_impact` does not wait it out.
+        let stop = Stop(Arc::new(AtomicBool::new(false)));
+        let (repo, folds, flag) = (self.repo.clone(), self.apart.clone(), stop.0.clone());
         let c = tokio::task::spawn_blocking(move || {
             let r = crate::history::resolve(&repo, &rev).map_err(blocking_err)?;
             let mut cache = lock_apart(&folds);
-            crate::history::compare(&repo, &mut cache, r, path.as_deref(), limit).map_err(blocking_err)
+            crate::history::compare(&repo, &mut cache, r, path.as_deref(), limit, &flag).map_err(blocking_err)
         })
         .await
         .map_err(blocking_err)??;

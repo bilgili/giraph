@@ -1537,6 +1537,24 @@ fn branch_impact_tool() {
             .unwrap_err();
         assert!(err.0.contains("no merge base of main and other"), "{}", err.0);
     });
+    // D4 fallback: after the fork, main changes the parameters of `parse`,
+    // so the start id of `m` is not in the fold of `base`. The start maps by
+    // kind, file, and qn, and the callers on main stay affected.
+    write(
+        &src,
+        "a.py",
+        "def parse(x, z=0):\n    return x\n\ndef old():\n    return 0\n",
+    );
+    e.commit(&src, "main changes the parameters of parse");
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let v = impact(&s, json!({"head": body})).await;
+        assert_eq!(v["base_moved"], json!(true), "{v}");
+        let files = files_at(&v, "affected");
+        for f in ["b.py", "c.py", "d.py"] {
+            assert!(files.contains(&(f.to_owned(), 1)), "{f} at depth 1 by qn: {v}");
+        }
+    });
     // D3: a set stop flag ends the call before the first fold.
     let repo = giraph::repo::marker::open(&src).unwrap().unwrap();
     let b = giraph::history::branch_resolve(&repo, "main", &body).unwrap();
@@ -1546,4 +1564,11 @@ fn branch_impact_tool() {
     let err = giraph::history::branch_impact(&repo, &mut cache, b, None, &stop).unwrap_err();
     assert_eq!(err.to_string(), "stopped");
     assert!(cache.get(&m).is_none(), "no fold");
+    // Pre-merge review: `commit_changes` stops the same way, so it frees
+    // the shared apart lock at its deadline.
+    let r = giraph::history::resolve(&repo, &body).unwrap();
+    let (p, c) = (r.base.clone().unwrap().1, r.graph.clone());
+    let err = giraph::history::compare(&repo, &mut cache, r, None, 50, &stop).unwrap_err();
+    assert_eq!(err.to_string(), "stopped");
+    assert!(cache.get(&p).is_none() && cache.get(&c).is_none(), "no fold");
 }

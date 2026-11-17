@@ -107,8 +107,9 @@ pub fn engine() -> String {
 
 /// The engine passes of the builder that are no part of one plugin, by name,
 /// with their versions (`add-schema-and-package-nodes` D8). `packages`: the
-/// package index and the package rule.
-pub const PASSES: &[(&str, u32)] = &[("packages", 1)];
+/// package index and the package rule. `domain`: the exclude rule of
+/// `.giraphignore` (`add-index-exclude-file` D5).
+pub const PASSES: &[(&str, u32)] = &[("domain", super::domain::VERSION), ("packages", 1)];
 
 /// Engine fingerprint (D3): the first 16 bytes of a blake3 hash over the
 /// engine version and [`fingerprint_inputs`]. The inputs carry no path, host
@@ -577,12 +578,18 @@ impl ModuleView for Probe<'_, '_> {
     }
 }
 
-/// Full index of a tree (D13 `index`): the union of all partitions.
+/// Full index of a tree (D13 `index`): the union of all partitions over
+/// the domain ([`super::domain::files`]).
 pub fn build(tree: &dyn TreeView) -> io::Result<Graph> {
-    let files = tree.files()?;
-    let mut g = folders(&files);
-    let mut cx = Ctx::new(tree, &files);
-    for path in &files {
+    build_files(tree, &super::domain::files(tree)?)
+}
+
+/// [`build`] over the domain `files` of `tree`, so `incremental` reads the
+/// exclude file once per delta.
+pub(crate) fn build_files(tree: &dyn TreeView, files: &[String]) -> io::Result<Graph> {
+    let mut g = folders(files);
+    let mut cx = Ctx::new(tree, files);
+    for path in files {
         let part = file_part(&mut cx, path)?;
         for (id, n) in part.nodes {
             assert!(g.nodes.insert(id, n).is_none(), "node id collision across partitions");
@@ -654,16 +661,20 @@ fn file_part(cx: &mut Ctx, path: &str) -> io::Result<Graph> {
 /// Rebuilt partitions for the partition keys `keys` (D2 partition rule, D7
 /// step 6): a file path or a folder key `<dir>/`. A key with no content at
 /// `tree` maps to the empty graph, which deletes the partition in
-/// `diff_partitions`.
-pub fn build_partitions(tree: &dyn TreeView, keys: &BTreeSet<String>) -> io::Result<BTreeMap<String, Graph>> {
-    let files = tree.files()?;
+/// `diff_partitions`. `files` is the domain of `tree`
+/// ([`super::domain::files`]).
+pub fn build_partitions(
+    tree: &dyn TreeView,
+    files: &[String],
+    keys: &BTreeSet<String>,
+) -> io::Result<BTreeMap<String, Graph>> {
     let indexable: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     let mut folder_parts = if keys.iter().any(|k| k.ends_with('/')) {
-        folders(&files).partitions()
+        folders(files).partitions()
     } else {
         BTreeMap::new()
     };
-    let mut cx = Ctx::new(tree, &files);
+    let mut cx = Ctx::new(tree, files);
     let mut out = BTreeMap::new();
     for key in keys {
         let part = if key.ends_with('/') {

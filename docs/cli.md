@@ -30,6 +30,7 @@ For an overview, read `README.md`. For the MCP (Model Context Protocol) server, 
 - [Configuration](#configuration)
   - [Git config keys](#git-config-keys)
   - [The file .giraph.toml](#the-file-giraphtoml)
+  - [The file .giraphignore](#the-file-giraphignore)
 - [Files, directories, and refs](#files-directories-and-refs)
 - [Build features](#build-features)
 - [The MCP server tools](#the-mcp-server-tools)
@@ -108,7 +109,7 @@ giraph index <path> [--rev <rev>] [-o <file>]
 | `--rev <rev>` | revision | `HEAD` | The commit to index. Any revision that git resolves to a commit. |
 | `-o <file>` | file | standard output | Writes the delta to this file instead of standard output. giraph replaces an existing file. |
 
-**Reads.** No environment variable and no configuration key.
+**Reads.** No environment variable and no configuration key. The file `.giraphignore` of the indexed commit removes paths from the graph (section "The file .giraphignore").
 
 **Output.** The output is JSONL (JSON Lines): one JSON object on each line. The first line is the header with `"kind":"root"`, the source commit, the engine name, and the engine fingerprint. Each other output line is an operation such as `add_node`. The same commit and the same giraph version give the same bytes. With `-o`, the command prints nothing.
 
@@ -998,6 +999,37 @@ Rules:
 3. giraph does not parse full TOML. It reads the first line whose text before `=` is `graph_repo`. It strips spaces and double quotes around the value. A comment after the value becomes part of the value. giraph ignores other TOML keys. It also ignores table headings, so a `graph_repo` line below a `[table]` heading still counts.
 4. giraph never reads a store URL or a model name from this file.
 
+### The file .giraphignore
+
+`.giraphignore` is a file at the root of the source tree. It removes paths from the graph. No command has an option for it, so the graph depends only on the commit.
+
+```
+# Vendored and generated code
+vendor/
+gen/*
+!gen/api.py
+/build
+**/fixtures/**
+```
+
+Rules:
+
+1. The syntax is the gitignore syntax: `#` comments, blank lines, `!` negation, a trailing `/` for a folder, a leading or inner `/` to anchor a pattern at the root, and `*`, `?`, `[...]`, and `**`. A `{` and a `}` are literal characters, as in git, so `*.{js,ts}` matches only a name that ends in `.{js,ts}`. Three rare forms differ from git:
+   - giraph removes trailing tabs and other trailing white space of a line. git removes only trailing spaces.
+   - A reversed range such as `[z-a]` is an invalid pattern in giraph, so giraph skips the line. git matches the first character of the range.
+   - In `[...]`, giraph reads a `\` as a member of the class. git reads it as an escape.
+2. A path is excluded when a pattern excludes the path or one of its parent folders. A `!` pattern cannot re-include a file below an excluded folder, as in git. So `gen/` with `!gen/api.py` excludes `gen/api.py`, and `gen/*` with `!gen/api.py` keeps it.
+3. The match is case-sensitive on every host. giraph does not read `core.ignorecase`, so two hosts give the same graph.
+4. giraph reads only the `.giraphignore` at the root. A `.giraphignore` in a folder has no effect. giraph does not read the `.gitignore` files of the tree.
+5. giraph reads the file from the tree that it indexes. `index`, the hooks, `backfill`, and `fetch` read the committed file of each commit. The watcher reads the working copy when `git status` lists the file, else the `HEAD` copy.
+6. An excluded file gets no node, and no `Folder` node exists only for it. No resolver proves an edge into it, so an import of it stays an edge to a name. A resolver still reads a manifest below an excluded folder, such as `tsconfig.json` or `pyproject.toml`.
+7. giraph removes a leading UTF-8 byte order mark and a `\r` at the end of a line. It skips a line with an invalid pattern and logs `giraph: .giraphignore line <n> skipped: <error>`. A file over 1 MiB has no effect and gives one log line.
+8. A commit that changes the file gets a delta that removes the nodes of each newly excluded path and adds the nodes of each newly included path.
+
+The first version with this file changes the engine fingerprint once. So the next delta of an existing graph repository rebuilds every partition, and a `.giraphignore` that was committed earlier takes effect then.
+
+Commit your edits of the file. While the file has uncommitted edits, each watcher cycle compares the whole graph with the new domain and re-resolves the dependents of each moved path. The cycles are then slower.
+
 ## Files, directories, and refs
 
 ### In the source repository
@@ -1006,6 +1038,7 @@ Rules:
 |---|---|---|
 | `giraph.graphRepo` in `.git/config` | `init` | The path of the graph repository. |
 | The four hook files | `init`, `install` | One hook line in each file. The directory is `core.hooksPath` or `<common git dir>/hooks`. |
+| `.giraphignore` | you | Optional. The exclude patterns of the graph. Commit it. See "The file .giraphignore". |
 | `refs/notes/codegraph` | `init`, hooks, `watch`, `backfill`, `fetch` | One git note for each source commit. The git note holds the graph commit and the source commit. It mirrors the tag. Read it with `git notes --ref codegraph show <rev>`. |
 | `refs/notes/remotes/<remote>/codegraph` | `fetch` | The git notes of a remote. |
 | `<common git dir>/giraph/installed-hooks` | `init`, `install` | The hook files that `install` created. One absolute path on each line, sorted. `uninstall` deletes only these hook files, and deletes the file when no path stays. |

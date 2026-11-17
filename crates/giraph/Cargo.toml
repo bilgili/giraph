@@ -26,6 +26,10 @@ ort = { version = "=2.0.0-rc.15", default-features = false, optional = true }
 # `libsqlite3-sys` gives `sqlite3_auto_extension`.
 sqlite-vec = { version = "0.1.6", optional = true }
 libsqlite3-sys = { version = "0.37", default-features = false, optional = true }
+# The `.giraphignore` parser (add-index-exclude-file D1). Pinned: the glob
+# semantics are engine behaviour, and a test pins `ignore` and `globset`
+# against Cargo.lock (`graph::domain::VERSION`).
+ignore = "=0.4.33"
 notify = "8.2.0"
 # Async index store and MCP server (add-mcp-query-server D15). Only `giraph mcp`
 # starts a runtime; hooks and the watcher stay synchronous.

@@ -71,6 +71,8 @@ In Python, a read is a `READS` edge when the resolver proves exactly one module-
 
 **Languages.** The default build reads more than 150 languages. `docs/port-status.md` lists them. Eight very large grammars (COBOL, Crystal, Fortran, Lean, ObjectScript routine, ObjectScript UDL, SQL, and Verilog) need the build feature `all-languages`. So the `Table` and `View` nodes need `all-languages` or `lang-sql`.
 
+**Exclude file.** A file `.giraphignore` at the root of the source tree removes paths from the graph, such as vendored code, generated code, and fixtures. It uses the gitignore syntax: `#` comments, `!` negation, a trailing `/` for a folder, and a leading `/` to anchor. An excluded file gets no node, and no resolver proves an edge into it. Commit the file: giraph reads it from the commit that it indexes, so every clone gets the same graph. `docs/cli.md`, section "The file .giraphignore", gives the rules.
+
 **Determinism.** The same source commit and the same giraph version always give the same bytes. The fold of all deltas along the history of a commit equals a full index of that commit.
 
 ## Install

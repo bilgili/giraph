@@ -265,3 +265,36 @@ fn w2_constant_churn_still_gets_a_cycle_within_2s() {
     churn.join().unwrap();
     assert!(ok, "no cycle under constant churn within 2 s:\n{}", d.log());
 }
+
+/// `add-index-exclude-file` (working-tree-watcher "Working exclude file"):
+/// an uncommitted `scripts/` line removes the nodes under `scripts/` in
+/// `WORKING.jsonl`; reverting the edit deletes `WORKING.jsonl`.
+#[test]
+fn uncommitted_exclude_line_changes_working_and_revert_removes_it() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "a.py", "def f():\n    return 1\n");
+    write(&src, "scripts/s.py", "def run():\n    pass\n");
+    write(&src, ".giraphignore", "# none\n");
+    e.commit(&src, "one");
+    let graph = e.init(&src);
+    let d = Daemon::start(&e, &src, &[]);
+
+    write(&src, ".giraphignore", "# none\nscripts/\n");
+    let expected = working_tree_index(&e, &src);
+    assert!(!expected.nodes.values().any(|n| n.file.starts_with("scripts")));
+    let ok = wait_until(WAIT, || {
+        working(&graph).is_some_and(|w| head_plus_working(&e, &src, &graph, &w) == expected)
+    });
+    assert!(ok, "WORKING does not drop scripts/:\n{}", d.log());
+    let w = working(&graph).unwrap();
+    assert!(w.records.add_nodes.is_empty(), "{:?}", w.records.add_nodes);
+    assert!(!w.records.remove_nodes.is_empty());
+
+    write(&src, ".giraphignore", "# none\n");
+    assert!(
+        wait_until(WAIT, || !graph.join("deltas/WORKING.jsonl").exists()),
+        "revert leaves WORKING:\n{}",
+        d.log()
+    );
+}

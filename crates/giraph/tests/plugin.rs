@@ -108,6 +108,7 @@ fn kinds_labels_edges_and_passes_change_the_fingerprint() {
         "kinds File,Folder,Module,Class,Function,Method,Variable,Table,View,Package",
         "labels Constant=Variable,Enum=Class,Field=Variable,Interface=Class,Struct=Class,Type=Class",
         "pass manifest v1",
+        "pass domain v1",
         "pass packages v1",
     ] {
         assert!(inputs.iter().any(|l| l == line), "{line}: {inputs:?}");

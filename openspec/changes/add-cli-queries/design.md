@@ -71,7 +71,7 @@ The spec said "a value that parses as JSON is that JSON value". That rule turns 
 1. Parse the command line (D2). A parse error exits with status 2.
 2. Build a current-thread runtime, as `giraph mcp` does.
 3. Start the session with `Session::start(cwd, None, None, None)`. The store URL and the vector URL come from the environment and the git config, as for `giraph mcp` without flags. A bad URL exits with status 1.
-4. Find the tool in `Session::tools()`. An unknown tool prints `giraph q: unknown tool <name>` and the tool names to standard error, and exits with status 2.
+4. Find the tool in `Session::tools()`. An unknown tool prints `usage: unknown tool <name>; tools: <names>` to standard error, and exits with status 2. Every usage error starts with `usage: `. The session closes on every path after the start: `fn q` runs the steps 4 to 7 in `q_run`, then closes the store once.
 5. Check the argument names with `serve::check_args`. A bad name exits with status 2 and prints the error of `check_args`.
 6. Call `Session::call` under `tokio::time::timeout(deadline_from_env())`. A tool error prints `giraph q: <error>` to standard error, and the exit status is 1. A timeout prints `giraph q: timed out`, and the exit status is 1. In both cases, the command goes to step 8.
 7. Print the result (D5) and compute the exit status (D6).
@@ -104,7 +104,7 @@ Thus `text.rs` copies no tool rule. A new shape of these four tools needs a chan
 
 | Status | Case |
 |---|---|
-| 3 | "no match": a top-level `items`, `groups`, or `nodes` list is empty and the top-level `truncated` is not true; or a top-level `found` is false |
+| 3 | "no match": a top-level `items`, `groups`, or `nodes` list is empty, the top-level `names` list is empty or absent, and the top-level `truncated` is not true; or a top-level `found` is false |
 | 0 | every other result; `--list` |
 | 1 | a tool error, a timeout, a startup error |
 | 2 | a usage error: D2 rules, an unknown tool, an unknown argument name |
@@ -113,7 +113,7 @@ The function `no_match(result: &Value) -> bool` in `main.rs` holds this rule. It
 
 | Tool | Shape | Status 3 when |
 |---|---|---|
-| `search_nodes`, `callers`, `callees`, `impact`, `findings` | `items` or `groups` | the list is empty |
+| `search_nodes`, `callers`, `callees`, `impact`, `findings` | `items` or `groups` (and `names` of `callees` in the `brief` shape) | the list is empty and `names` is empty or absent |
 | `query` | `nodes` (and `seeds`) | `nodes` is empty |
 | `path` | `found` | `found` is false |
 | `commit_changes`, `branch_impact`, `history` | nested pages only | never |
@@ -147,7 +147,8 @@ Integration tests in `crates/giraph/tests/cli_q.rs`, with the binary:
 - A closed pipe: `giraph q search_nodes query=parse | head -c 1` exits with status 0.
 - The deadline: with `GIRAPH_MCP_DEADLINE_SECS=1` and the test seam `GIRAPH_MCP_PAUSE_MS` in a blocking task, the command exits within 3 seconds.
 - The value rule: an id of 32 decimal digits stays a string; `depth=2` is a number.
-- `--format text` for `callers` in the shapes `full` and `brief`.
+- `--format text` for `callers` in the shapes `full` and `brief`, and for `callees` in the shape `brief` with name-only targets (one `\t<name>` line per name).
+- `giraph mcp` with the same seam and a closed input exits within 5 seconds.
 - `--list` outside a graph repository.
 - A directory with no graph repository: status 1, and the error names `giraph init`.
 
@@ -188,3 +189,23 @@ Cross-change outcomes:
 - `record_finding` (add-work-memory) runs through `giraph q` on the stdio rule of that change. `giraph q` has no transport, so the HTTP rule does not apply.
 - Merge order: no change must merge before this change. Its tests use only the tools of `main`. The `path` exit test runs when add-shortest-path-tool is in the build.
 
+
+## Deviations
+
+- The test `only_the_mcp_command_builds_a_runtime` (task 6.8 of add-mcp-query-server) guards that one command builds a runtime. `giraph q` builds a second runtime by D4 step 2. The test is now `only_the_mcp_commands_build_a_runtime`: it requires exactly one builder in `fn mcp` and one in `fn q`.
+- `giraph q --list` reads `serve::tools::list()` and does not start a session. The list of an open session adds `semantic_search` when the build has the feature `embed` and a vector store is open. A call of `giraph q` has no `--vectors` option, so the tool list is the same in practice.
+- An unknown tool is found after `Session::start`, so the `giraph mcp:` log lines can come before the `usage: ` line on standard error.
+- No `assets/tools.md` exists in this base and this change adds no tool, so it adds no line there.
+
+## Pre-merge review
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| The deadline test does not cover D4 step 9 (the async pause leaves no blocking task) | major | Fixed. The seam `GIRAPH_MCP_BLOCK_MS` sleeps in a `spawn_blocking` task on the call path. `deadline_bounds_the_command` uses it, and `mcp.rs` has the same test for `giraph mcp`. |
+| `brief` `callees` with only name targets exits 3 and `--format text` drops the names | major | Fixed in the owners. `no_match` treats a non-empty `names` list as a match, `text::lines` prints `\t<name>`. D6 and the spec delta follow. Unit and integration tests added. |
+| The test "Digit id stays a string" is vacuous | minor | Fixed. The test asserts that `must be a string` does not appear. |
+| Usage exits after `Session::start` skip `session.close()` | minor | Fixed. `q_run` returns the status, and `fn q` closes the session once after it. |
+| D4 step 4 names a different message than the code | minor | Fixed. D4 step 4 follows the code. |
+| `closed_pipe_is_success` never reaches `q_print` and has dead code | minor | Fixed. The test runs a match and a no-match tool call on a closed pipe. Dead line removed. |
+| Text format has no integration cover; a node-less hit prints no identifier | minor | Fixed. Integration tests for `callers` in both shapes. `item_line` falls back to `from` or `to`. |
+| A repeated `--format` is accepted | minor | Fixed. It is a usage error, like `--json`. |

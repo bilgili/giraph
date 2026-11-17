@@ -13,6 +13,7 @@ pub mod frame;
 pub mod protocol;
 #[cfg(feature = "embed")]
 pub mod semantic;
+pub mod text;
 pub mod tools;
 
 use std::collections::BTreeSet;
@@ -535,6 +536,13 @@ impl Server {
         if let Some(ms) = std::env::var("GIRAPH_MCP_PAUSE_MS").ok().and_then(|v| v.parse().ok()) {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
+        // Test seam (add-cli-queries D4 step 9, D10): a pause inside a
+        // blocking task, so a deadline test fails if the process waits for
+        // the blocking pool at exit. Live only with `test-seams`.
+        #[cfg(feature = "test-seams")]
+        if let Some(ms) = std::env::var("GIRAPH_MCP_BLOCK_MS").ok().and_then(|v| v.parse().ok()) {
+            let _ = tokio::task::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
+        }
         let base = self.base().await?;
         let mut txn = advance::read_at(
             &self.store,
@@ -675,7 +683,7 @@ async fn record_finding<R: GraphRead>(r: &mut R, args: &Map<String, Value>, base
 /// Strict tool arguments (query-answer-economy D1): every key of `args` is a
 /// property of `schema`. A known key with the value `null` passes; the
 /// readers of `tools` treat it as absent.
-fn check_args(schema: &Value, args: &Map<String, Value>) -> Result<(), ToolError> {
+pub fn check_args(schema: &Value, args: &Map<String, Value>) -> Result<(), ToolError> {
     let props = schema["properties"].as_object();
     let Some(bad) = args.keys().find(|k| !props.is_some_and(|p| p.contains_key(*k))) else {
         return Ok(());

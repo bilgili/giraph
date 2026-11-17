@@ -249,6 +249,31 @@ fn ping_during_a_call_cancel_and_deadline() {
     }
 }
 
+/// add-cli-queries D4 step 9 for `giraph mcp`: a blocking task of a timed-out
+/// call does not hold the process after the input closes.
+#[test]
+fn exit_does_not_wait_for_a_blocking_call() {
+    let e = Env::new();
+    let src = source(&e);
+    let mut m = Mcp::start(
+        &e,
+        &src,
+        &[("GIRAPH_MCP_BLOCK_MS", "20000"), ("GIRAPH_MCP_DEADLINE_SECS", "1")],
+    );
+    m.handshake();
+    m.send(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "graph_status", "arguments": {}}}));
+    assert_eq!(m.response(30)["result"]["content"][0]["text"], json!("timed out"));
+    m.stdin = None;
+    let t0 = std::time::Instant::now();
+    while m.child.try_wait().unwrap().is_none() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "the process waited for the blocking task"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Task 6.3: a commit during a server call gets its tag at once. The server
 /// takes no graph lock, so the hook never waits for it (D2).
 #[test]
@@ -346,17 +371,26 @@ fn server_modules_never_take_the_graph_lock() {
     }
 }
 
-/// Task 6.8: only `giraph mcp` builds an async runtime; the hooks, the
-/// watcher, and the other commands keep the v1 start path.
+/// Task 6.8: only `giraph mcp` and `giraph q` (add-cli-queries D4) build an
+/// async runtime; the hooks, the watcher, and the other commands keep the v1
+/// start path.
 #[test]
-fn only_the_mcp_command_builds_a_runtime() {
+fn only_the_mcp_commands_build_a_runtime() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let main = std::fs::read_to_string(root.join("main.rs")).unwrap();
-    assert_eq!(main.matches("runtime::Builder").count(), 1);
-    let at = main.find("runtime::Builder").unwrap();
-    let mcp = main.find("fn mcp(").expect("fn mcp");
-    let next = main[mcp + 1..].find("\nfn ").map_or(main.len(), |i| mcp + 1 + i);
-    assert!(mcp < at && at < next, "the runtime is built inside fn mcp only");
+    assert_eq!(main.matches("runtime::Builder").count(), 2);
+    let body = |name: &str| {
+        let at = main.find(name).unwrap_or_else(|| panic!("{name}"));
+        let next = main[at + 1..].find("\nfn ").map_or(main.len(), |i| at + 1 + i);
+        &main[at..next]
+    };
+    for f in ["fn mcp(", "fn q("] {
+        assert_eq!(
+            body(f).matches("runtime::Builder").count(),
+            1,
+            "the runtime is built inside {f}"
+        );
+    }
     for f in ["hook.rs", "supervise.rs", "backfill.rs", "init.rs", "install.rs"] {
         let text = std::fs::read_to_string(root.join(f)).unwrap();
         assert!(!text.contains("tokio"), "{f} uses tokio");

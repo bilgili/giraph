@@ -594,6 +594,33 @@ fn record_finding_appends_once_after_a_corrupt_retry() {
     assert_eq!(finding_lines(&src).len(), 1);
 }
 
+/// add-work-memory D8 on the late open: `giraph mcp` starts before
+/// `giraph init`, so the server opens in `open_late`, and it keeps the
+/// `Writes::Local` rule of the stdio transport.
+#[test]
+fn late_open_keeps_local_writes() {
+    let e = Env::new();
+    let src = uninitialized(&e);
+    let (mut m, _log) = started(&e, &src, &["--store", "memory:"], &[]);
+    let names = |r: &Value| -> Vec<String> {
+        let tools = r["result"]["tools"].as_array().unwrap_or_else(|| panic!("{r}"));
+        tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    };
+    m.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    assert!(names(&m.response(1)).iter().any(|n| n == "record_finding"), "closed");
+    e.init(&src);
+    let f = f_id(&mut m, 2);
+    m.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}));
+    assert!(names(&m.response(3)).iter().any(|n| n == "record_finding"), "open");
+    let r = m.call(
+        4,
+        "record_finding",
+        json!({"question": "q", "node_ids": [f], "outcome": "useful"}),
+    );
+    assert_eq!(r["result"]["isError"], json!(false), "{r}");
+    assert_eq!(finding_lines(&src).len(), 1);
+}
+
 /// Spec scenario "Two servers append": two `giraph mcp` processes on one
 /// worktree each record 200 findings at the same time.
 #[test]
@@ -623,7 +650,10 @@ fn two_servers_append_at_the_same_time() {
     let got = servers[0].call(300, "findings", json!({"limit": 500}));
     let items = got["result"]["structuredContent"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 400, "{got}");
-    for line in finding_lines(&src) {
-        serde_json::from_str::<Value>(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+    let lines = finding_lines(&src);
+    assert_eq!(lines.len(), 400);
+    for line in lines {
+        let got: giraph::findings::Finding = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
+        assert_eq!((got.v, got.node_ids), (1, vec![f.clone()]), "{line}");
     }
 }

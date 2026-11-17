@@ -231,3 +231,14 @@ The implementation follows D1 to D11. These points differ from the text above or
 - `findings` takes `limit` as the other tools do: 50 by default, clamped to 1 to 500.
 - add-http-mcp-transport `assets/tools.md`: this base has no such file, so this change adds no line there. The change that creates the file adds the lines of `findings` and `record_finding`.
 - The README section "Remove giraph" names `findings.jsonl` as an optional step.
+- D3 `at`: `record_finding` sets `at` when it builds the `Finding` in `call_once`, before the retry and before the append. A CORRUPT retry builds the `Finding` again with a new `at`. Thus `at` is the build time of the successful try, not the time of the append. The value is for information only.
+- D3 `commit`: the write path never writes `null`. A view needs a HEAD, so `record_finding` on an unborn branch fails earlier with the no-HEAD error. The reader still accepts `null`.
+
+## Pre-merge review
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| `tests/embed.rs` calls `Server::open_flags` with 4 arguments, so the `embed` test suite does not compile. The CI jobs build no `embed` feature. | major | Fixed. The call passes `Writes::No`, because semantic search writes nothing (D8). Task 4.3 adds `cargo check -p giraph --tests --features embed`. A `ServerOptions` struct is discarded for now: the other in-flight changes edit the same signature, and a struct in this change makes each of them conflict. |
+| `at` is the build time of the successful try, not the time of the append. `commit` is never null on the write path. | minor | Fixed by a statement in "Implementation notes". The value is for information only, so the code does not change. |
+| No test covers the late open with `Writes::Local`, the D7 read error of `get_node`, or the D10 bad state directory. | minor | Fixed. `tests/mcp.rs` `late_open_keeps_local_writes` starts `giraph mcp` before `giraph init` and records a finding. A mutation to `Writes::default()` in `open_late` makes it fail. `tests/serve.rs` `bad_state_directory_is_a_findings_error` checks a symbolic link and mode 0755. |
+| `two_servers_append_at_the_same_time` parses each line as any JSON value. | minor | Fixed. The test parses each line as `Finding`, checks `v` 1 and the node id, and checks 400 non-empty lines. |

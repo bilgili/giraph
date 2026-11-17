@@ -1481,6 +1481,43 @@ fn finding_of_a_removed_node_is_stale() {
     });
 }
 
+/// add-work-memory D7 and D10: a state directory that others can open, or a
+/// symbolic link in its place, is a tool error of `findings` and
+/// `record_finding`; `get_node` logs it and answers with no `findings` field.
+#[test]
+fn bad_state_directory_is_a_findings_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    let dir = src.join(".git/giraph");
+    rt().block_on(async {
+        let s = serve::open_writes(&src, Some("memory:"), Writes::Local).await.unwrap();
+        let f = id_of(&s, "f").await.unwrap();
+        let rec = json!({"question": "q", "node_ids": [f], "outcome": "useful"});
+        call(&s, "record_finding", rec.clone()).await;
+        let real = src.join("real-giraph");
+        std::fs::rename(&dir, &real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&real, &dir).unwrap();
+        for bad in ["link", "mode"] {
+            if bad == "mode" {
+                std::fs::remove_file(&dir).unwrap();
+                std::fs::rename(&real, &dir).unwrap();
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let err = s.call("findings", &Map::new()).await.unwrap_err();
+            assert!(err.0.contains("findings.jsonl"), "{bad}: {}", err.0);
+            assert!(s.call("record_finding", &obj(rec.clone())).await.is_err(), "{bad}");
+            let node = call(&s, "get_node", json!({"id": f})).await;
+            assert!(node["items"][0]["node"].is_object(), "{bad}: {node}");
+            assert!(node["items"][0].get("findings").is_none(), "{bad}: {node}");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(lines(&src), 1, "a refused finding adds no line");
+        s.close().await;
+    });
+}
+
 /// add-work-memory D8: the default `Writes::No` lists `findings` only.
 #[test]
 fn record_finding_needs_local_writes() {

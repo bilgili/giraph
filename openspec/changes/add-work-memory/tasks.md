@@ -22,3 +22,4 @@
 
 - [x] 4.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
 - [x] 4.2 Run `openspec validate add-work-memory --strict`.
+- [x] 4.3 Run `cargo check -p giraph --tests --features embed`. The CI jobs build no `embed` feature, and this change alters the signature of `Server::open_flags`.

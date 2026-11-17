@@ -236,3 +236,13 @@ The design review ran on 2026-11-17.
 - D8 measured time only, and its upgrade path was a second merge path. Fixed: D8 adds the peak RSS measurement. The memo upgrade covers the committed-only tools only, and `hubs` and `cycles` stay on the overlay.
 
 **Findings dismissed:** none.
+
+## Implementation notes
+
+**Deviation: the meaning of "proven".** `Strength::of` (`query/mod.rs`) is the one owner of the strength label of an edge. It gives `Proven` to `CALLS` and `READS`, `Unproven` to `USAGE`, and nothing to `IMPORTS`, `INHERITS`, and `IMPLEMENTS`. A resolved `IMPORTS`, `INHERITS`, or `IMPLEMENTS` edge is therefore not labelled "proven". In this change, the word "proven" in the spec means "resolved": the target is a node (`Target::Node`). `Projection` keeps an edge by that rule only. `Link` and the tool results carry no strength label, so no second owner of the label exists. The counted kinds and the scores are as in D2 and D4.
+
+**Shared helpers.** `platform::write_atomic`, the "usage: " rule, `store_location`, `Writes`, `impact_seeded`, `repo::read::blob`, and `assets/tools.md` are not in this base, and this design does not need them. The change adds none of them. No row went to `assets/tools.md` or to a SKILL.md, because neither exists.
+
+**Test base.** The unit tests are in `graph/analysis.rs`. The tool tests are `hubs_and_cycles_tools` and `cycle_from_an_uncommitted_edit` in `tests/serve.rs`. The first compares `memory:` and `sqlite:` bytes (without the `view` block).
+
+**Open: the D8 measurement.** The 200,000-node release measurement of time and peak RSS is not done. The benchmark corpus `bench-python-corpus` is not in this checkout. Task 5.3 stays open.

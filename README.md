@@ -309,6 +309,8 @@ The server has these tools:
 | `callees` | The nodes that a node calls. `shape: "names"` gives `{kind, id, name, file}` or `{kind, to_name}` per callee. |
 | `impact` | The nodes that reach a node through reverse edges, with their depth. `kinds: ["TYPE_REF"]` with `include_unproven: true` lists the symbols that take, return, or hold a type. `kinds: ["READS"]` with `depth: 1` lists the readers of a Python module-level variable. `shape: "files"` gives one `{file, depth, count}` per affected file; `shape: "names"` gives `{id, name, kind, file, depth}` per node. |
 | `file_graph` | The nodes of a file, their edges, and the edges from other files. `shape: outline` gives the member names by kind with their first lines; `shape: names` gives the members with their ids; `shape: edges` gives the edges with the file at the other end, without the nodes; `edge_kinds` keeps only some edge kinds. |
+| `hubs` | The nodes that most others depend on, ranked by their count of resolved `CALLS`, `INHERITS`, `IMPLEMENTS`, and `IMPORTS` edges. `direction` is `in` (default), `out`, or `both`. `kinds` and `path` filter the nodes. `{id, name, kind, file, score}` per node. |
+| `cycles` | The dependency cycles: files that import each other (`level: "file"`, default) or symbols that call each other (`level: "symbol"`). A cycle is `{size, members}`, largest first. |
 | `commit_changes` | What one commit added, changed, and removed, by name and grouped by file. A function that only moved lines is a count, not a change. |
 | `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file, with the subject and the date of each commit. |
 | `semantic_search` | The nodes nearest in meaning to a text. Needs the feature `embed`. |

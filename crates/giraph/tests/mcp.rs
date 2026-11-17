@@ -157,6 +157,8 @@ fn handshake_tools_and_line_rules() {
             "callees",
             "impact",
             "file_graph",
+            "hubs",
+            "cycles",
             "commit_changes",
             "history"
         ]

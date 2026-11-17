@@ -7,9 +7,11 @@ use std::collections::BTreeMap;
 use gg_extract::Kind;
 use serde_json::{Map, Value, json};
 
+use crate::graph::analysis::{Direction, Level};
 use crate::graph::changes::Status;
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
 use crate::history::{self, CommitChanges};
+use crate::query::analysis;
 use crate::query::{self, FileGraph, Hit, Impact, Lookup, NodeInfo, NodeRef, Page, Search, Strength};
 use crate::read::{Field, GraphRead, Match};
 
@@ -112,6 +114,25 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
             ),
         ),
         (
+            "hubs",
+            "The nodes that most others depend on: the score of a node is its number of CALLS, INHERITS, IMPLEMENTS, and IMPORTS edges that target a node (resolved), in direction in (default, edges to the node), out, or both. USAGE and TYPE_REF edges and edges from a node to itself do not count. IMPORTS edges run between Module nodes, so they count only when kinds includes Module. kinds: node kinds, default Class, Function, Method. path: a file prefix. A node with score 0 is absent. Order: score, highest first, then node id. Items: {id, name, kind, file, score}.",
+            obj(
+                json!({"limit": json!({"type": "integer", "minimum": 1, "maximum": query::LIMIT_MAX, "default": HUBS_LIMIT_DEFAULT}),
+                       "kinds": node_kinds, "direction": {"enum": ["in", "out", "both"], "default": "in"},
+                       "path": {"type": "string"}}),
+                &[],
+            ),
+        ),
+        (
+            "cycles",
+            "The dependency cycles of the view: the strongly connected components with two or more members, largest first. level file (default): files that import each other, through resolved IMPORTS edges. level symbol: Class, Function, Method, and Variable nodes that call each other, through resolved CALLS edges. A self-import and a recursion are no cycle. limit: the number of cycles. Items: {size, members: [{id, name, file}]}; members holds at most 500 entries and size is the full count; truncated is true on a cut list.",
+            obj(
+                json!({"level": {"enum": ["file", "symbol"], "default": "file"},
+                       "limit": json!({"type": "integer", "minimum": 1, "maximum": query::LIMIT_MAX, "default": CYCLES_LIMIT_DEFAULT})}),
+                &[],
+            ),
+        ),
+        (
             COMMIT_CHANGES,
             "What one commit changed, by name, grouped by file: the change from its base (the nearest first-parent ancestor with a graph commit; for a merge, the first parent) to the commit. Each file entry has added, changed, and removed lists of {name, kind, qn?, sig?} (qn: the name inside the file, only when it differs from name; sig: only to tell overloads apart), moved (the count of nodes whose only change is their line span), and status added or removed for a new or deleted file. rev: any revision, such as a short sha. path: only files whose path starts with it. limit: the number of file entries. No view block: history does not depend on HEAD.",
             obj(
@@ -132,6 +153,10 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
         ),
     ]
 }
+
+/// The default `limit` of `hubs` and `cycles` (add-hub-and-cycle-analysis D6).
+const HUBS_LIMIT_DEFAULT: usize = 10;
+const CYCLES_LIMIT_DEFAULT: usize = 50;
 
 /// The history tool (add-commit-changes-tool). It reads the graph repository
 /// through the fold cache, not the index store, so the server runs it apart.
@@ -588,6 +613,11 @@ enum Shape {
     Outline,
 }
 
+/// `{id, name, file}` of a `hubs` or `cycles` entry.
+fn member_json(n: &Node) -> Value {
+    json!({"id": n.id.to_string(), "name": n.name, "file": n.file})
+}
+
 fn names_json(n: &Node) -> Value {
     json!({"id": n.id.to_string(), "kind": n.kind.as_str(), "name": n.name, "qn": n.qn, "span": n.span})
 }
@@ -862,6 +892,43 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
                 _ => BTreeMap::new(),
             };
             Ok(file_json(&f, shape, &files))
+        }
+        "hubs" => {
+            let kinds = list_arg(args, "kinds", Kind::parse)?
+                .unwrap_or_else(|| vec![Kind::Class, Kind::Function, Kind::Method]);
+            let dir = match str_arg(args, "direction")?.as_deref() {
+                None | Some("in") => Direction::In,
+                Some("out") => Direction::Out,
+                Some("both") => Direction::Both,
+                Some(v) => return Err(ToolError(format!("direction must be in, out, or both: {v}"))),
+            };
+            let limit = query::clamp_limit(Some(usize_arg(args, "limit")?.unwrap_or(HUBS_LIMIT_DEFAULT)));
+            let path = str_arg(args, "path")?;
+            let p = analysis::hubs(r, &kinds, dir, path.as_deref(), limit).await?;
+            let hubs = page(&p, |h| {
+                let mut v = member_json(&h.node);
+                v["kind"] = json!(h.node.kind.as_str());
+                v["score"] = json!(h.score);
+                v
+            });
+            Ok(json!({"hubs": hubs}))
+        }
+        "cycles" => {
+            let level = match str_arg(args, "level")?.as_deref() {
+                None | Some("file") => Level::File,
+                Some("symbol") => Level::Symbol,
+                Some(v) => return Err(ToolError(format!("level must be file or symbol: {v}"))),
+            };
+            let limit = query::clamp_limit(Some(usize_arg(args, "limit")?.unwrap_or(CYCLES_LIMIT_DEFAULT)));
+            let p = analysis::cycles(r, level, limit).await?;
+            let cycles = page(&p, |c| {
+                let mut v = json!({"size": c.size, "members": c.members.iter().map(member_json).collect::<Vec<_>>()});
+                if c.truncated {
+                    v["truncated"] = json!(true);
+                }
+                v
+            });
+            Ok(json!({"cycles": cycles}))
         }
         other => Err(ToolError(format!("unknown tool {other}"))),
     }

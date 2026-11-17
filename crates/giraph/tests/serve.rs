@@ -181,6 +181,8 @@ fn tools_change_nothing_in_the_graph_repository() {
             ("callees", json!({"id": f})),
             ("impact", json!({"id": f})),
             ("file_graph", json!({"path": "a.py"})),
+            ("hubs", json!({})),
+            ("cycles", json!({"level": "symbol"})),
             ("commit_changes", json!({"rev": "HEAD"})),
             ("history", json!({"name": "f"})),
         ] {
@@ -1324,5 +1326,155 @@ fn strict_arguments_and_references() {
         assert_eq!(commits[&one]["date"], json!(date));
         assert_eq!(commits[&sha]["subject"], json!("x".repeat(72)), "{h}");
         assert_eq!(commits[&two]["subject"], json!("first line second line"), "{h}");
+    });
+}
+
+/// Files `name -> text` in a fresh committed and initialised repository.
+fn repo_with(e: &Env, files: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+    let src = e.bare_source();
+    for (path, text) in files {
+        write(&src, path, text);
+    }
+    e.commit(&src, "one");
+    let graph = e.init(&src);
+    (src, graph)
+}
+
+fn file_names_of(v: &Value, list: &str) -> Vec<Vec<String>> {
+    v[list]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            c["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["file"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+/// add-hub-and-cycle-analysis: `hubs` with `path` and `limit`, `cycles` on an
+/// acyclic and a cyclic fixture, argument errors, and the same bytes on
+/// `memory:` and `sqlite:`.
+#[test]
+fn hubs_and_cycles_tools() {
+    let e = Env::new();
+    let calls: String = (0..4).map(|i| format!("def c{i}():\n    log()\n\n")).collect();
+    let (src, _graph) = repo_with(
+        &e,
+        &[
+            ("src/store/x.py", &format!("def log():\n    return 1\n\n{calls}")),
+            ("src/other/y.py", "def log2():\n    return 1\n\ndef g():\n    log2()\n"),
+            ("a.py", "import b\n"),
+            ("b.py", "import c\n"),
+            ("c.py", "x = 1\n"),
+        ],
+    );
+    let mut seen: Vec<(Value, Value, Value, Value)> = Vec::new();
+    for url in stores(&e) {
+        rt().block_on(async {
+            let s = serve::open(&src, Some(&url)).await.unwrap();
+            let all = call(&s, "hubs", json!({})).await;
+            let items = all["hubs"]["items"].as_array().unwrap();
+            assert_eq!(items[0]["name"], json!("log"), "{all}");
+            assert_eq!(items[0]["score"], json!(4));
+            assert!(items.iter().all(|i| i["score"].as_u64().unwrap() > 0));
+            let scoped = call(&s, "hubs", json!({"path": "src/store/", "limit": 3})).await;
+            let items = scoped["hubs"]["items"].as_array().unwrap();
+            assert!(
+                items.len() <= 3
+                    && items
+                        .iter()
+                        .all(|i| i["file"].as_str().unwrap().starts_with("src/store/"))
+            );
+            let out = call(&s, "hubs", json!({"direction": "out", "limit": 2})).await;
+            assert_eq!(out["hubs"]["items"].as_array().unwrap().len(), 2);
+            assert_eq!(out["hubs"]["truncated"], json!(true));
+            let none = call(&s, "cycles", json!({})).await;
+            assert_eq!(none["cycles"]["items"], json!([]), "{none}");
+            assert_eq!(none["view"]["working"], json!("absent"));
+            let sym = call(&s, "cycles", json!({"level": "symbol"})).await;
+            assert_eq!(sym["cycles"]["items"], json!([]));
+            for (tool, bad, msg) in [
+                (
+                    "hubs",
+                    json!({"direction": "up"}),
+                    "direction must be in, out, or both: up",
+                ),
+                ("hubs", json!({"kinds": ["Nope"]}), "bad kinds item"),
+                ("cycles", json!({"level": "x"}), "level must be file or symbol: x"),
+                ("cycles", json!({"extra": 1}), "extra"),
+            ] {
+                let err = s.call(tool, &obj(bad)).await.unwrap_err();
+                assert!(err.0.contains(msg), "{tool}: {}", err.0);
+            }
+            seen.push((all, scoped, none, sym));
+            s.close().await;
+        });
+    }
+    let strip = |v: &Value| {
+        let mut v = v.clone();
+        v.as_object_mut().map(|m| m.remove("view"));
+        serde_json::to_vec(&v).unwrap()
+    };
+    for i in 0..3 {
+        let (m, q) = (&seen[0], &seen[1]);
+        let pick = |t: &(Value, Value, Value, Value)| [t.0.clone(), t.1.clone(), t.2.clone()][i].clone();
+        assert_eq!(
+            strip(&pick(m)),
+            strip(&pick(q)),
+            "memory and sqlite give the same bytes"
+        );
+    }
+}
+
+/// A working delta that adds `c.py -> a.py` closes the import cycle of the
+/// committed `a.py -> b.py -> c.py`.
+#[test]
+fn cycle_from_an_uncommitted_edit() {
+    use giraph::graph::model::{Edge, EdgeKind, NodeId, Records, Target};
+    let e = Env::new();
+    let (src, graph) = repo_with(
+        &e,
+        &[("a.py", "import b\n"), ("b.py", "import c\n"), ("c.py", "x = 1\n")],
+    );
+    let head = e.git(&src, &["rev-parse", "HEAD"]);
+    let g = e.tag(&graph, &head).unwrap();
+    let _w = FakeWatcher::start(&src);
+    let path = graph.join("deltas/WORKING.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let before = call(&s, "cycles", json!({})).await;
+        assert_eq!(before["cycles"]["items"], json!([]), "{before}");
+        let module = |file: &'static str| {
+            let s = &s;
+            async move {
+                let v = call(
+                    s,
+                    "search_nodes",
+                    json!({"query": file.trim_end_matches(".py"), "kinds": ["Module"], "file_prefix": file}),
+                )
+                .await;
+                NodeId::parse(v["items"][0]["id"].as_str().unwrap()).unwrap()
+            }
+        };
+        let (a, c) = (module("a.py").await, module("c.py").await);
+        let mut r = Records::default();
+        r.add_edges.insert(Edge {
+            kind: EdgeKind::Imports,
+            from: c,
+            to: Target::Node(a),
+        });
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let v = call(&s, "cycles", json!({})).await;
+        assert_eq!(v["view"]["working"], json!("applied"), "{v}");
+        let mut cycles = file_names_of(&v, "cycles");
+        cycles.iter_mut().for_each(|c| c.sort());
+        assert_eq!(cycles, [["a.py", "b.py", "c.py"]], "{v}");
+        assert_eq!(v["cycles"]["items"][0]["size"], json!(3));
     });
 }

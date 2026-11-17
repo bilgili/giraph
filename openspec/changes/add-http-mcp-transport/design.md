@@ -65,7 +65,7 @@ The proposal puts the registry in `serve/mod.rs`. This design puts it in `serve/
 
 1. Take a permit of a semaphore of 64. A connection over the limit waits in the kernel backlog.
 2. Serve HTTP/1.1 with `http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(10 s)`. A peer that sends no complete request head in 10 s loses the connection.
-3. Drop the connection when no request is in progress for 30 s (the idle limit). `serve::http` owns this timer.
+3. hyper starts the header read timeout again at each wait for a next request head. Thus the 10 s timeout is also the idle limit of a keep-alive connection. `serve::http` has no other connection timer.
 4. For each request, run the gate (D3), then pass the request to `StreamableHttpService`.
 
 The `StreamableHttpServerConfig` is `StreamableHttpServerConfig::default()` with these builder calls:
@@ -76,11 +76,10 @@ The `StreamableHttpServerConfig` is `StreamableHttpServerConfig::default()` with
 | `.with_max_request_body_bytes(1 << 20)` | The line limit of standard input. |
 | `.with_allowed_hosts(..)` or `.disable_allowed_hosts()` | The host rule of D3. |
 | The stateless mode with JSON responses, for every protocol version | No MCP session and no standalone GET stream. Thus no stream holds a permit for a long time, and the server needs no session count limit. |
-| The shutdown cancellation token | Ctrl+C and SIGTERM stop new requests. |
 
 The stateless mode is one mode for all versions, and `rmcp` already uses it for `2026-07-28`. A tool call is one POST and one JSON response. giraph sends no request and no notification to the client, so it loses nothing without the event stream. Over HTTP, a cancel is the close of the request: hyper drops the service future, and that drops the call. This is the `Finish` action of the model (D9). A `notifications/cancelled` in a second POST cannot name a request of another POST in the stateless mode, so the server accepts it and ignores it. Slice 1 checks the builder names of the stateless mode against `rmcp` 3.8. Discarded: the stateful mode. It needs a count limit for MCP sessions, and its GET streams hold permits.
 
-On shutdown, the server stops the accept loop, waits for the open requests at most one tool deadline, and then calls `Registry::close`. An open task can end after `Registry::close`. Its session then has no owner, and the process exit drops it. The index store is a cache, so this loses nothing.
+On Ctrl+C or SIGTERM, the server stops the accept loop and sends a stop to each connection. Each connection calls the hyper `graceful_shutdown`, so an open request finishes. The server waits for the open requests at most one tool deadline, and then calls `Registry::close`. An open task can end after `Registry::close`. Its session then has no owner, and the process exit drops it. The index store is a cache, so this loses nothing.
 
 Discarded: `axum`. It adds a router that one path does not need. Discarded: `tiny_http`. It is synchronous and has no event stream, so giraph would have to write the Streamable HTTP protocol. Discarded: an HTTP parser written for giraph. A parser at a trust boundary is a security risk.
 
@@ -121,7 +120,7 @@ Logs: one start line `giraph mcp: serving http://<addr>/mcp (projects: <names>)`
 
 | Boundary | Crosses it | Trust | Control |
 |---|---|---|---|
-| Network to listener | TCP connections | None | Token on every start, connection limit of 64, header read timeout of 10 s, idle limit of 30 s, `Connection: close` on 401, 403, and 404, body limit of 1 MiB, token before body read. |
+| Network to listener | TCP connections | None | Token on every start, connection limit of 64, header read timeout of 10 s (also the idle limit), `Connection: close` on 401, 403, and 404, body limit of 1 MiB, token before body read. |
 | Proxy to listener | Forwarded requests with a public `Host` | The operator | The token. `--allowed-host` names the public host. |
 | Browser on the same host to loopback | Requests from web pages | None | The token, the `Origin` check (403), the `Host` check (DNS rebinding), no CORS (Cross-Origin Resource Sharing) headers. |
 | Other local users to loopback | Requests | None | The token. |
@@ -180,7 +179,7 @@ The memory ceiling: at most 8 resident entries, and at most one live session for
 
 With more than one `--project`:
 
-- Two projects that share a store location stop the start with status 1. The check calls `serve::store_location` (add-multi-repo-graph D4) for each project. It thus covers `--store`, `GIRAPH_INDEX_URL`, the `giraph.indexUrl` of each project, and one `GIRAPH_INDEX_NAMESPACE` on Postgres. Example: `--store sqlite:<dir>` gives every project `<dir>/main.sqlite`, and `prune_slots` of one project would drop the slots of the other. `sqlite:` (one directory per graph repository) and `memory:` work. The first change that lands of this change and `add-multi-repo-graph` adds `store_location`.
+- Two projects of different graph repositories that share a store location stop the start with status 1. Two projects with one location and one slot also stop it. The check calls `serve::store_location` (add-multi-repo-graph D4) for each project. It thus covers `--store`, `GIRAPH_INDEX_URL`, the `giraph.indexUrl` of each project, and one `GIRAPH_INDEX_NAMESPACE` on Postgres. Example: `--store sqlite:<dir>` gives every project `<dir>/main.sqlite`, and `prune_slots` of one project would drop the slots of the other. `sqlite:` (one directory per graph repository) and `memory:` work. Two worktrees of one graph repository share the default `sqlite:` directory with different slots, and they pass: `prune_slots` of each keeps the slot of the other, because that slot is a live linked worktree. Limit: the check skips a project that has no graph repository at start. A late `giraph init` in that project is not checked. Docs state this limit. The first change that lands of this change and `add-multi-repo-graph` adds `store_location`.
 - `--vectors` stops the start with status 1. Each session would load its own embedding model.
 
 ### D7. MCP resources
@@ -329,10 +328,24 @@ The implementation follows D1 to D11 with these deviations. Each row names the r
 | D7: `Session::status_args()` (add-multi-repo-graph) | The status read sends `{}`, plus `project` with projects. | This base has no workspace mode. add-multi-repo-graph adds `status_args`. |
 | D7: `giraph://report` and `giraph://report/<name>` | Not listed. | The tool `graph_report` does not exist in this base (add-orientation-report). That change adds the rows at the places that D7 names. |
 | D7: a tool error of a status read | The JSON-RPC error `-32603` with the tool error text. | D7 names no error for this case. A resource has no `isError` field. |
-| D11: a cancelled call over HTTP keeps the old revision of the slot | The test closes the request during a paused call and checks that the server still answers. | The drop path is the one of standard input and output (`select!` on the request token in `Mcp::call_tool`). `rmcp` cancels that token when hyper drops the request. The cancel tests of standard input and output cover that drop. |
+| D11: a cancelled call over HTTP keeps the old revision of the slot | The test closes the request during a paused call. It checks the log line `call cancelled` of the cancel arm (feature `test-seams`), and then that the server still answers. | The drop path is the one of standard input and output (`select!` on the request token in `Mcp::bounded`). `rmcp` cancels that token when hyper drops the request. The cancel tests of standard input and output check the revision after that drop. |
 
 Shared helpers that this change adds, because no earlier change in its base added them:
 
 - The `usage: ` rule of add-graph-exports D6 in `main.rs`: a text that starts with `usage: ` gives status 2.
 - `crates/giraph/assets/tools.md` and its test `serve::registry::tests::tools_md_names_every_tool`, also for `semantic_search` under `embed`.
 - `serve::store_location` (add-multi-repo-graph D4), beside `store_args` in `serve/mod.rs`, with its unit test.
+
+## Pre-merge review
+
+The Opus pre-merge review of the branch ran on 2026-11-17. This section records the outcome of each finding.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| `check_stores` refuses two worktrees of one repository on the default `sqlite:` store, though their slots differ | minor | Fixed. `check_stores` refuses one location only for two graph repositories, or for one slot (D6). The test `two_worktrees_of_one_repository` serves both worktrees. `docs/mcp-server.md` states the rule. |
+| `deadline_and_closed_request` passes also when the close does not cancel the call | minor | Fixed. `Mcp::bounded` logs `call cancelled` in its cancel arm (feature `test-seams`). The test waits for that line after the close. A cancel that does not arrive gives `timed out` after 1 s and no line. |
+| `read_resource` uses the deadline but not the cancel of the request | minor | Fixed. `Mcp::bounded` is the one owner of the deadline and the cancel. `call_tool` and `read_resource` both use it. |
+| No test of the shutdown path (D2) | minor | Fixed. The Unix test `sigterm_lets_an_open_call_finish` sends SIGTERM during a paused call. It checks the answer 200, the exit status 0, and an exit within one deadline. |
+| A lasting `accept` error spins the runtime thread | minor | Fixed. The accept loop waits 100 ms after each failed `accept`. No test: the test cannot cause descriptor exhaustion in a reliable way. |
+| `check_stores` does not check a project that gets its graph repository after the start | minor | Recorded as a limit in D6 and in `docs/mcp-server.md`. A check in `Registry::call` is discarded for now: the case needs a late `giraph init` and a shared explicit store. |
+| D2 and D4 still name an idle limit of 30 s and the `rmcp` shutdown token | minor | Fixed. D2 step 3, the D2 config table, the D2 shutdown text, and the D4 row "Network to listener" state the implemented controls. The table "Implementation deviations" keeps the history. |

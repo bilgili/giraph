@@ -255,25 +255,29 @@ pub fn parse_projects(specs: &[String], cwd: &Path) -> Result<Vec<(String, PathB
     Ok(out)
 }
 
-/// D6: two projects with one store location prune each other's slots, so
-/// the start stops. A project without a graph repository has no location
-/// yet. Synchronous: it runs git children.
+/// D6: two projects of two graph repositories with one store location prune
+/// each other's slots, and two projects with one location and one slot share
+/// a slot, so the start stops. Two worktrees of one graph repository (one
+/// default SQLite directory, two slots) know each other's worktrees and pass.
+/// A project without a graph repository has no location yet; a late
+/// `giraph init` is not checked (D6). Synchronous: it runs git children.
 pub fn check_stores(projects: &[(String, PathBuf)], flag: Option<&str>) -> Result<(), String> {
-    let mut seen: Vec<(String, &str)> = Vec::new();
+    let mut seen: Vec<(String, PathBuf, super::SlotKey, &str)> = Vec::new();
     for (name, path) in projects {
         let Ok(Some(repo)) = crate::repo::marker::open(path) else {
             continue;
         };
-        let (url, opts, dir, _) = super::store_args(&repo, flag)?;
+        let (url, opts, dir, slot) = super::store_args(&repo, flag)?;
         let Some(loc) = super::store_location(&url, &opts, &dir) else {
             continue;
         };
-        if let Some((_, other)) = seen.iter().find(|(l, _)| *l == loc) {
+        let clash = seen.iter().find(|(l, d, s, _)| *l == loc && (*d != dir || *s == slot));
+        if let Some((.., other)) = clash {
             return Err(format!(
                 "projects {other} and {name} use one store location {loc}; give each project its own store"
             ));
         }
-        seen.push((loc, name));
+        seen.push((loc, dir, slot, name));
     }
     Ok(())
 }

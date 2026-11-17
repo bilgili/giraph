@@ -100,7 +100,7 @@ giraph mcp --http 127.0.0.1:8765 --allowed-host mcp.example.com
 giraph mcp --http 127.0.0.1:8765 --project app="$HOME/src/app" --project core="$HOME/src/core"
 ```
 
-With two or more projects, each project needs its own index store location. `--store sqlite:<directory>` for all projects stops the start; use the default `sqlite:` or `memory:`. `--vectors` with `--project` stops the start, because each project would load its own embedding model.
+With two or more projects, the server checks the index store location of each project at start. Two projects of different graph repositories with one location stop the start, because each project would drop the slots of the other. For example, `--store sqlite:<directory>` for two repositories stops the start; use the default `sqlite:` or `memory:`. Two worktrees of one repository share the default `sqlite:` directory with different slots, and they serve together. The server does not check a project that has no graph repository at start. If you run `giraph init` in such a project later, give it a store location that no other project uses. `--vectors` with `--project` stops the start, because each project would load its own embedding model.
 
 **Memory ceiling.** The server holds the views of at most 8 projects. It closes the least recently used one when a ninth project gets a call. A call that still runs keeps its project open until it ends. Thus each registered project has at most one live session. Each live session holds its view cache and its fold cache, with up to 3 folds per project at the peak of a call. Thus 8 large graphs need 8 sessions and up to 24 folds in memory. To use less memory, run a second server with fewer projects.
 

@@ -439,7 +439,71 @@ fn deadline_and_closed_request() {
     write!(c, "{head}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     drop(c);
+    // The close cancels the call (the request token reaches `context.ct`),
+    // before the deadline of 1 s could end it as `timed out`.
+    let text = || std::fs::read_to_string(&s.log).unwrap_or_default();
+    assert!(wait_until(WAIT, || text().contains("call cancelled")), "{}", text());
     assert_eq!(s.rpc("ping", json!({}))["result"], json!({}));
+}
+
+/// D2 shutdown: SIGTERM stops the server, an open call still gets its
+/// answer, and the process exits with status 0 within one deadline.
+#[cfg(unix)]
+#[test]
+fn sigterm_lets_an_open_call_finish() {
+    let e = Env::new();
+    let src = project(&e, "src");
+    let mut s = serve(
+        &e,
+        &src,
+        &["--store", "memory:"],
+        &[("GIRAPH_MCP_PAUSE_MS", "1500"), ("GIRAPH_MCP_DEADLINE_SECS", "5")],
+    );
+    let (addr, head) = (s.addr, s.head("/mcp", &format!("Authorization: Bearer {TOKEN}\r\n")));
+    let call = std::thread::spawn(move || {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "graph_status", "arguments": {}}});
+        raw(addr, &head, &body.to_string())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let t0 = Instant::now();
+    let kill = std::process::Command::new("kill")
+        .args(["-TERM", &s.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let (code, _, body) = call.join().unwrap();
+    assert_eq!(code, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["result"]["isError"], json!(false), "{v}");
+    let mut exit = None;
+    assert!(wait_until(Duration::from_secs(10), || {
+        exit = s.child.try_wait().unwrap();
+        exit.is_some()
+    }));
+    assert_eq!(exit.unwrap().code(), Some(0));
+    assert!(t0.elapsed() < Duration::from_secs(5 + 2), "{:?}", t0.elapsed());
+}
+
+/// D6: two source worktrees of one repository share the default `sqlite:`
+/// directory, with different slots, so they serve together.
+#[test]
+fn two_worktrees_of_one_repository() {
+    let e = Env::new();
+    let a = project(&e, "a");
+    let wt = e.root().join("a-wt");
+    e.git(&a, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "topic"]);
+    let (pa, pw) = (format!("a={}", a.display()), format!("w={}", wt.display()));
+    let s = serve(&e, e.root().as_path(), &["--project", &pa, "--project", &pw], &[]);
+    let slots: Vec<Value> = ["a", "w"]
+        .iter()
+        .map(|p| {
+            let st = s.call("graph_status", json!({"project": p}));
+            assert_eq!(st["result"]["isError"], json!(false), "{st}");
+            st["result"]["structuredContent"]["view"]["slot"].clone()
+        })
+        .collect();
+    assert_ne!(slots[0], slots[1], "{slots:?}");
 }
 
 /// Task 3.4: a ping gets its answer while the first call of a project opens

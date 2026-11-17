@@ -43,6 +43,26 @@ impl Mcp {
     pub(crate) fn new(registry: Arc<Registry>, deadline: Duration) -> Mcp {
         Mcp { registry, deadline }
     }
+
+    /// The one owner of the deadline and the cancel (D15, add-http-mcp-transport
+    /// D2), for `tools/call` and `resources/read`: `Err` is "cancelled" or
+    /// "timed out". A cancel drops `work`, and with it any open write
+    /// transaction, which rolls back.
+    async fn bounded<T>(
+        &self,
+        context: &RequestContext<RoleServer>,
+        work: impl Future<Output = T>,
+    ) -> Result<T, &'static str> {
+        tokio::select! {
+            () = context.ct.cancelled() => {
+                // Test seam (the HTTP cancel test). Live only with `test-seams`.
+                #[cfg(feature = "test-seams")]
+                super::log(format_args!("call cancelled"));
+                Err("cancelled")
+            }
+            r = tokio::time::timeout(self.deadline, work) => r.map_err(|_| "timed out"),
+        }
+    }
 }
 
 impl ServerHandler for Mcp {
@@ -80,16 +100,10 @@ impl ServerHandler for Mcp {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = request.arguments.unwrap_or_default();
-        let work = tokio::time::timeout(self.deadline, self.registry.call(&request.name, args));
-        // A cancel drops `work`, and with it any open write transaction,
-        // which rolls back (D15).
-        let result = tokio::select! {
-            () = context.ct.cancelled() => CallToolResult::error(vec![ContentBlock::text("cancelled")]),
-            r = work => match r {
-                Err(_) => CallToolResult::error(vec![ContentBlock::text("timed out")]),
-                Ok(Ok(v)) => CallToolResult::structured(v),
-                Ok(Err(e)) => CallToolResult::error(vec![ContentBlock::text(e.0)]),
-            },
+        let result = match self.bounded(&context, self.registry.call(&request.name, args)).await {
+            Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
+            Ok(Ok(v)) => CallToolResult::structured(v),
+            Ok(Err(e)) => CallToolResult::error(vec![ContentBlock::text(e.0)]),
         };
         Ok(CallToolResponse::Complete(result))
     }
@@ -106,17 +120,16 @@ impl ServerHandler for Mcp {
         Ok(ListResourcesResult::with_all_items(list.collect()))
     }
 
-    /// A status URI runs `graph_status` under the deadline; a tool error is
-    /// the JSON-RPC error -32603 with its text.
+    /// A status URI runs `graph_status` under the deadline and the cancel of
+    /// a tool call; a tool error is the JSON-RPC error -32603 with its text.
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri;
-        let read = tokio::time::timeout(self.deadline, self.registry.read(&uri)).await;
-        match read {
-            Err(_) => Err(ErrorData::internal_error("timed out", None)),
+        match self.bounded(&context, self.registry.read(&uri)).await {
+            Err(why) => Err(ErrorData::internal_error(why, None)),
             Ok(None) => Err(ErrorData::resource_not_found(format!("unknown resource {uri}"), None)),
             Ok(Some(Err(e))) => Err(ErrorData::internal_error(e.0, None)),
             Ok(Some(Ok((mime, text)))) => {

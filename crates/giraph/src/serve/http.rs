@@ -42,6 +42,8 @@ const MAX_CONNECTIONS: usize = 64;
 /// connection (D2). hyper restarts it at each wait for a next head, so it is
 /// also the idle limit of a keep-alive connection.
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// The pause after a failed `accept`.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// The body limit: the line limit of standard input.
 const MAX_BODY: usize = 1 << 20;
 const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
@@ -142,7 +144,10 @@ pub async fn serve(
             r = listener.accept() => match r {
                 Ok((s, _)) => s,
                 Err(e) => {
+                    // A lasting error (EMFILE) must not spin the one runtime
+                    // thread and starve the connections that free handles.
                     log(format_args!("accept failed: {}", e.kind()));
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
                     continue;
                 }
             },

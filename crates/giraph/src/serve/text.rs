@@ -14,7 +14,10 @@ pub fn lines(tool: &str, result: &Value) -> Option<Vec<String>> {
         return None;
     }
     if let Some(groups) = result.get("groups").and_then(Value::as_array) {
-        return Some(groups.iter().flat_map(group_lines).collect());
+        // Name-targeted hits of the `brief` shape follow the groups.
+        let names = result.get("names").and_then(Value::as_array).into_iter().flatten();
+        let names = names.map(|n| format!("\t{}", scalar(n)));
+        return Some(groups.iter().flat_map(group_lines).chain(names).collect());
     }
     let items = result.get("items")?.as_array()?;
     Some(items.iter().map(item_line).collect())
@@ -57,6 +60,9 @@ fn item_line(item: &Value) -> String {
         .or_else(|| item["to_name"].as_str());
     if let Some(n) = name {
         cols.push(n.to_owned());
+    } else if node["id"].as_str().is_none() {
+        // A hit with no node keeps an identifier.
+        cols.extend(["from", "to"].iter().find_map(|k| item[*k].as_str()).map(str::to_owned));
     }
     for k in ["depth", "count"] {
         if let Some(v) = item.get(k).filter(|v| !v.is_null()) {
@@ -93,6 +99,14 @@ mod tests {
         assert_eq!(lines("callers", &r).unwrap(), ["a.py:3\tCALLS\ta.f\tab"]);
         let r = json!({"items": [{"kind": "USAGE", "from": "x", "to_name": "zed"}]});
         assert_eq!(lines("callees", &r).unwrap(), ["USAGE\tzed"]);
+    }
+
+    #[test]
+    fn brief_names_and_node_less_edge() {
+        let r = json!({"groups": [{"file": "a.py", "hits": [["f", 1]]}], "names": ["print"]});
+        assert_eq!(lines("callees", &r).unwrap(), ["a.py:1\tf", "\tprint"]);
+        let r = json!({"items": [{"kind": "CALLS", "from": "x"}]});
+        assert_eq!(lines("callers", &r).unwrap(), ["CALLS\tx"]);
     }
 
     #[test]

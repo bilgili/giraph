@@ -201,11 +201,14 @@ fn parse_q(args: &[String]) -> Result<Q, String> {
                 }
             }
             "--format" => {
-                format = Some(match it.next().map(String::as_str) {
+                let f = match it.next().map(String::as_str) {
                     Some("json") => Format::Json,
                     Some("text") => Format::Text,
                     _ => return Err("usage: --format takes json or text".into()),
-                });
+                };
+                if format.replace(f).is_some() {
+                    return Err("usage: --format twice".into());
+                }
             }
             w if w.starts_with("--") => return Err(format!("usage: unknown option {w}")),
             w => {
@@ -252,6 +255,10 @@ fn no_match(v: &Value) -> bool {
     if v.get("truncated") == Some(&Value::Bool(true)) {
         return false;
     }
+    // The `brief` shape lists name-targeted hits beside `groups`.
+    if v.get("names").and_then(Value::as_array).is_some_and(|n| !n.is_empty()) {
+        return false;
+    }
     ["items", "groups", "nodes"]
         .iter()
         .any(|k| v.get(*k).and_then(Value::as_array).is_some_and(Vec::is_empty))
@@ -281,7 +288,6 @@ fn out_lines(lines: &[String]) -> u8 {
 
 /// `giraph q` (add-cli-queries D4): one tool call through `Session::call`.
 fn q(cwd: &Path, args: &[String]) -> ExitCode {
-    use std::io::IsTerminal;
     let usage = |m: &str| {
         eprintln!("{m}");
         eprintln!("{Q_USAGE}");
@@ -312,46 +318,60 @@ fn q(cwd: &Path, args: &[String]) -> ExitCode {
                 return 1;
             }
         };
-        let tools = session.tools();
-        let Some((_, _, schema)) = tools.iter().find(|(n, _, _)| *n == tool) else {
-            let names: Vec<&str> = tools.iter().map(|(n, _, _)| *n).collect();
-            eprintln!("usage: unknown tool {tool}; tools: {}", names.join(", "));
-            return 2;
-        };
-        let call_args: Map<String, Value> =
-            json.unwrap_or_else(|| pairs.iter().map(|(k, v)| (k.clone(), q_value(schema, k, v))).collect());
-        if let Err(e) = giraph::serve::check_args(schema, &call_args) {
-            eprintln!("usage: {}", e.0);
-            return 2;
-        }
-        let deadline = giraph::serve::protocol::deadline_from_env();
-        let code = match tokio::time::timeout(deadline, session.call(&tool, &call_args)).await {
-            Err(_) => {
-                eprintln!("giraph q: timed out");
-                1
-            }
-            Ok(Err(e)) => {
-                eprintln!("giraph q: {}", e.0);
-                1
-            }
-            Ok(Ok(v)) => q_print(
-                &tool,
-                &v,
-                format.unwrap_or_else(|| {
-                    if std::io::stdout().is_terminal() {
-                        Format::Text
-                    } else {
-                        Format::Json
-                    }
-                }),
-            ),
-        };
+        // One owner of the session lifecycle: every exit after the start
+        // closes the store (D4 step 8).
+        let code = q_run(&session, &tool, pairs, json, format).await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(1), session.close()).await;
         code
     });
     // D4 step 9: do not wait for blocking tasks of a call that timed out.
     rt.shutdown_background();
     ExitCode::from(code)
+}
+
+/// Steps 4 to 7 of D4 against an open session; returns the exit status.
+async fn q_run(
+    session: &giraph::serve::Session,
+    tool: &str,
+    pairs: Vec<(String, String)>,
+    json: Option<Map<String, Value>>,
+    format: Option<Format>,
+) -> u8 {
+    use std::io::IsTerminal;
+    let tools = session.tools();
+    let Some((_, _, schema)) = tools.iter().find(|(n, _, _)| *n == tool) else {
+        let names: Vec<&str> = tools.iter().map(|(n, _, _)| *n).collect();
+        eprintln!("usage: unknown tool {tool}; tools: {}", names.join(", "));
+        return 2;
+    };
+    let call_args: Map<String, Value> =
+        json.unwrap_or_else(|| pairs.iter().map(|(k, v)| (k.clone(), q_value(schema, k, v))).collect());
+    if let Err(e) = giraph::serve::check_args(schema, &call_args) {
+        eprintln!("usage: {}", e.0);
+        return 2;
+    }
+    let deadline = giraph::serve::protocol::deadline_from_env();
+    match tokio::time::timeout(deadline, session.call(tool, &call_args)).await {
+        Err(_) => {
+            eprintln!("giraph q: timed out");
+            1
+        }
+        Ok(Err(e)) => {
+            eprintln!("giraph q: {}", e.0);
+            1
+        }
+        Ok(Ok(v)) => q_print(
+            tool,
+            &v,
+            format.unwrap_or_else(|| {
+                if std::io::stdout().is_terminal() {
+                    Format::Text
+                } else {
+                    Format::Json
+                }
+            }),
+        ),
+    }
 }
 
 /// D5 and D6: print the result, then the exit status from the result only.
@@ -479,6 +499,7 @@ mod tests {
             &["x", "--json", "{}", "k=1"],
             &["x", "--json", "[]"],
             &["x", "--format", "xml"],
+            &["x", "--format", "json", "--format", "text"],
             &["--list", "x"],
             &["x", "--nope"],
             &[],
@@ -512,5 +533,7 @@ mod tests {
         assert!(!no_match(&json!({"items": [1]})));
         assert!(!no_match(&json!({"changes": {"items": []}, "untagged": 0})));
         assert!(!no_match(&json!({"found": true})));
+        assert!(!no_match(&json!({"groups": [], "names": ["x"], "truncated": false})));
+        assert!(no_match(&json!({"groups": [], "names": []})));
     }
 }

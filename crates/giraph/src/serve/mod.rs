@@ -373,6 +373,13 @@ impl Server {
         if let Some(ms) = std::env::var("GIRAPH_MCP_PAUSE_MS").ok().and_then(|v| v.parse().ok()) {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
+        // Test seam (add-cli-queries D4 step 9, D10): a pause inside a
+        // blocking task, so a deadline test fails if the process waits for
+        // the blocking pool at exit. Live only with `test-seams`.
+        #[cfg(feature = "test-seams")]
+        if let Some(ms) = std::env::var("GIRAPH_MCP_BLOCK_MS").ok().and_then(|v| v.parse().ok()) {
+            let _ = tokio::task::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
+        }
         let base = self.base().await?;
         let mut txn = advance::read_at(
             &self.store,

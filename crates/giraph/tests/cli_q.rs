@@ -5,7 +5,7 @@
 mod common;
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::{Env, write};
@@ -79,7 +79,7 @@ fn error_statuses() {
     let (code, _, err) = q(&e, &src, &["get_node", "id=12345678901234567890123456789012"]);
     assert_eq!(code, 1, "{err}");
     // The id stays a string: the tool, not the argument layer, rejects it.
-    assert!(!err.contains("invalid type"), "{err}");
+    assert!(!err.contains("must be a string"), "{err}");
     for bad in [
         &["nope"][..],
         &["search_nodes", "query"],
@@ -94,6 +94,9 @@ fn error_statuses() {
     }
     let (_, _, err) = q(&e, &src, &["nope"]);
     assert!(err.contains("search_nodes"), "the tools are listed: {err}");
+    // A repeated --format is a usage error, like a repeated --json.
+    let (code, _, err) = q(&e, &src, &["graph_status", "--format", "json", "--format", "text"]);
+    assert_eq!(code, 2, "{err}");
 }
 
 #[test]
@@ -113,12 +116,51 @@ fn no_graph_repository_and_list() {
 fn closed_pipe_is_success() {
     let e = Env::new();
     let src = source(&e);
-    let mut c = e.cmd(env!("CARGO_BIN_EXE_giraph"), &src);
-    c.args(["q", "--list"]).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = c.spawn().unwrap();
-    drop(child.stdout.take());
-    assert_eq!(child.wait().unwrap().code(), Some(0));
-    let _ = Command::new("true");
+    // A closed pipe keeps the status of the result: 0 for a match, 3 for none.
+    for (args, want) in [
+        (vec!["q", "--list"], 0),
+        (vec!["q", "search_nodes", "query=parse", "--format", "json"], 0),
+        (vec!["q", "search_nodes", "query=zzz_none", "--format", "json"], 3),
+    ] {
+        let mut c = e.cmd(env!("CARGO_BIN_EXE_giraph"), &src);
+        c.args(&args).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = c.spawn().unwrap();
+        drop(child.stdout.take());
+        assert_eq!(child.wait().unwrap().code(), Some(want), "{args:?}");
+    }
+}
+
+#[test]
+fn brief_names_only_callees_are_a_match() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "b.py", "def only_ext():\n    print(1)\n");
+    e.commit(&src, "one");
+    e.init(&src);
+    let (code, out, err) = q(&e, &src, &["callees", "qn=only_ext", "shape=brief", "--format", "json"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"names\":[\"print\"]"), "{out}");
+    let (code, out, _) = q(&e, &src, &["callees", "qn=only_ext", "shape=brief", "--format", "text"]);
+    assert_eq!(code, 0);
+    assert!(out.lines().any(|l| l == "\tprint"), "{out}");
+}
+
+#[test]
+fn text_of_callers_in_both_shapes() {
+    let e = Env::new();
+    let src = source(&e);
+    let (code, out, err) = q(&e, &src, &["callers", "qn=parse", "shape=brief", "--format", "text"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.lines().any(|l| l.starts_with("a.py:") && l.ends_with("\tC.m")),
+        "{out}"
+    );
+    let (code, out, err) = q(&e, &src, &["callers", "qn=parse", "--format", "text"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.lines().any(|l| l.starts_with("a.py:") && l.contains("CALLS")),
+        "{out}"
+    );
 }
 
 #[test]
@@ -130,9 +172,10 @@ fn deadline_bounds_the_command() {
         &e,
         &src,
         &["graph_status"],
-        &[("GIRAPH_MCP_PAUSE_MS", "20000"), ("GIRAPH_MCP_DEADLINE_SECS", "1")],
+        &[("GIRAPH_MCP_BLOCK_MS", "20000"), ("GIRAPH_MCP_DEADLINE_SECS", "1")],
     );
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("giraph q: timed out"), "{err}");
-    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    // A blocking task is live at the deadline: only shutdown_background bounds the exit.
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }

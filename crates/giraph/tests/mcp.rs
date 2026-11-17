@@ -242,6 +242,31 @@ fn ping_during_a_call_cancel_and_deadline() {
     }
 }
 
+/// add-cli-queries D4 step 9 for `giraph mcp`: a blocking task of a timed-out
+/// call does not hold the process after the input closes.
+#[test]
+fn exit_does_not_wait_for_a_blocking_call() {
+    let e = Env::new();
+    let src = source(&e);
+    let mut m = Mcp::start(
+        &e,
+        &src,
+        &[("GIRAPH_MCP_BLOCK_MS", "20000"), ("GIRAPH_MCP_DEADLINE_SECS", "1")],
+    );
+    m.handshake();
+    m.send(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "graph_status", "arguments": {}}}));
+    assert_eq!(m.response(30)["result"]["content"][0]["text"], json!("timed out"));
+    m.stdin = None;
+    let t0 = std::time::Instant::now();
+    while m.child.try_wait().unwrap().is_none() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "the process waited for the blocking task"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Task 6.3: a commit during a server call gets its tag at once. The server
 /// takes no graph lock, so the hook never waits for it (D2).
 #[test]

@@ -37,6 +37,7 @@ The full command-line reference is `docs/cli.md`. The list of changes is `CHANGE
 - [The watcher](#the-watcher)
 - [Share a graph](#share-a-graph)
 - [The MCP server](#the-mcp-server)
+- [Connect an agent](#connect-an-agent)
 - [Search by meaning](#search-by-meaning)
 - [Configuration](#configuration)
 - [Linked worktrees](#linked-worktrees)
@@ -196,6 +197,7 @@ This section is a short overview. `docs/cli.md` describes every command, option,
 | `giraph --version` (or `-V`) | Prints the version, for example `giraph 1.0.0`. It works in any directory. |
 | `giraph init [--graph-repo <path>]` | Creates the graph repository, writes the graph of `HEAD` as the first delta, tags it `src/<HEAD>`, and installs the hooks. |
 | `giraph install [--force]` | Installs the four hooks only. `init` runs it for you. |
+| `giraph agent install [--platform <name>]... [--scope project\|user] [--nudge]` | Writes the MCP entry, the skill, and an instruction block for an agent. `giraph agent uninstall` reverses it. See [Connect an agent](#connect-an-agent). |
 | `giraph backfill [--since <rev>]` | Tags each commit on the first-parent chain from `<rev>` up to the commit before `HEAD`, with one delta each; a commit that changes no parsed file gets an alias tag and no delta. |
 | `giraph backfill --all` | Tags each commit reachable from `HEAD` that has no tag, parents before children, with one delta against its first parent; a commit that changes no parsed file gets an alias tag and no delta. During a rebase or a bisect it also tags the commits that git later drops. It writes no embed queue line: run `giraph embed --rev <rev>` for a backfilled commit. |
 | `giraph watch [-d \| --stop]` | Runs the watcher in the foreground, starts it detached (`-d`), or stops it (`--stop`). |
@@ -318,6 +320,32 @@ The server has these tools:
 Each answer but `commit_changes` and `history` has a `view` block. It names the source commit, whether the graph is exact for it, and whether the answer includes uncommitted edits; `graph_status` also names the graph commit that answered. A tool call that takes more than 60 seconds ends with the error `timed out`. Set `GIRAPH_MCP_DEADLINE_SECS` to change that.
 
 The server keeps a cache of the graph in an index store: a SQLite file for each worktree under `<graph repo>/.git/giraph/index/`. You can delete the cache at any time. `docs/mcp-server.md` describes the tool parameters, the limits, and how to select another store.
+
+## Connect an agent
+
+`giraph agent install` teaches an agent to use giraph. It needs no graph repository. For each platform, it writes up to three parts:
+
+1. The MCP server entry `mcpServers.giraph`, with the command `giraph` and the argument `mcp`.
+2. The skill `giraph/SKILL.md`. It maps each question to a tool: `callers` for who calls X, `impact` for what breaks if X changes, `commit_changes` for what a commit changed.
+3. A block in the instruction file, between the lines `<!-- giraph:begin -->` and `<!-- giraph:end -->`.
+
+```
+giraph agent install [--platform claude|codex|cursor|agents]... [--scope project|user] [--nudge]
+giraph agent uninstall [--platform <name>]... [--scope project|user]
+```
+
+Without `--platform`, giraph selects each platform whose files exist, and `agents` when none exists. The default scope is `project`. `--scope user` writes to your home directory.
+
+The command changes no byte outside its own parts of a file that you own. A second run changes nothing. `giraph agent uninstall` removes the parts again.
+
+Rules to know:
+
+- **`PATH`.** The entry starts `giraph` by name. The client must find `giraph` on its `PATH`. To use an absolute path, edit the entry. giraph keeps an entry that exists.
+- **Working directory.** `giraph mcp` serves the repository of its working directory. A project entry starts in the project. A user-scope entry of `cursor` or `codex` works only when the client starts the server in the project directory.
+- **Shared targets.** `codex` and `agents` share `AGENTS.md` and `.agents/skills/giraph/SKILL.md` in project scope. An uninstall of one platform also removes those files for the other. In project scope, `codex` and `agents` get no MCP entry. Use `--platform codex --scope user` for the entry of Codex.
+- **`claude` in user scope.** giraph does not write `~/.claude.json`. It runs `claude mcp add --scope user giraph -- giraph mcp`, or prints that command when `claude` is not on `PATH`.
+- **`--nudge`.** The option adds a Claude Code `PreToolUse` hook on `Grep` and `Glob`. The hook prints one reminder about the graph, at most 3 times for each session. It never blocks a tool. It writes to `.claude/settings.local.json` (project scope) or `~/.claude/settings.json` (user scope). Close Claude Code before you run the command. A running client can write its settings again and drop the hook. Add `.claude/settings.local.json` to your ignore file.
+- **Empty files.** The uninstall deletes a file or a JSON container that it leaves empty, also one that was empty before the install.
 
 ## Search by meaning
 

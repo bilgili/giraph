@@ -8,6 +8,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add `giraph agent install` and `giraph agent uninstall`. The command writes the MCP entry, the skill `giraph/SKILL.md`, and a block between `<!-- giraph:begin -->` and `<!-- giraph:end -->` for the platforms `claude`, `codex`, `cursor`, and `agents`, in project scope or user scope. A second run changes no byte, and the uninstall restores the files. `--nudge` adds a Claude Code `PreToolUse` hook on `Grep` and `Glob` that prints at most 3 reminders for each session and never blocks a tool. The command needs no graph repository. See `docs/cli.md`, section "agent".
+- A usage error is now every error text that starts with `usage: `. It exits with status 2. Before, only the full usage text did.
 - Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.

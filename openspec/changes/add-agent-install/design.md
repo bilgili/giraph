@@ -330,3 +330,15 @@ Cross-change findings:
 | Atomic file writes | D6 step 4 is `platform::write_atomic`, shared with `add-graph-exports` D6. |
 | The `tools.md` test fails for each change that adds a tool | D7 states the rule. The task lines of the other changes are outside this change directory. |
 | `add-uninstall-command` must know the `nudge` file | That change lists `<git dir>/giraph/nudge` in its state cleanup. |
+
+## Implementation notes
+
+Deviations and results from the implementation:
+
+- The skill text is the frontmatter, `assets/tools.md`, and a fixed paragraph `NEWER` (in `agent/mod.rs`). `tools.md` lists only the tools that the server has in this version, one line each. `NEWER` names `path`, `query`, `branch_impact`, `hubs`, `cycles`, `record_finding`, and `findings` as tools to use "when the server lists them". These tools land with other changes, and each of those changes adds its own line to `tools.md`. The test checks that `tools.md` names each tool of the server. It does not check `NEWER`.
+- The note `kept existing mcpServers.giraph in <path>` prints only when the existing value differs from the value of giraph. A second run on an unchanged entry prints `no change` alone.
+- A TOML table header line (D4 step 2) must also end with `]` after a trailing comment is cut. This stops a bracketed item of a multi-line array from reading as a header. A last array item `[1, 2]` with no comma still reads as a header (`ponytail` comment in `block.rs`).
+- U1 (Codex paths): the Codex binary 0.153.4 holds the strings `.agents/skills`, `.codex/config.toml`, and the default `~/.codex/skills`. The table of D2 stays. The project file `.codex/config.toml` exists in this Codex version, but this design writes no project MCP entry for `codex`, as D2 says.
+- U3 (working directory of a user-scope server in Cursor and Codex): not checked. The task 2.8 needs both clients on a desktop and stays open.
+- `platform::write_atomic` and the rule that an error text that starts with `usage: ` exits with status 2 did not exist in the base. This change adds both. `add-graph-exports` D6 uses the same helpers, and the first change that lands keeps them.
+- The helper `assets/tools.md` did not exist in the base. This change creates it.

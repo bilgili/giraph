@@ -20,6 +20,7 @@
 //!   git runner.
 //! - [`private_dir`], [`open_private`], [`check_owned_file`]: the state
 //!   directory and the index store directory (D7).
+//! - [`write_atomic`]: a file write that a reader never sees half done.
 //! - [`file_id`], [`file_id_nofollow`], [`rename_noreplace`], [`unlink`],
 //!   [`set_executable`], [`canonical`], and `peak_rss` (feature `embed`).
 
@@ -43,6 +44,33 @@ use std::time::Duration;
 /// Time between the first and the last end signal to a worker tree (Unix:
 /// SIGTERM, then SIGKILL; Codex M2). Windows has no grace (D2, F-03).
 pub const GRACE: Duration = Duration::from_secs(2);
+
+/// Writes `bytes` to `path` so a reader never sees a partial file
+/// (add-agent-install D6). A symbolic link is followed, so a link that a
+/// dotfile manager owns stays a link. Missing parent directories are
+/// created. The bytes go to `<file>.giraph-tmp` in the same directory, with
+/// the permission bits of the old file, and a rename puts them in place.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    let target = match std::fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e),
+    };
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = target.clone().into_os_string();
+    tmp.push(".giraph-tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    std::fs::write(&tmp, bytes)?;
+    if let Some(p) = perms {
+        std::fs::set_permissions(&tmp, p)?;
+    }
+    std::fs::rename(&tmp, &target).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
 
 /// The accept loop of a stop channel, on the thread of the server, until
 /// `closed`. Each verified peer goes to `on_peer`. A failed `accept` waits

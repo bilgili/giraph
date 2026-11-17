@@ -12,6 +12,7 @@ For an overview, read `README.md`. For the MCP (Model Context Protocol) server, 
   - [index](#index)
   - [init](#init)
   - [install](#install)
+  - [agent](#agent)
   - [backfill](#backfill)
   - [watch](#watch)
   - [fetch](#fetch)
@@ -37,6 +38,8 @@ giraph --version | -V
 giraph index <path> [--rev <rev>] [-o <file>]
 giraph init [--graph-repo <path>]
 giraph install [--force]
+giraph agent install [--platform <name>]... [--scope project|user] [--nudge]
+giraph agent uninstall [--platform <name>]... [--scope project|user]
 giraph backfill [--since <rev> | --all]
 giraph watch [-d | --stop]
 giraph fetch [<remote>]
@@ -222,6 +225,52 @@ cat .git/hooks/post-commit
 #!/bin/sh
 GG='/usr/local/bin/giraph'; [ -x "$GG" ] || GG=giraph; command -v "$GG" >/dev/null 2>&1 && "$GG" hook post-commit "$@" || true
 ```
+
+### agent
+
+Connects an agent to giraph, and reverses that. The command needs no graph repository.
+
+```
+giraph agent install   [--platform <name>]... [--scope project|user] [--nudge]
+giraph agent uninstall [--platform <name>]... [--scope project|user]
+```
+
+| Option | Meaning |
+|---|---|
+| `--platform <name>` | One of `claude`, `codex`, `cursor`, `agents`. The option can repeat. |
+| `--scope project\|user` | `project` (default) writes under the top of the source worktree. `user` writes under the home directory. |
+| `--nudge` | Install only. Adds the `PreToolUse` hook of Claude Code. Needs the platform `claude`. |
+
+**Platforms.** Without `--platform`, install selects each platform whose files exist: `CLAUDE.md`, `.claude/`, or `.mcp.json` for `claude`; `.codex/` for `codex`; `.cursor/` for `cursor`; `AGENTS.md` or `.agents/` for `agents`. In user scope the same names live in the home directory, and `agents` is never selected. When no platform exists, project scope selects `agents`, and user scope stops with status 1. Uninstall without `--platform` selects every platform.
+
+| Platform | Scope | MCP entry | Skill | Instruction block |
+|---|---|---|---|---|
+| `claude` | project | `.mcp.json` | `.claude/skills/giraph/SKILL.md` | `CLAUDE.md` |
+| `claude` | user | `claude mcp add` (`~/.claude.json`) | `~/.claude/skills/giraph/SKILL.md` | `~/.claude/CLAUDE.md` |
+| `codex` | project | none | `.agents/skills/giraph/SKILL.md` | `AGENTS.md` |
+| `codex` | user | `~/.codex/config.toml` | `~/.codex/skills/giraph/SKILL.md` | `~/.codex/AGENTS.md` |
+| `cursor` | project | `.cursor/mcp.json` | `.cursor/rules/giraph.mdc` | none |
+| `cursor` | user | `~/.cursor/mcp.json` | none | none |
+| `agents` | project | none | `.agents/skills/giraph/SKILL.md` | `AGENTS.md` |
+
+`codex` and `agents` share two files in project scope. An uninstall of one removes both files, and prints `also used by <platform>`.
+
+**Rules.**
+
+1. The command reads every target file once, computes all new bytes in memory, and writes only when every plan succeeded. A refusal leaves every file as it was.
+2. In a JSON file, the command changes only the key `mcpServers.giraph` or its own item of `hooks.PreToolUse`. It keeps the bytes of every other member. An existing `mcpServers.giraph` stays, also when its value differs.
+3. In a text file, the command changes only the text between its markers. When the markers are absent, it appends them at the end. In `config.toml` of Codex, the markers are `# giraph:begin` and `# giraph:end`. giraph puts that block before the first table header and writes dotted keys.
+4. The skill file belongs to giraph. Its frontmatter has the line `name: giraph`. The command refuses a file at that path without that line.
+5. giraph refuses a JSON file that does not parse, a key that occurs twice on the edit path, a text file with unpaired markers, and a `config.toml` that defines `mcp_servers.giraph` outside the markers.
+6. A write goes to `<file>.giraph-tmp`, then a rename puts it in place. A symbolic link stays a link.
+7. After the write of a settings file that a client owns, the command reads the file again. It stops with status 1 when the hook is gone.
+8. An uninstall removes the key, the skill directory, the text between the markers with the markers, and the nudge hook. It deletes each file and each JSON container that it leaves empty. A user line after the block stays a separate line.
+
+**The nudge hook.** The hook command is `giraph agent nudge`. It reads the hook input from standard input. It prints one line with `additionalContext` that names the tools `callers`, `impact`, and `commit_changes`. It prints nothing when the worktree has no git config key `giraph.graphRepo`. It prints at most 3 lines for each session. The counter is the file `nudge` in the state directory. It always exits with status 0 and never blocks a tool.
+
+**Output.** One line for each changed file: `wrote <path>` or `deleted <path>`. A run with no change prints `no change`. A line `kept existing mcpServers.giraph in <path>` shows that giraph kept a different entry.
+
+**Exit status.** 0 on success. 1 on a refusal, an error, or a project-scope run outside a git worktree. 2 on a usage error, for example `--scope user` with `--platform agents`, or `--nudge` without `claude`.
 
 ### backfill
 
@@ -671,6 +720,7 @@ These commands exist for giraph itself. They are not part of the supported inter
 
 | Command | Use |
 |---|---|
+| `giraph agent nudge` | The hook of Claude Code calls it (see [agent](#agent)). It always exits with status 0. |
 | `giraph hook <name> [args]` | The git hooks call it. The name is one of the four hook names. It always exits with status 0. |
 | `giraph hook --worker <name> [args]` | The worker that `hook` starts under a deadline. |
 | `giraph watch --child` | The detached child process that `watch -d` starts. |

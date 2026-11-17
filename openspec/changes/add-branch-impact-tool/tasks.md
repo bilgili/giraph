@@ -18,5 +18,5 @@
 
 ## 4. Verify
 
-- [ ] 4.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
-- [ ] 4.2 Run `openspec validate add-branch-impact-tool --strict`.
+- [x] 4.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
+- [x] 4.2 Run `openspec validate add-branch-impact-tool --strict`.

@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::graph::domain::Exclude;
+
 /// The size limit of a document: larger blobs are skipped.
 pub const DOC_MAX_BYTES: u64 = 8 << 20;
 
@@ -35,12 +37,13 @@ pub fn media_type(path: &str) -> Option<&'static str> {
 }
 
 /// The documents of a tree, in path order. `blobs` holds only regular
-/// blobs (`GitTree::open` applies the mode rule). The exclude predicate of
-/// `add-index-exclude-file` goes in as a parameter at merge time; this is
-/// its one call site of the rule.
-pub fn documents(blobs: &BTreeMap<String, String>) -> Vec<Doc> {
+/// blobs (`GitTree::open` applies the mode rule). A path that `exclude`
+/// (the `.giraphignore` of `add-index-exclude-file`) matches is not a
+/// document; this is the one call site of that rule for documents.
+pub fn documents(blobs: &BTreeMap<String, String>, exclude: &Exclude) -> Vec<Doc> {
     blobs
         .iter()
+        .filter(|(path, _)| !exclude.matches(path))
         .filter_map(|(path, blob)| {
             media_type(path).map(|media_type| Doc {
                 path: path.clone(),
@@ -87,11 +90,26 @@ mod tests {
             .into_iter()
             .map(|(a, b)| (a.to_owned(), b.to_owned()))
             .collect();
-        let d = documents(&blobs);
+        let none = Exclude::load(&crate::graph::domain::tests::Mem(BTreeMap::new())).unwrap();
+        let d = documents(&blobs, &none);
         assert_eq!(
             d.iter().map(|d| (d.path.as_str(), d.blob.as_str())).collect::<Vec<_>>(),
             [("b/c.pdf", "3"), ("z.md", "1")]
         );
+    }
+
+    /// Merge wiring: `.giraphignore` excludes documents too, also a kind
+    /// (`.pdf`) that `graph::domain::files` never lists.
+    #[test]
+    fn the_exclude_file_removes_documents() {
+        let blobs: BTreeMap<String, String> = [("z.md", "1"), ("b/c.pdf", "3"), ("b/d/e.md", "4")]
+            .into_iter()
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .collect();
+        let ignore = BTreeMap::from([(".giraphignore".to_owned(), b"b/\n!b/d/e.md\n".to_vec())]);
+        let ex = Exclude::load(&crate::graph::domain::tests::Mem(ignore)).unwrap();
+        let d = documents(&blobs, &ex);
+        assert_eq!(d.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["z.md"]);
     }
 
     #[test]

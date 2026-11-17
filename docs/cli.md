@@ -1080,7 +1080,7 @@ Rules:
 3. The match is case-sensitive on every host. giraph does not read `core.ignorecase`, so two hosts give the same graph.
 4. giraph reads only the `.giraphignore` at the root. A `.giraphignore` in a folder has no effect. giraph does not read the `.gitignore` files of the tree.
 5. giraph reads the file from the tree that it indexes. `index`, the hooks, `backfill`, and `fetch` read the committed file of each commit. The watcher reads the working copy when `git status` lists the file, else the `HEAD` copy.
-6. An excluded file gets no node, and no `Folder` node exists only for it. No resolver proves an edge into it, so an import of it stays an edge to a name. A resolver still reads a manifest below an excluded folder, such as `tsconfig.json` or `pyproject.toml`.
+6. An excluded file gets no node, and no `Folder` node exists only for it. No resolver proves an edge into it, so an import of it stays an edge to a name. A resolver still reads a manifest below an excluded folder, such as `tsconfig.json` or `pyproject.toml`. `giraph docs` and the document tools also leave out an excluded document.
 7. giraph removes a leading UTF-8 byte order mark and a `\r` at the end of a line. It skips a line with an invalid pattern and logs `giraph: .giraphignore line <n> skipped: <error>`. A file over 1 MiB has no effect and gives one log line.
 8. A commit that changes the file gets a delta that removes the nodes of each newly excluded path and adds the nodes of each newly included path.
 

@@ -27,6 +27,8 @@ A document is a regular file of the committed tree with one of these extensions.
 | `.jpg`, `.jpeg` | `image/jpeg` |
 | `.svg` | `image/svg+xml` |
 
+The file `.giraphignore` of the same commit also applies to documents. A path that it excludes is not a document. See `docs/cli.md`, section "The file .giraphignore".
+
 giraph skips two types of documents. It sends no request for them and writes one log line:
 
 - A document over 8 MiB.

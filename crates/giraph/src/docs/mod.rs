@@ -39,11 +39,12 @@ use crate::{queue, state};
 
 /// The tree of the source commit `sha` and its documents: the one place
 /// that applies the document domain to a commit (`giraph docs`, the drain,
-/// and the MCP tools). The exclude predicate of `add-index-exclude-file`
-/// goes in here.
+/// and the MCP tools). The `.giraphignore` of the same tree
+/// (`graph::domain::Exclude`) removes excluded paths.
 pub fn tree_documents(source: &Path, sha: &str) -> repo::Result<(GitTree, Vec<domain::Doc>)> {
     let tree = GitTree::open(source, sha)?;
-    let docs = domain::documents(tree.blobs());
+    let exclude = crate::graph::domain::Exclude::load(&tree)?;
+    let docs = domain::documents(tree.blobs(), &exclude);
     Ok((tree, docs))
 }
 

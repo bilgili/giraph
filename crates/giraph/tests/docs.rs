@@ -333,6 +333,38 @@ fn lfs_pointers_and_large_documents_are_skipped() {
     assert_eq!(requests(&s).iter().filter(|r| *r == "extract").count(), 2);
 }
 
+/// Merge wiring (add-index-exclude-file with add-document-ingest): the
+/// `.giraphignore` of the commit removes documents from `giraph docs`.
+#[test]
+fn the_exclude_file_removes_documents() {
+    let e = Env::new();
+    let s = source(&e, true);
+    write(&s.src, ".giraphignore", "notes/\n");
+    e.commit(&s.src, "two");
+    let (ok, text) = docs(&e, &s, &[], &[]);
+    assert!(ok, "{text}");
+    assert!(text.contains("extracted 1, cached 0, skipped 0, failed 0"), "{text}");
+    assert_eq!(requests(&s), ["version", "extract"]);
+}
+
+/// Merge wiring: `repo::read::blob` (through `GitTree::blob_limited`) is
+/// the one size-first reader. Over the limit it gives the size only; the
+/// next read starts a new batch and still works.
+#[test]
+fn blob_limited_reads_at_most_the_limit_and_recovers() {
+    use giraph::repo::read::Limited;
+    let e = Env::new();
+    let s = source(&e, false);
+    let head = e.git(&s.src, &["rev-parse", "HEAD"]);
+    let tree = giraph::repo::tree::GitTree::open(&s.src, &head).unwrap();
+    let oid = tree.blobs()["docs/design.md"].clone();
+    let body = b"# Design\n\nThe fold cache.\n".to_vec();
+    let n = body.len() as u64;
+    assert_eq!(tree.blob_limited(&oid, n).unwrap(), Limited::Bytes(body.clone()));
+    assert_eq!(tree.blob_limited(&oid, n - 1).unwrap(), Limited::Over(n));
+    assert_eq!(tree.blob_limited(&oid, n).unwrap(), Limited::Bytes(body));
+}
+
 #[test]
 fn two_runs_at_once_leave_whole_entries_and_no_temporary_file() {
     let e = Env::new();

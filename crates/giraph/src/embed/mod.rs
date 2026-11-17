@@ -66,6 +66,10 @@ pub fn enqueue(repo: &GraphRepo, top: &Path, created: &[String]) -> Vec<String> 
     };
     created
         .iter()
-        .filter_map(|c| queue::append(&queue::EMBED, &dir, c).err().map(|e| format!("embed queue: {e}")))
+        .filter_map(|c| {
+            queue::append(&queue::EMBED, &dir, c)
+                .err()
+                .map(|e| format!("embed queue: {e}"))
+        })
         .collect()
 }

@@ -345,10 +345,7 @@ mod tests {
                     let mut f = Fake::default();
                     assert_eq!(
                         drain(&F, &d, &mut f).unwrap(),
-                        Drained::Done {
-                            done: 3,
-                            skipped: 0
-                        }
+                        Drained::Done { done: 3, skipped: 0 }
                     );
                     assert_eq!(f.seen, [sha(0), sha(1), sha(2)]);
                     assert!(!d.join(F.queue).exists() && !d.join(F.draining).exists());
@@ -356,10 +353,7 @@ mod tests {
                     // A second drain exits 0 and changes nothing.
                     assert_eq!(
                         drain(&F, &d, &mut f).unwrap(),
-                        Drained::Done {
-                            done: 0,
-                            skipped: 0
-                        }
+                        Drained::Done { done: 0, skipped: 0 }
                     );
                     assert_eq!(f.seen.len(), 3);
                 }
@@ -412,10 +406,7 @@ mod tests {
                     let mut f = Fake::default();
                     assert_eq!(
                         drain(&F, &d, &mut f).unwrap(),
-                        Drained::Done {
-                            done: 1,
-                            skipped: 0
-                        }
+                        Drained::Done { done: 1, skipped: 0 }
                     );
                 }
 
@@ -427,10 +418,7 @@ mod tests {
                     let mut f = Fake::default();
                     assert_eq!(
                         drain(&F, &d, &mut f).unwrap(),
-                        Drained::Done {
-                            done: 2,
-                            skipped: 1
-                        }
+                        Drained::Done { done: 2, skipped: 1 }
                     );
                     assert_eq!(f.seen, [sha(0), sha(2)]);
                 }
@@ -447,10 +435,7 @@ mod tests {
                     };
                     assert_eq!(
                         drain(&F, &d, &mut f).unwrap(),
-                        Drained::Done {
-                            done: 2,
-                            skipped: 1
-                        }
+                        Drained::Done { done: 2, skipped: 1 }
                     );
                     assert_eq!(f.seen, [sha(0), sha(2)]);
                 }
@@ -473,10 +458,7 @@ mod tests {
                     f.seen.clear();
                     assert_eq!(
                         drain(&F, &d, &mut f).unwrap(),
-                        Drained::Done {
-                            done: 3,
-                            skipped: 0
-                        }
+                        Drained::Done { done: 3, skipped: 0 }
                     );
                     assert_eq!(f.seen, [sha(0), sha(1), sha(2)]);
                 }
@@ -498,10 +480,7 @@ mod tests {
                     };
                     assert_eq!(
                         drain(&F, &d, &mut f).unwrap(),
-                        Drained::Done {
-                            done: 2,
-                            skipped: 0
-                        }
+                        Drained::Done { done: 2, skipped: 0 }
                     );
                     assert_eq!(f.seen, [sha(0), sha(1)]);
                 }
@@ -536,10 +515,7 @@ mod tests {
                     let mut f = Fake::default();
                     assert_eq!(
                         drain(&F, &d, &mut f).unwrap(),
-                        Drained::Done {
-                            done: 1,
-                            skipped: 0
-                        }
+                        Drained::Done { done: 1, skipped: 0 }
                     );
                     assert!(!d.join(F.draining).exists());
                 }
@@ -559,7 +535,10 @@ mod tests {
                 /// Task 5.5: appenders race a drain that seals in a loop. Every line
                 /// whose append succeeded is embedded or still in a queue file.
                 #[test]
-                #[cfg_attr(windows, ignore = "the embed feature is not supported on Windows (design Non-Goals)")]
+                #[cfg_attr(
+                    windows,
+                    ignore = "the embed feature is not supported on Windows (design Non-Goals)"
+                )]
                 fn stress_concurrent_appends_and_drains() {
                     let (_t, d) = dir();
                     let stop = Arc::new(AtomicBool::new(false));
@@ -599,7 +578,6 @@ mod tests {
                         assert!(seen.contains(s), "lost line {s}");
                     }
                 }
-
             }
         };
     }

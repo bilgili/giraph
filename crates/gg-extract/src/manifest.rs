@@ -130,15 +130,25 @@ fn toml_string(n: Node, src: &[u8]) -> Option<String> {
     Some(t)
 }
 
-/// The key path of a `bare_key`, `quoted_key`, or `dotted_key`.
+/// The pass descends into an inline table only while its key path is shorter
+/// than this. No D4 rule reads a path longer than 6 segments
+/// (`tool.poetry.group.<g>.dependencies.<dep>`), and the bound keeps the walk
+/// over untrusted bytes shallow and linear.
+const MAX_KEY_PATH: usize = 8;
+
+/// The key path of a `bare_key`, `quoted_key`, or `dotted_key`. A stack, not
+/// recursion: `dotted_key` nests once per `.`, and the bytes are untrusted.
 fn toml_key(n: Node, src: &[u8], out: &mut Vec<String>) {
-    match n.kind() {
-        "dotted_key" => named_children(n).into_iter().for_each(|k| toml_key(k, src, out)),
-        "quoted_key" => {
-            let t = text(n, src);
-            out.push(t.get(1..t.len().saturating_sub(1)).unwrap_or_default().to_owned());
+    let mut stack = vec![n];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "dotted_key" => stack.extend(named_children(n).into_iter().rev()),
+            "quoted_key" => {
+                let t = text(n, src);
+                out.push(t.get(1..t.len().saturating_sub(1)).unwrap_or_default().to_owned());
+            }
+            _ => out.push(text(n, src)),
         }
-        _ => out.push(text(n, src)),
     }
 }
 
@@ -146,7 +156,8 @@ fn is_key(n: Node) -> bool {
     matches!(n.kind(), "bare_key" | "quoted_key" | "dotted_key")
 }
 
-/// The pairs of `n` (a table or an inline table) under `prefix`.
+/// The pairs of `n` (a table or an inline table) under `prefix`. Each level
+/// adds at least one key segment, so [`MAX_KEY_PATH`] bounds the recursion.
 fn toml_pairs<'t>(n: Node<'t>, src: &[u8], prefix: &[String], out: &mut Vec<Entry<'t>>) {
     for p in named_children(n).into_iter().filter(|p| p.kind() == "pair") {
         let kids = named_children(p);
@@ -160,7 +171,9 @@ fn toml_pairs<'t>(n: Node<'t>, src: &[u8], prefix: &[String], out: &mut Vec<Entr
         toml_key(*k, src, &mut path);
         if v.kind() == "inline_table" {
             out.push((path.clone(), None));
-            toml_pairs(*v, src, &path, out);
+            if path.len() < MAX_KEY_PATH {
+                toml_pairs(*v, src, &path, out);
+            }
         } else {
             out.push((path, Some(*v)));
         }
@@ -208,11 +221,13 @@ const CARGO_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-depe
 
 /// `Cargo.toml`: `[package] name`, and the keys of the dependency tables, at
 /// the top or under `[target.<cfg>]`; a `package = "<real>"` value replaces
-/// the key.
+/// the key of its own table entry (one key can name two packages in two
+/// tables).
 fn cargo(entries: &[Entry], src: &[u8]) -> Option<(String, Vec<String>)> {
     let name = toml_str_at(entries, &["package", "name"], src)?;
-    let mut keys: Vec<String> = Vec::new();
-    let mut real: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // One dependency per table entry (the key path up to the dependency key).
+    let mut deps: Vec<String> = Vec::new();
+    let mut at: std::collections::BTreeMap<&[String], usize> = std::collections::BTreeMap::new();
     for (p, v) in entries {
         let rest = match p.as_slice() {
             [t, rest @ ..] if CARGO_TABLES.contains(&t.as_str()) => rest,
@@ -222,16 +237,16 @@ fn cargo(entries: &[Entry], src: &[u8]) -> Option<(String, Vec<String>)> {
         let Some((dep, tail)) = rest.split_first() else {
             continue;
         };
-        if !keys.contains(dep) {
-            keys.push(dep.clone());
-        }
+        let i = *at.entry(&p[..p.len() - tail.len()]).or_insert_with(|| {
+            deps.push(dep.clone());
+            deps.len() - 1
+        });
         if tail == ["package"]
             && let Some(r) = v.and_then(|v| toml_string(v, src))
         {
-            real.entry(dep.clone()).or_insert(r);
+            deps[i] = r;
         }
     }
-    let deps = keys.into_iter().map(|k| real.get(&k).cloned().unwrap_or(k)).collect();
     Some((name, deps))
 }
 
@@ -460,6 +475,33 @@ mod tests {
             deps(&p),
             ["bar", "baz", "cc", "core", "libc", "proptest", "real-foo", "serde"]
         );
+    }
+
+    /// One key renamed to two packages in two tables gives both (D4: the
+    /// `package` value replaces the key of its own table entry).
+    #[test]
+    fn cargo_rename_per_table_entry() {
+        let p = pkg(
+            "Cargo.toml",
+            "[package]\nname = \"app\"\n[dependencies]\nfoo = { package = \"a\" }\n[target.'cfg(unix)'.dependencies.foo]\npackage = \"b\"\n[dev-dependencies]\nfoo = \"1\"\n",
+        );
+        assert_eq!(deps(&p), ["a", "b", "foo"]);
+    }
+
+    /// Repository bytes are untrusted: deep inline tables and long dotted
+    /// keys, in any table, extract without a stack overflow.
+    #[test]
+    fn deep_toml_does_not_overflow() {
+        let n = 100_000;
+        let deep = format!("{}1{}", "{a=".repeat(n), "}".repeat(n));
+        let dotted = format!("{}b", "a.".repeat(n));
+        let src = format!(
+            "[package]\nname = \"app\"\n[dependencies]\nfoo = {{ package = \"real\", x = {deep} }}\n{dotted} = 1\n[dev]\nx = {deep}\n{dotted} = 1\n"
+        );
+        let p = pkg("Cargo.toml", &src);
+        assert_eq!(deps(&p), ["a", "real"]);
+        let py = format!("[project]\nname = \"svc\"\ndependencies = [\"x\"]\n[tool]\ny = {deep}\n{dotted} = 1\n");
+        assert_eq!(deps(&pkg("pyproject.toml", &py)), ["x"]);
     }
 
     #[test]

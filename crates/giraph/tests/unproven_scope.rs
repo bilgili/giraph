@@ -603,6 +603,39 @@ fn dependents_of_a_package() {
     assert!(files(&v[0]).is_empty());
 }
 
+/// D7: the DEPENDS_ON edges of the Python Package nodes are read once per
+/// `impact` call, not once per depth level, so a deep walk over many Python
+/// packages stays within the name budget.
+#[test]
+fn python_package_read_once_per_call() {
+    let chain: Vec<Node> = (0..4)
+        .map(|i| pkg(&format!("c{i}/pyproject.toml"), &format!("p{i}"), "python"))
+        .collect();
+    let filler: Vec<Node> = (0..150)
+        .map(|i| pkg(&format!("f{i}/pyproject.toml"), &format!("f{i}"), "python"))
+        .collect();
+    let mut edges: Vec<Edge> = (1..4)
+        .map(|i| edge(EdgeKind::DependsOn, &chain[i], Target::Name(format!("p{}", i - 1))))
+        .collect();
+    for f in &filler {
+        edges.extend((0..20).map(|j| edge(EdgeKind::DependsOn, f, Target::Name(format!("dep{j}")))));
+    }
+    let nodes: Vec<&Node> = chain.iter().chain(&filler).collect();
+    let g = graph(&nodes, edges);
+    let v = on_all(
+        &g,
+        &[(
+            "impact",
+            json!({"id": id(&chain[0]), "kinds": ["DEPENDS_ON"], "include_unproven": true, "depth": 3, "shape": "names"}),
+        )],
+    );
+    assert_eq!(
+        files(&v[0]),
+        ["c1/pyproject.toml", "c2/pyproject.toml", "c3/pyproject.toml"]
+    );
+    assert_eq!(v[0]["truncated"], json!(false));
+}
+
 /// Spec scenario "Tables that reference a table of another file".
 #[test]
 fn tables_that_reference_a_table() {

@@ -633,6 +633,9 @@ pub async fn impact<R: GraphRead>(
     let by_package = wanted(EdgeKind::DependsOn);
     let mut budget = IMPACT_NAME_EDGES;
     let mut stop = false;
+    // The DEPENDS_ON name edges of every Python Package and their sources,
+    // read at the first level with a Python frontier (D7).
+    let mut py_deps: Option<(Vec<Edge>, BTreeMap<NodeId, Node>)> = None;
     for d in 1..=depth {
         if stop || frontier.is_empty() || found.len() >= IMPACT_MAX {
             break;
@@ -708,24 +711,40 @@ pub async fn impact<R: GraphRead>(
                 walk.take(r, u, hit).await?;
             }
             if !py.is_empty() && !*walk.stop {
-                let q = NodeQuery {
-                    text: String::new(),
-                    field: Field::Name,
-                    mode: Match::Prefix,
-                    kinds: vec![Kind::Package],
-                    file_prefix: None,
-                    exclude_langs: Vec::new(),
-                    limit: IMPACT_NAME_EDGES + 1,
-                };
-                let all = r.find_nodes(&q).await?;
-                if all.len() > IMPACT_NAME_EDGES {
-                    *walk.truncated = true;
+                // Read once per call and charged once (D7); each level filters.
+                if py_deps.is_none() {
+                    let q = NodeQuery {
+                        text: String::new(),
+                        field: Field::Name,
+                        mode: Match::Prefix,
+                        kinds: vec![Kind::Package],
+                        file_prefix: None,
+                        exclude_langs: Vec::new(),
+                        limit: IMPACT_NAME_EDGES + 1,
+                    };
+                    let all = r.find_nodes(&q).await?;
+                    if all.len() > IMPACT_NAME_EDGES {
+                        *walk.truncated = true;
+                    }
+                    let src: BTreeMap<NodeId, Node> = all
+                        .into_iter()
+                        .filter(|n| n.label == "python")
+                        .map(|n| (n.id, n))
+                        .collect();
+                    let ids: Vec<NodeId> = src.keys().copied().collect();
+                    let mut u = r
+                        .edges_from(&ids, &[EdgeKind::DependsOn], Some(*walk.budget + 1))
+                        .await?;
+                    walk.charge(&mut u);
+                    u.retain(|e| matches!(e.to, Target::Name(_)));
+                    py_deps = Some((u, src));
                 }
-                let ids: Vec<NodeId> = all.iter().filter(|n| n.label == "python").map(|n| n.id).collect();
-                let u = r
-                    .edges_from(&ids, &[EdgeKind::DependsOn], Some(*walk.budget + 1))
-                    .await?;
-                walk.take(r, u, hit).await?;
+                let (u, src) = py_deps.as_ref().expect("read above");
+                for e in u {
+                    if !walk.seen.contains(&e.from) && hit(e, src.get(&e.from)) {
+                        walk.next.insert(e.from);
+                    }
+                }
             }
         }
         let mut level = Vec::new();
@@ -782,6 +801,17 @@ impl NameWalk<'_> {
         self.take(r, u, hit).await
     }
 
+    /// Charges the edges `u` of one read (at most budget + 1) to the budget;
+    /// past it, `u` is cut and the walk stops, truncated.
+    fn charge(&mut self, u: &mut Vec<Edge>) {
+        if u.len() > *self.budget {
+            u.truncate(*self.budget);
+            *self.truncated = true;
+            *self.stop = true;
+        }
+        *self.budget -= u.len();
+    }
+
     /// The edges `u` of one read (at most budget + 1) within the budget.
     async fn take<R: GraphRead>(
         &mut self,
@@ -789,12 +819,7 @@ impl NameWalk<'_> {
         mut u: Vec<Edge>,
         hit: impl Fn(&Edge, Option<&Node>) -> bool,
     ) -> Result<()> {
-        if u.len() > *self.budget {
-            u.truncate(*self.budget);
-            *self.truncated = true;
-            *self.stop = true;
-        }
-        *self.budget -= u.len();
+        self.charge(&mut u);
         u.retain(|e| !self.seen.contains(&e.from) && !self.next.contains(&e.from));
         let ids: Vec<NodeId> = u.iter().map(|e| e.from).collect::<BTreeSet<_>>().into_iter().collect();
         let src: BTreeMap<NodeId, Node> = r.nodes(&ids).await?.into_iter().map(|n| (n.id, n)).collect();

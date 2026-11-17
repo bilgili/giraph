@@ -270,7 +270,7 @@ The graph check passes only when all of these are true:
 7. It releases the graph lock.
 8. With `--delete-graph`, it renames the graph repository to `<graph path>.giraph-deleting` and `<graph path>.worktrees` to `<graph path>.worktrees.giraph-deleting`. Then it deletes the two renamed directories and `uninstall-pending`.
 
-A hook worker that waits for the graph lock during the command writes nothing after the command. It reads `giraph.graphRepo` again under the lock and finds no key.
+A giraph writer that waits for the graph lock during the command writes nothing after the command. This applies to a hook worker, a watcher cycle, `backfill`, and `fetch`. The writer reads `giraph.graphRepo` again under the lock and finds no key. It then starts no `git gc --auto`.
 
 A line that names `giraph` and ` hook <name>` but does not have the shape of the hook line stays in the file. You wrote it by hand. The command prints a warning for it.
 
@@ -281,6 +281,7 @@ When step 8 fails, the next `giraph uninstall` finishes the delete first, also w
 - The state directories `<git dir>/giraph/`. git ignores them. They hold the logs, the locks, and the embed queue. Delete them by hand.
 - Config keys that you set, such as `giraph.indexUrl`.
 - Refs and notes on a remote.
+- The entry of a hook file in `<common git dir>/giraph/installed-hooks` when the command keeps that file. `install` created the file, but it holds lines that you added. The record then names only the kept files.
 
 **Output.** One line for each item that the command changes:
 

@@ -36,7 +36,7 @@ pub fn backfill(repo: &GraphRepo, scope: Scope<'_>) -> Result<Vec<String>> {
     // the loop, so the loop gives an untagged HEAD its first-parent delta
     // (add-backfill-all D2, review E2).
     if scope != Scope::All {
-        sync::run(repo, &[], false, &mut Vec::new())?;
+        sync::run(repo, &[], false, &mut Vec::new())?.done()?;
     }
     let Some(head) = source_head(source)? else {
         return Ok(Vec::new());
@@ -81,7 +81,7 @@ pub fn backfill(repo: &GraphRepo, scope: Scope<'_>) -> Result<Vec<String>> {
     let mut cache = FoldCache::default();
     let mut created = Vec::new();
     let looped = targets.iter().try_for_each(|t| -> Result<()> {
-        let lock = repo.lock(LOCK_TIMEOUT)?;
+        let lock = repo.lock_named(LOCK_TIMEOUT)?;
         let (c, new) = ensure_tag(repo, &mut cache, t)?;
         repo.write_note(t, &c)?;
         drop(lock);
@@ -95,7 +95,7 @@ pub fn backfill(repo: &GraphRepo, scope: Scope<'_>) -> Result<Vec<String>> {
     // always fails does not block the graph HEAD on every rerun; the loop
     // error wins (review F6).
     let closed = match scope {
-        Scope::All => sync::run(repo, &[], false, &mut Vec::new()),
+        Scope::All => sync::run(repo, &[], false, &mut Vec::new()).and_then(sync::Synced::done),
         Scope::FirstParent { .. } => Ok(()),
     };
     looped?;

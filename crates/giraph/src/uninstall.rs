@@ -8,12 +8,12 @@
 //! The plan reads only, so a refusal changes nothing. The act order:
 //! watchers, graph lock, hooks, notes, graph check and pending record, key
 //! unset, lock release, graph delete. A hook worker that waits for the lock
-//! finds no key after the unset and writes nothing (`sync::run`, D5). The
+//! finds no key after the unset and writes nothing (`GraphRepo::lock_named`, D5). The
 //! graph delete renames each path to a tombstone, then removes it. A run that
 //! finds `<common dir>/giraph/uninstall-pending` finishes that delete first.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use crate::install;
@@ -105,7 +105,16 @@ pub fn run(cwd: &Path, flags: Flags, out: &mut dyn FnMut(&str)) -> Result<()> {
     let target = match (&graph, flags.delete_graph) {
         (Some(Ok(g)), true) => {
             check_graph(cwd, &g.path)?;
-            Some(g.path.clone())
+            let pairs = pairs_for(&g.path);
+            if let Some((_, t)) = pairs.iter().find(|(_, t)| fs::symlink_metadata(t).is_ok()) {
+                return Err(Error::Refused(format!(
+                    "{} exists and no uninstall-pending record names it; remove it by hand",
+                    t.display()
+                ))
+                .into());
+            }
+            let text = pending_text(&pairs)?;
+            Some((pairs, text))
         }
         (Some(Err(e)), true) => {
             return Err(Error::Refused(format!(
@@ -128,6 +137,9 @@ pub fn run(cwd: &Path, flags: Flags, out: &mut dyn FnMut(&str)) -> Result<()> {
         Some(Ok(g)) => Some(g.lock(LOCK_TIMEOUT)?),
         _ => None,
     };
+    if lock.is_some() {
+        pause_locked()?;
+    }
     if !hooks.is_empty() {
         r.changed = true;
     }
@@ -145,12 +157,11 @@ pub fn run(cwd: &Path, flags: Flags, out: &mut dyn FnMut(&str)) -> Result<()> {
             r.change(&format!("notes: deleted {} refs", refs.len()));
         }
     }
-    let pending = match &target {
-        Some(path) => {
+    let pending = match target {
+        Some((pairs, text)) => {
             // Again under the lock: a worker before the lock wrote into it.
-            check_graph(cwd, path)?;
-            let pairs = pairs_for(path);
-            write_pending(&common, &pairs)?;
+            check_graph(cwd, &pairs[0].0)?;
+            write_pending(&common, &text)?;
             Some(pairs)
         }
         None => None,
@@ -257,7 +268,7 @@ fn check_graph(source: &Path, graph: &Path) -> Result<()> {
         let tree = repo::run(git(&g.path).args(["ls-tree", "-z", "HEAD"]), None)?;
         for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let entry = String::from_utf8_lossy(entry);
-            if !(entry.contains(" tree ") && entry.ends_with("\tdeltas")) {
+            if !is_deltas_tree(&entry) {
                 return Err(refuse(format!("HEAD holds {entry:?}, not only the tree deltas")));
             }
         }
@@ -296,6 +307,14 @@ fn check_graph(source: &Path, graph: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the `git ls-tree` entry `<mode> <type> <oid>\t<name>` is the
+/// tree `deltas`.
+fn is_deltas_tree(entry: &str) -> bool {
+    entry
+        .split_once('\t')
+        .is_some_and(|(meta, name)| name == "deltas" && meta.split(' ').nth(1) == Some("tree"))
+}
+
 /// The two paths of a graph delete and their tombstones (D5).
 fn pairs_for(graph: &Path) -> Vec<(PathBuf, PathBuf)> {
     [graph.to_path_buf(), linked_root(graph)]
@@ -314,23 +333,48 @@ fn pending_path(common: &Path) -> PathBuf {
     common.join("giraph").join(PENDING)
 }
 
-/// Writes the pending record: one `<path>\t<tombstone>` line for each pair.
-fn write_pending(common: &Path, pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
+/// The text of the pending record: one `<path>\t<tombstone>` line for each
+/// pair. The plan calls it, so a path that the record cannot hold (not
+/// UTF-8, or a tab or a line break) is a refusal before any change.
+fn pending_text(pairs: &[(PathBuf, PathBuf)]) -> Result<String> {
     let mut text = String::new();
     for (p, t) in pairs {
-        let (p, t) = (p.to_string_lossy(), t.to_string_lossy());
-        if p.contains(['\n', '\t']) {
-            return Err(
-                Error::Refused(format!("graph path {p:?} has a tab or a line break; delete it by hand")).into(),
-            );
+        match (p.to_str(), t.to_str()) {
+            (Some(p), Some(t)) if !p.contains(['\n', '\r', '\t']) => text.push_str(&format!("{p}\t{t}\n")),
+            _ => {
+                return Err(Error::Refused(format!(
+                    "graph path {} is not UTF-8 or has a tab or a line break; delete it by hand",
+                    p.display()
+                ))
+                .into());
+            }
         }
-        text.push_str(&format!("{p}\t{t}\n"));
     }
+    Ok(text)
+}
+
+/// Writes the pending record, so a crash leaves no record or the whole record.
+fn write_pending(common: &Path, text: &str) -> Result<()> {
     state::private_dir(&common.join("giraph"))?;
-    let mut f = state::open(&pending_path(common), OpenOptions::new().write(true).create(true))?;
-    f.set_len(0)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
+    crate::platform::write_atomic(&pending_path(common), text.as_bytes())?;
+    Ok(())
+}
+
+/// Test seam (feature `test-seams`, add-uninstall-command D12): under the
+/// graph lock, creates the file `GIRAPH_UNINSTALL_LOCKED_FILE` and waits
+/// until the test removes it (at most 30 s).
+fn pause_locked() -> Result<()> {
+    if !cfg!(feature = "test-seams") {
+        return Ok(());
+    }
+    let Some(f) = std::env::var_os("GIRAPH_UNINSTALL_LOCKED_FILE").map(PathBuf::from) else {
+        return Ok(());
+    };
+    fs::write(&f, b"")?;
+    let start = std::time::Instant::now();
+    while f.exists() && start.elapsed() < std::time::Duration::from_secs(30) {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     Ok(())
 }
 
@@ -361,12 +405,19 @@ fn read_pending(common: &Path) -> Result<Option<Vec<(PathBuf, PathBuf)>>> {
 }
 
 /// Act step 8 (D5): renames each path to its tombstone, removes each
-/// tombstone, then deletes the record.
+/// tombstone, then deletes the record. A pair whose tombstone exists is
+/// renamed already: a `<path>` beside it is new, the record does not vouch
+/// for it, and it stays.
 fn finish_delete(common: &Path, pairs: &[(PathBuf, PathBuf)], r: &mut Report) -> Result<()> {
     let exists = |p: &Path| fs::symlink_metadata(p).is_ok();
     for (p, t) in pairs.iter().filter(|(p, _)| exists(p)) {
         if exists(t) {
-            remove(t)?;
+            r.info(&format!(
+                "kept {}: it is newer than the delete that {} records; delete it by hand",
+                p.display(),
+                PENDING
+            ));
+            continue;
         }
         fs::rename(p, t).map_err(|e| {
             format!(
@@ -401,7 +452,7 @@ fn remove(tomb: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{graph_ref, tombstone};
+    use super::{graph_ref, is_deltas_tree, pending_text, tombstone};
     use std::path::Path;
 
     #[test]
@@ -413,6 +464,30 @@ mod tests {
         assert!(!graph_ref("refs/tags/src/abc"));
         assert!(!graph_ref(&format!("refs/giraph/remotes//src/{sha}")));
         assert!(!graph_ref(&format!("refs/tags/v1/{sha}")));
+    }
+
+    #[test]
+    fn only_the_tree_deltas_passes() {
+        let oid = "b".repeat(40);
+        assert!(is_deltas_tree(&format!("040000 tree {oid}\tdeltas")));
+        assert!(!is_deltas_tree(&format!("100644 blob {oid}\tx tree y\tdeltas")));
+        assert!(!is_deltas_tree(&format!("100644 blob {oid}\tdeltas")));
+        assert!(!is_deltas_tree(&format!("040000 tree {oid}\tdeltas2")));
+    }
+
+    #[test]
+    fn the_record_refuses_a_path_it_cannot_hold() {
+        let pair = |p: &str| (Path::new(p).to_path_buf(), tombstone(Path::new(p)));
+        assert_eq!(pending_text(&[pair("/r/g")]).unwrap(), "/r/g\t/r/g.giraph-deleting\n");
+        for bad in ["/r/a\tb", "/r/a\nb", "/r/a\r"] {
+            assert!(pending_text(&[pair(bad)]).is_err(), "{bad:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let p = Path::new(std::ffi::OsStr::from_bytes(b"/r/\xff"));
+            assert!(pending_text(&[(p.to_path_buf(), tombstone(p))]).is_err());
+        }
     }
 
     #[test]

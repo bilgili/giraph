@@ -26,7 +26,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- A hook worker, a watcher cycle, `backfill`, and `fetch` read `giraph.graphRepo` again under the graph lock. When the key is gone or names another path, they write nothing.
+- Every writer of the graph repository after `init` takes the graph lock through one check: it reads `giraph.graphRepo` again under the lock. The writers are a hook worker, a watcher cycle, the watcher stop, `backfill`, and `fetch`. When the key is gone or names another path, the writer writes nothing. It also appends no embed queue line and starts no `git gc --auto`.
+- A usage error of any command now exits with status 2. Before, some usage errors exited with status 1, for example `giraph search` with no text.
 - A Python call in a parameter default, a decorator, or a class base resolves in the scope around the definition. Before, a nested function of the same name could take the call.
 - A Python call directly in a class body looks up the class first: `y = f()` in `class C` calls `C.f`. A lambda body or a comprehension in a class body does not see the class, except in the first iterable of the comprehension. A lambda default sees the class, as a method default does.
 - A Python class binding counts only when it starts on a line before the call or the read. Before it, Python reads the module name, so `y = q()` before `def q()` in a class body calls the module `q`.

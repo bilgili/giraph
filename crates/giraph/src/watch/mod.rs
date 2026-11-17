@@ -76,7 +76,10 @@ pub fn worktree_top(repo: &GraphRepo) -> Result<PathBuf> {
 
 /// Deletes `WORKING.jsonl` under the graph lock (watcher stop).
 pub fn delete_working(repo: &GraphRepo) -> Result<()> {
-    let _lock = repo.lock(LOCK_TIMEOUT)?;
+    let _lock = match repo.lock_named(LOCK_TIMEOUT) {
+        Err(crate::repo::Error::KeyGone) => return Ok(()),
+        l => l?,
+    };
     Ok(repo.working().remove()?)
 }
 
@@ -103,11 +106,14 @@ pub fn cycle_main(repo: &GraphRepo) -> std::process::ExitCode {
 fn cycle(repo: &GraphRepo) -> Result<bool> {
     let mut created = Vec::new();
     let res = sync::run(repo, &[], false, &mut created);
+    if matches!(res, Ok(sync::Synced::KeyGone)) {
+        return Ok(true);
+    }
     let top = worktree_top(repo)?;
     for e in crate::embed::enqueue(repo, &top, &created) {
         log(&e);
     }
-    res?;
+    res?.done()?;
     repo.gc_auto();
     let src = &repo.source;
     let Some(h0) = source_head(src)? else { return Ok(true) };
@@ -140,7 +146,10 @@ fn cycle(repo: &GraphRepo) -> Result<bool> {
         log(&format!("computed against {h0}, pausing {ms} ms"));
         std::thread::sleep(Duration::from_millis(ms));
     }
-    let _lock = repo.lock(LOCK_TIMEOUT)?;
+    let _lock = match repo.lock_named(LOCK_TIMEOUT) {
+        Err(crate::repo::Error::KeyGone) => return Ok(true),
+        l => l?,
+    };
     if source_head(src)?.as_deref() != Some(h0.as_str()) {
         log(&format!("discarded result computed against {h0}: HEAD moved"));
         return Ok(false);

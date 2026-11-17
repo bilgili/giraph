@@ -326,6 +326,9 @@ pub fn remove_hooks(plan: Removal) -> Result<Vec<String>> {
         edits,
         warnings: mut lines,
     } = plan;
+    // The record as the plan read it: the edit loop removes entries, so a
+    // length taken after the loop misses them (pre-merge review).
+    let read = record.clone();
     for e in edits {
         if fs::read(&e.path)? != e.old {
             return Err(Error::Refused(format!(
@@ -348,9 +351,8 @@ pub fn remove_hooks(plan: Removal) -> Result<Vec<String>> {
             }
         }
     }
-    let before = record.len();
     record.retain(|p| fs::symlink_metadata(p).is_ok());
-    if record.len() != before || record.is_empty() {
+    if record != read || record.is_empty() {
         write_record(&common, &record)?;
     }
     Ok(lines)

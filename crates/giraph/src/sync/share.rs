@@ -99,7 +99,7 @@ fn reconcile_notes(repo: &GraphRepo) -> Result<(usize, usize)> {
     let todo: Vec<&String> = todo.into_iter().collect();
     let (mut written, mut removed) = (0, 0);
     for batch in todo.chunks(BATCH) {
-        let _lock = repo.lock(LOCK_TIMEOUT)?;
+        let _lock = repo.lock_named(LOCK_TIMEOUT)?;
         let now = repo.tags()?;
         let mut orphans = Vec::new();
         for sha in batch {
@@ -162,7 +162,7 @@ pub fn fetch(repo: &GraphRepo, remote: &str) -> Result<Fetched> {
     }
     let mut adopted = 0;
     for batch in verified.chunks(BATCH) {
-        let _lock = repo.lock(LOCK_TIMEOUT)?;
+        let _lock = repo.lock_named(LOCK_TIMEOUT)?;
         let now = repo.tags()?;
         let mut create = Vec::new();
         for (sha, id) in batch {
@@ -177,7 +177,7 @@ pub fn fetch(repo: &GraphRepo, remote: &str) -> Result<Fetched> {
         adopted += create.len();
     }
     if have_notes {
-        let _lock = repo.lock(LOCK_TIMEOUT)?;
+        let _lock = repo.lock_named(LOCK_TIMEOUT)?;
         repo.merge_notes_ours(remote)?;
     }
     let (written, removed) = reconcile_notes(repo)?;
@@ -186,7 +186,7 @@ pub fn fetch(repo: &GraphRepo, remote: &str) -> Result<Fetched> {
         tracked.len(),
         out.conflicts.len()
     ));
-    super::run(repo, &[], false, &mut Vec::new())?;
+    super::run(repo, &[], false, &mut Vec::new())?.done()?;
     // `sync::run` no longer runs `gc --auto`; its callers do (task 5.3).
     repo.gc_auto();
     Ok(out)

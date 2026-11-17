@@ -349,7 +349,179 @@ fn sync_run_writes_nothing_when_the_key_is_gone() {
     let sha = e.commit_nohook(&src, "two");
     e.git(&src, &["config", "--unset", "giraph.graphRepo"]);
     let mut created = Vec::new();
-    giraph::sync::run(&repo, std::slice::from_ref(&sha), false, &mut created).unwrap();
+    let res = giraph::sync::run(&repo, std::slice::from_ref(&sha), false, &mut created).unwrap();
+    assert_eq!(res, giraph::sync::Synced::KeyGone);
     assert!(created.is_empty());
     assert_eq!(e.tag(&graph, &sha), None);
+    // The backfill loop and fetch take the lock through the same re-check.
+    let lock = repo.lock_named(Duration::from_secs(1));
+    assert!(matches!(lock, Err(giraph::repo::Error::KeyGone)), "{lock:?}");
+}
+
+#[test]
+fn a_kept_created_hook_stays_in_the_record() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    let checkout = src.join(".git/hooks/post-checkout");
+    let mut text = fs::read_to_string(&checkout).unwrap();
+    text.push_str("echo mine\n");
+    fs::write(&checkout, text).unwrap();
+    let record = src.join(".git/giraph/installed-hooks");
+    assert_eq!(fs::read_to_string(&record).unwrap().lines().count(), 4);
+
+    ok(&uninstall(&e, &src, &[]));
+    assert_eq!(fs::read_to_string(&checkout).unwrap(), "#!/bin/sh\necho mine\n");
+    let left = fs::read_to_string(&record).unwrap();
+    assert_eq!(
+        left.lines().collect::<Vec<_>>(),
+        [checkout.canonicalize().unwrap().to_str().unwrap()]
+    );
+
+    let again = ok(&uninstall(&e, &src, &[]));
+    assert!(again.contains("nothing left to uninstall"), "{again}");
+    assert_eq!(
+        fs::read_to_string(&record).unwrap(),
+        left,
+        "a second run changes nothing"
+    );
+}
+
+#[test]
+fn delete_graph_refuses_other_worktrees_and_accepts_remote_refs() {
+    type Spoil = fn(&Env, &Path, &Path);
+    let cases: [(&str, Spoil); 2] = [
+        ("worktree outside", |e, g, _| {
+            let w = e.root().join("elsewhere");
+            e.git(g, &["worktree", "add", "-q", "--detach", w.to_str().unwrap()]);
+        }),
+        ("extra entry", |e, _, _| {
+            let junk = e.root().join("src-graph.worktrees/junk");
+            fs::create_dir_all(&junk).unwrap();
+            write(&junk, "keep.txt", "mine\n");
+        }),
+    ];
+    for (what, spoil) in cases {
+        let e = Env::new();
+        let (src, graph) = source(&e);
+        spoil(&e, &graph, &src);
+        let out = uninstall(&e, &src, &["--delete-graph"]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(graph.join(".git").exists(), "{what}");
+        assert!(key(&e, &src).is_some(), "{what}: the key stays");
+    }
+
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let sha = e.git(&src, &["rev-parse", "HEAD"]);
+    let head = e.git(&graph, &["rev-parse", "HEAD"]);
+    e.git(
+        &graph,
+        &["update-ref", &format!("refs/giraph/remotes/origin/src/{sha}"), &head],
+    );
+    let out = ok(&uninstall(&e, &src, &["--delete-graph"]));
+    assert!(!graph.exists(), "{out}");
+}
+
+#[test]
+fn a_running_watcher_whose_graph_does_not_open_is_a_refusal() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let d = Daemon::start(&e, &src, &[]);
+    e.git(&graph, &["config", "--unset", "giraph.role"]);
+    let out = uninstall(&e, &src, &[]);
+    e.git(&graph, &["config", "giraph.role", "graph"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!("(pid {})", d.pid)) && err.contains("stop it by hand"),
+        "{err}"
+    );
+    assert!(alive(d.pid) && key(&e, &src).is_some(), "a refusal changes nothing");
+}
+
+#[test]
+fn a_record_that_giraph_did_not_write_is_a_refusal() {
+    for bad in [
+        "relative\trelative.giraph-deleting\n",
+        "/abs/g\t/abs/other\n",
+        "/abs/g\t",
+    ] {
+        let e = Env::new();
+        let (src, graph) = source(&e);
+        let pending = src.join(".git/giraph/uninstall-pending");
+        fs::write(&pending, bad).unwrap();
+        fs::set_permissions(&pending, fs::Permissions::from_mode(0o600)).unwrap();
+        let out = uninstall(&e, &src, &[]);
+        assert_eq!(out.status.code(), Some(1), "{bad:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("is not a giraph record"),
+            "{bad:?}"
+        );
+        assert!(key(&e, &src).is_some() && graph.exists(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_path_made_again_after_the_rename_is_kept() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    let stuck = graph.join(".git/stuck");
+    fs::create_dir(&stuck).unwrap();
+    fs::write(stuck.join("f"), "x").unwrap();
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+    assert_eq!(uninstall(&e, &src, &["--delete-graph"]).status.code(), Some(1));
+    let tomb = e.root().join("src-graph.giraph-deleting");
+    assert!(tomb.exists() && !graph.exists());
+
+    // Something makes the graph path again before the next run.
+    fs::create_dir(&graph).unwrap();
+    write(&graph, "keep.txt", "mine\n");
+    fs::set_permissions(tomb.join(".git/stuck"), fs::Permissions::from_mode(0o755)).unwrap();
+    let again = ok(&uninstall(&e, &src, &[]));
+    assert!(!tomb.exists(), "{again}");
+    assert_eq!(fs::read_to_string(graph.join("keep.txt")).unwrap(), "mine\n");
+    assert!(again.contains(&format!("kept {}", graph.display())), "{again}");
+}
+
+/// The worker waits on the lock that `uninstall` holds (the uninstall-side
+/// seam pauses under the lock), then finds the key gone and writes nothing:
+/// no tag, no note, no `gc --auto`, nothing in the tombstone.
+#[test]
+fn a_hook_worker_waiting_on_the_lock_writes_nothing_with_delete_graph() {
+    let e = Env::new();
+    let (src, graph) = source(&e);
+    write(&src, "b.py", "def g():\n    return 2\n");
+    e.git(&src, &["add", "-A"]);
+    let held = e.root().join("held");
+    let mut un = e.cmd(env!("CARGO_BIN_EXE_giraph"), &src);
+    un.args(["uninstall", "--delete-graph", "--delete-notes"])
+        .env("GIRAPH_UNINSTALL_LOCKED_FILE", &held)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let un = un.spawn().unwrap();
+    assert!(
+        wait_until(common::WAIT, || held.exists()),
+        "uninstall never took the lock"
+    );
+    let mut commit = e.cmd("git", &src);
+    commit.args(["commit", "-q", "-m", "two"]);
+    let commit = commit.spawn().unwrap();
+    // The worker reaches the held lock (LOCK_TIMEOUT is 5 s).
+    std::thread::sleep(Duration::from_millis(2000));
+    fs::remove_file(&held).unwrap();
+    let out = un.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(commit.wait_with_output().unwrap().status.success());
+    let log = fs::read_to_string(src.join(".git/giraph/hook.log")).unwrap_or_default();
+    assert!(
+        log.is_empty(),
+        "the worker failed instead of finding the key gone:\n{log}"
+    );
+    assert!(!graph.exists() && !e.root().join("src-graph.giraph-deleting").exists());
+    assert!(!has_ref(&e, &src, "refs/notes/codegraph"));
 }

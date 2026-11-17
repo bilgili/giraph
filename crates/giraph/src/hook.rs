@@ -123,10 +123,13 @@ pub fn worker(cwd: &Path, args: &[String]) -> ExitCode {
         let t = targets(name, &args[1..], &repo)?;
         let mut created = Vec::new();
         let res = sync::run(&repo, &t, name == "post-checkout", &mut created);
+        if matches!(res, Ok(sync::Synced::KeyGone)) {
+            return Ok(());
+        }
         for e in embed::enqueue(&repo, &top, &created) {
             log(&top, name, &e);
         }
-        res?;
+        res?.done()?;
         repo.gc_auto();
         Ok(())
     }));

@@ -16,7 +16,7 @@ Order 8 of 17. This change writes files that the user owns. Each write must be i
   - a block in the instruction file (`CLAUDE.md` or `AGENTS.md`) between the markers `<!-- giraph:begin -->` and `<!-- giraph:end -->`.
 - `--nudge` adds a Claude Code `PreToolUse` hook on `Grep` and `Glob`. The hook prints one reminder and never blocks the tool. It prints at most 3 reminders per session.
 - The default scope is `project`. `--scope user` writes to the home directory of the user and needs the flag.
-- The command never replaces a file. It edits only the JSON (JavaScript Object Notation) key `mcpServers.giraph` and the text between its markers. A second run changes no byte.
+- The command changes no byte outside its own parts of a file that giraph does not own. It edits only the JSON (JavaScript Object Notation) key `mcpServers.giraph`, its own hook item, and the text between its markers. A second run changes no byte.
 
 ## Capabilities
 
@@ -30,12 +30,13 @@ None.
 
 ## Impact
 
-- `crates/giraph/src/agent/` (new): one module per platform, the marker editor, and the JSON key editor.
-- `crates/giraph/assets/SKILL.md` (new): the skill text.
+- `crates/giraph/src/agent/` (new): the platform table, the marker editor, the JSON key editor, and the nudge hook (design D1).
+- `crates/giraph/assets/tools.md` (new, shared with `add-http-mcp-transport`): the body of the skill text (design D7).
+- `crates/giraph/src/platform.rs`: `write_atomic` (design D6).
 - `crates/giraph/src/main.rs`: the command.
 - `README.md`, `docs/cli.md`.
 
 ## Non-goals
 
 - A blocking hook (graphify `--strict`).
-- Platforms beyond the four above. Each later platform is one module.
+- Platforms beyond the four above. Each later platform is one row of the platform table.

@@ -11,9 +11,9 @@ Order 1 of 17 (most complex). This change adds a non-deterministic layer, an ext
 ## What Changes
 
 - A new capability `document-ingest`. It keeps a document store apart from the graph repository. The graph repository and the fold do not change.
-- A document is a tracked blob whose extension is in the document list: `.md`, `.mdx`, `.rst`, `.txt`, `.pdf`, `.png`, `.jpg`, `.svg`. The key of a document entry is the blob hash plus the extractor fingerprint. This is the same content-addressed rule as the embedding store.
+- A document is a tracked blob whose extension is in the document list: `.md`, `.markdown`, `.mdx`, `.rst`, `.txt`, `.pdf`, `.png`, `.jpg`, `.jpeg`, `.svg`. The key of a document entry is the blob hash plus the extractor fingerprint. This is the same content-addressed rule as the embedding store.
 - giraph does not call an LLM itself. The git config key `giraph.docExtractor` names an extractor command. giraph sends one JSON (JavaScript Object Notation) request per document on standard input and reads one JSON answer: a list of concepts, each with a name, a summary, a span, and the code names it mentions. giraph holds no LLM credential.
-- The command `giraph docs [--rev <rev>]` extracts the documents of a commit that have no entry. The command `giraph docs --queue` drains a queue that the hooks fill, as `giraph embed --queue` does.
+- The command `giraph docs [--rev <rev>]` extracts the documents of a commit that have no entry. The command `giraph docs --queue` drains a queue that the hooks and the watcher fill, as `giraph embed --queue` does. A queue line is a trigger: the drain extracts the documents of `HEAD`.
 - A link from a concept to a code node is always unproven. giraph matches a mentioned name to nodes by the `callers` name rule. giraph computes links at query time from the current fold, so a code change never makes a stored link stale.
 - Two new MCP (Model Context Protocol) tools: `doc_search` (concepts whose name or summary matches a text) and `doc_links` (the concepts that mention a node, or the nodes that a concept mentions).
 - The default build has the command and the tools. No extractor command means no entries, and the tools return empty results with a `reason` field.
@@ -27,21 +27,27 @@ Order 1 of 17 (most complex). This change adds a non-deterministic layer, an ext
 ### Modified Capabilities
 
 - `graph-query-server`: the tools `doc_search` and `doc_links`.
-- `graph-repo-sync`: the hooks append a document queue line, as they append an embed queue line.
+- `graph-repo-sync`: the hooks append a document trigger line, as they append an embed queue line.
+- `working-tree-watcher`: the watcher drains the document queue in every build, and a watcher cycle that creates graph commits appends a trigger line.
 
 ## Impact
 
 - `crates/giraph/src/docs/` (new): domain filter, extractor client, store, queue drain.
-- `crates/giraph/src/store/`: a document table beside the vector tables, or a separate SQLite file.
+- `crates/giraph/src/docs/store.rs`: the document store, a directory of immutable JSON files (design D1).
 - `crates/giraph/src/serve/tools.rs`, `crates/giraph/src/serve/mod.rs`: two tools.
+- `crates/giraph/src/queue.rs` (moved from `embed/queue.rs`): one queue protocol for the embed queue and the document queue.
 - `crates/giraph/src/hook.rs`: the queue line.
+- `crates/giraph/src/watch/daemon.rs`, `crates/giraph/src/watch/mod.rs`: the document drain loop and the trigger line.
+- `crates/giraph/src/platform/`: the extractor process tree and the exclusive create of temporary files.
 - `crates/giraph/src/main.rs`: the command `docs`.
 - `README.md`, `docs/cli.md`, `docs/mcp-server.md`, new `docs/document-ingest.md`.
 
 ## Open questions
 
-- Is PDF and image text conversion in giraph, or only in the extractor command? This proposal puts it in the extractor command.
-- Does the watcher drain the document queue, as it drains the embed queue?
+`design.md` answers both questions:
+
+- The extractor command converts PDF and image files (design D11). giraph sends the bytes and the media type.
+- The watcher drains the document queue in every build (design D10).
 
 ## Non-goals
 

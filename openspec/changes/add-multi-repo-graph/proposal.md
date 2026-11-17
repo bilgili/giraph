@@ -10,9 +10,9 @@ Order 2 of 17. This change adds a second view axis (repository), one store slot 
 
 - A workspace file `giraph-workspace.toml` lists source repositories by path and gives each one a short name. The file lives outside the source repositories. `giraph mcp --workspace <file>` reads it.
 - The server resolves one view per repository by the existing view rule. Each repository keeps its own graph repository, tags, and index store slot. No graph content of one repository goes into another.
-- Each query tool takes an optional `repo` argument. Without `repo`, the tool answers from the repository of the current worktree, as today. With `repo: "*"`, `search_nodes` and `impact` answer from all repositories.
+- Each tool takes an optional `repo` argument. Without `repo`, the tool answers from the repository of the current worktree, as today. With `repo: "*"`, `graph_status` and `search_nodes` answer from all repositories. `callers` and `impact` take `dependents: true` to also answer from the repositories that depend on `repo` (design D6).
 - A cross-repository link is always unproven. A `USAGE`, `IMPORTS`, `INHERITS`, `IMPLEMENTS`, or `TYPE_REF` edge with a `to_name` matches nodes of another repository by the `callers` name rule. The workspace file says which repository can depend on which, so a match only goes along a declared dependency.
-- Each result item carries `repo`. The `view` block becomes a map from repository name to view.
+- A result from many repositories holds `repos`, one part per repository name. The `view` block becomes a map from repository name to view (design D6).
 - No merge of graphs into one file. The fold stays per repository.
 
 ## Capabilities
@@ -23,20 +23,25 @@ Order 2 of 17. This change adds a second view axis (repository), one store slot 
 
 ### Modified Capabilities
 
-- `graph-query-server`: the `repo` argument and the view map.
+- `graph-query-server`: the `repo` argument (added), and the requirements "MCP server command", "View resolution", and "Result limits" (modified for the `--workspace` option, the view map, and the size budget of each part).
 
 ## Impact
 
 - `crates/giraph/src/workspace.rs` (new): workspace file parse and validation.
-- `crates/giraph/src/view.rs`: a view per repository.
-- `crates/giraph/src/serve/mod.rs`, `crates/giraph/src/serve/tools.rs`: the `repo` argument, the fan-out, and the merge of results in a deterministic order.
-- `crates/giraph/src/store/`: one slot per repository.
-- `docs/mcp-server.md`, new `docs/workspace.md`.
+- `crates/giraph/src/serve/multi.rs` (new): the map from name to server, the fan-out, and the parts.
+- `crates/giraph/src/query/mod.rs`: the link read and the seeded `impact` walk.
+- `crates/giraph/src/main.rs`: the `--workspace` option.
+- `crates/giraph/src/serve/multi.rs` also owns the `repo` and `dependents` arguments, their check, and the size cut of a result with many parts (design D6).
+- `crates/giraph/src/serve/mod.rs`: `Server::on_view` (design D5) and `store_location` (design D4).
+- `crates/giraph/src/serve/tools.rs`: the part renderers for link hits. `tools::list` does not change.
+- `Cargo.toml`, `THIRD_PARTY_LICENSES.md`: `toml_edit` and three crates that it needs (design D2).
+- `crates/giraph/src/view.rs` and `crates/giraph/src/store/` do not change: each repository has its own server, view cache, and slot (design D1, D4).
+- `docs/mcp-server.md`, `docs/cli.md`, new `docs/workspace.md`.
 
 ## Open questions
 
-- Does the watcher overlay apply to every repository of the workspace, or only to the current worktree?
-- Does `giraph push` need to know the workspace? This proposal says no.
+- Does the watcher overlay apply to every repository of the workspace, or only to the current worktree? Resolved in design D9: every repository, by its own watcher.
+- Does `giraph push` need to know the workspace? Resolved in design D10: no.
 
 ## Non-goals
 

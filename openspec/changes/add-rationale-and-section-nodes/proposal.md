@@ -11,7 +11,7 @@ Order 10 of 17. This change adds two node kinds and one edge kind (a persisted-f
 ## What Changes
 
 - A new node kind `Section`. The Markdown and RST (reStructuredText) rows emit one `Section` node per heading. Its qualified name is the heading path, for example `Install.With uv`. A section `CONTAINS` its sub-sections.
-- A new node kind `Note` and a new edge kind `ANNOTATES`. The engine scans the comments of each file for the markers `NOTE:`, `WHY:`, `SAFETY:`, `HACK:`, `TODO:`, and `ADR-<digits>`. Each hit gives one `Note` node with the marker as its name. The `ANNOTATES` edge goes to the innermost definition that holds the comment, or else to the next definition below it.
+- A new node kind `Note` and a new edge kind `ANNOTATES`. The engine scans the comments of each file for the markers `NOTE:`, `WHY:`, `SAFETY:`, `HACK:`, and `ADR-<digits>`. Each hit gives one `Note` node with the marker as its name. The `ANNOTATES` edge goes to the definition directly below the comment, or else to the innermost definition that holds the comment (`design.md` D5).
 - The node stores the span only, not the text. The text stays in the blob.
 - A new MCP (Model Context Protocol) tool `get_text` with `id` and `max_chars` (default 8,000). It reads the blob of the node file at the source commit of the view and returns the lines of the span. It works for every node kind, not only for sections and notes.
 - The engine fingerprint changes.
@@ -38,7 +38,7 @@ None.
 
 ## Open questions
 
-- Is `TODO:` a rationale? It is common and can make many nodes. This proposal keeps it, and `design.md` can drop it.
+- Is `TODO:` a rationale? It is common and can make many nodes. Decided in `design.md` D4: no, the engine drops it.
 
 ## Non-goals
 

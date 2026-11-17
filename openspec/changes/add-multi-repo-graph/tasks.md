@@ -1,24 +1,29 @@
 ## 1. Design
 
-- [ ] 1.1 Write `design.md`: the workspace file, the view map, the slot per repository, and the link rule.
-- [ ] 1.2 Model the view map and concurrent hook advances in two repositories in TLA+ (`design.tla`, `design.cfg`). Check with TLC.
-- [ ] 1.3 Run the design review subagent. Fold its findings into `design.md`.
+- [x] 1.1 Write `design.md`: the workspace file, the view map, the slot per repository, and the link rule.
+- [x] 1.2 Model the view map and concurrent hook advances in two repositories in TLA+ (`design.tla`, `design.cfg`). Model the `impact` walk (`walk.tla`, `walk.cfg`). Check with TLC.
+- [x] 1.3 Run the design review subagent. Fold its findings into `design.md`.
 
 ## 2. Workspace
 
 - [ ] 2.1 Add the workspace file parse with path and dependency checks.
-- [ ] 2.2 Add `giraph mcp --workspace <file>`.
+- [ ] 2.2 Add `giraph mcp --workspace <file>`. Make `--workspace` with `--project` a usage error.
+- [ ] 2.3 Add `toml_edit` with the `parse` feature. Add its four crates to `THIRD_PARTY_LICENSES.md`.
 
 ## 3. Query
 
-- [ ] 3.1 Resolve one view per repository and one store slot per repository.
-- [ ] 3.2 Add the `repo` argument to each query tool and the fan-out for `repo: "*"`.
-- [ ] 3.3 Add the cross-repository link rule along declared dependencies.
-- [ ] 3.4 Add tests with two fixture repositories.
+- [ ] 3.1 Split `Server::call_once` into `Server::on_view` with `ViewOpts` and `ViewCtx` (design D5). Land this step first.
+- [ ] 3.2 Add `serve::store_location` and the location check (design D4).
+- [ ] 3.3 Resolve one view per repository. Add the canonical-path checks and the default repository (design D3).
+- [ ] 3.4 Add the workspace schemas, the argument check, and the routing in `serve::multi` (design D6).
+- [ ] 3.5 Add the fan-out for `repo: "*"`, the size budget for each part, and `Multi::close`.
+- [ ] 3.6 Add `query::impact_seeded` with the bucketed rule, or use it if `add-branch-impact-tool` added it first (design D7).
+- [ ] 3.7 Add the cross-repository link rule along declared dependencies.
+- [ ] 3.8 Add the tests of the design test plan with the Python fixture repositories.
 
 ## 4. Docs
 
-- [ ] 4.1 Write `docs/workspace.md`. Update `docs/mcp-server.md`.
+- [ ] 4.1 Write `docs/workspace.md`. Give the `IMPORTS` limit, the start failure of one repository without `giraph init` with its exact message, and the effect of `giraph uninstall`. Update `docs/mcp-server.md`.
 
 ## 5. Verify
 

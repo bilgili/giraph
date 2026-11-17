@@ -1,0 +1,64 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 50 and seed -1985685011473101061 with 4 workers on 18 cores with 10923MB heap and 64MB offheap memory [pid: 60076] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/graphify-features/openspec/changes/add-multi-repo-graph/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Integers.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module design
+Starting... (2026-11-17 09:22:48)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-17 09:22:48.
+Error: Invariant Isolation is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ phase = "start"
+/\ from = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ writer = (<<"dir", "w1">> :> "core" @@ <<"dir", "main">> :> "app")
+/\ store = (<<"dir", "w1">> :> 1 @@ <<"dir", "main">> :> 1)
+/\ pc = [q1 |-> "idle", q2 |-> "idle"]
+/\ view = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ nOpen = 0
+/\ part = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ idx = [q1 |-> 1, q2 |-> 1]
+/\ tags = [app |-> {1}, core |-> {1}]
+/\ tries = [q1 |-> 0, q2 |-> 0]
+/\ head = [app |-> 1, core |-> 1]
+
+State 2: <Start line 107, col 5 to line 109, col 62 of module design>
+/\ phase = "opening"
+/\ from = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ writer = (<<"dir", "w1">> :> "core" @@ <<"dir", "main">> :> "app")
+/\ store = (<<"dir", "w1">> :> 1 @@ <<"dir", "main">> :> 1)
+/\ pc = [q1 |-> "idle", q2 |-> "idle"]
+/\ view = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ nOpen = 0
+/\ part = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ idx = [q1 |-> 1, q2 |-> 1]
+/\ tags = [app |-> {1}, core |-> {1}]
+/\ tries = [q1 |-> 0, q2 |-> 0]
+/\ head = [app |-> 1, core |-> 1]
+
+State 3: <Open line 113, col 5 to line 120, col 40 of module design>
+/\ phase = "opening"
+/\ from = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ writer = (<<"dir", "w1">> :> "app" @@ <<"dir", "main">> :> "app")
+/\ store = (<<"dir", "w1">> :> 0 @@ <<"dir", "main">> :> 1)
+/\ pc = [q1 |-> "idle", q2 |-> "idle"]
+/\ view = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ nOpen = 1
+/\ part = [q1 |-> [app |-> 0, core |-> 0], q2 |-> [app |-> 0, core |-> 0]]
+/\ idx = [q1 |-> 1, q2 |-> 1]
+/\ tags = [app |-> {1}, core |-> {1}]
+/\ tries = [q1 |-> 0, q2 |-> 0]
+/\ head = [app |-> 1, core |-> 1]
+
+17 states generated, 15 distinct states found, 6 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 2 (minimum is 2, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-11-17 09:22:48)

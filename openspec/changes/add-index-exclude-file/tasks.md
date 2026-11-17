@@ -1,13 +1,15 @@
 ## 1. Design
 
 - [ ] 1.1 Write `design.md`: the pattern syntax, the source of the file per tree, and the full domain diff.
-- [ ] 1.2 Run the design review subagent. Record "no TLA+ model" with a reason. Fold its findings into `design.md`.
+- [x] 1.2 Run the design review subagent with the TLA+ model `design.tla` and `design.cfg`. Fold its findings into `design.md` (section "Review outcome").
 
 ## 2. Engine
 
-- [ ] 2.1 Read `.giraphignore` from the indexed tree and filter the domain.
+- [ ] 2.1 Add `graph::domain::Exclude` (`of`, `excludes`) and `domain::files`. Read `.giraphignore` from the indexed tree and filter the domain.
 - [ ] 2.2 Run a full domain diff for a commit that changes `.giraphignore`.
-- [ ] 2.3 Add tests: excluded path, re-included path, commit that only edits the file, "fold equals full index" over that commit.
+- [ ] 2.3 Change `build_partitions` to take the domain as `files: &[String]`.
+- [ ] 2.4 Add tests: excluded path, re-included path, commit that only edits the file, "fold equals full index" over that commit, a leading BOM, and the two D4 preconditions.
+- [ ] 2.5 Pin `ignore` and `globset` against `Cargo.lock` in a test.
 
 ## 3. Watcher
 
@@ -16,7 +18,7 @@
 
 ## 4. Docs
 
-- [ ] 4.1 Describe `.giraphignore` in `README.md` and `docs/cli.md`.
+- [ ] 4.1 Describe `.giraphignore` in `README.md` and `docs/cli.md`, with the cost of a dirty file (design D6).
 
 ## 5. Verify
 

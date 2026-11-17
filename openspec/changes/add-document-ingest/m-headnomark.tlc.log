@@ -1,0 +1,553 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 37 and seed 6831771618557764435 with 8 workers on 18 cores with 10923MB heap and 64MB offheap memory [pid: 40927] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 26.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/ahmetbilgili/projects/giraph/.claude/worktrees/graphify-features/openspec/changes/add-document-ingest/design.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Naturals.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/Sequences.tla
+Parsing file /private/var/folders/c2/2_5810191pd9qkqnbqxthgm00000gn/T/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module design
+Starting... (2026-11-17 14:06:18)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-17 14:06:18.
+Progress(23) at 2026-11-17 14:06:18: 5,535 states generated, 1,944 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 1944 total distinct states at (2026-11-17 14:06:18)
+Error: Temporal properties were violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 0
+/\ ticks = 0
+/\ pc = [drain |-> "idle", manual |-> "idle"]
+/\ ansVer = [drain |-> 0, manual |-> 0]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 0
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 0, manual |-> 0]
+/\ hd = 0
+/\ removed = {}
+/\ todo = [drain |-> {}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 2: <HookAppend line 139, col 5 to line 143, col 93 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 0
+/\ ticks = 0
+/\ pc = [drain |-> "idle", manual |-> "idle"]
+/\ ansVer = [drain |-> 0, manual |-> 0]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 1
+/\ ver = 1
+/\ openQ = <<1>>
+/\ probe = [drain |-> 0, manual |-> 0]
+/\ hd = 0
+/\ removed = {}
+/\ todo = [drain |-> {}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 3: <DStart line 156, col 5 to line 168, col 62 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<1>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "line", manual |-> "idle"]
+/\ ansVer = [drain |-> 0, manual |-> 0]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 1
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 0]
+/\ hd = 0
+/\ removed = {}
+/\ todo = [drain |-> {}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 4: <LineStart line 174, col 5 to line 189, col 79 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<1>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "work", manual |-> "idle"]
+/\ ansVer = [drain |-> 0, manual |-> 0]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 1
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 0]
+/\ hd = 1
+/\ removed = {}
+/\ todo = [drain |-> {1}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 5: <HookAppend line 139, col 5 to line 143, col 93 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<1>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "work", manual |-> "idle"]
+/\ ansVer = [drain |-> 0, manual |-> 0]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<2>>
+/\ probe = [drain |-> 1, manual |-> 0]
+/\ hd = 1
+/\ removed = {}
+/\ todo = [drain |-> {1}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 6: <Spawn line 202, col 5 to line 211, col 81 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 1, manual |-> 0]
+/\ sealed = <<1>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 1
+/\ pc = [drain |-> "extract", manual |-> "idle"]
+/\ ansVer = [drain |-> 1, manual |-> 0]
+/\ ext = [drain |-> TRUE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<2>>
+/\ probe = [drain |-> 1, manual |-> 0]
+/\ hd = 1
+/\ removed = {}
+/\ todo = [drain |-> {1}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 7: <MStart line 193, col 5 to line 198, col 93 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 1, manual |-> 0]
+/\ sealed = <<1>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 1
+/\ pc = [drain |-> "extract", manual |-> "work"]
+/\ ansVer = [drain |-> 1, manual |-> 0]
+/\ ext = [drain |-> TRUE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<2>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 1
+/\ removed = {}
+/\ todo = [drain |-> {1}, manual |-> {1, 2}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 8: <Spawn line 202, col 5 to line 211, col 81 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 1, manual |-> 2]
+/\ sealed = <<1>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 1
+/\ pc = [drain |-> "extract", manual |-> "extract"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> TRUE, manual |-> TRUE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<2>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 1
+/\ removed = {}
+/\ todo = [drain |-> {1}, manual |-> {1, 2}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 9: <Answer line 216, col 5 to line 242, col 41 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{}, {}>>
+/\ cur = [drain |-> 1, manual |-> 2]
+/\ sealed = <<1>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 1
+/\ pc = [drain |-> "extract", manual |-> "write"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> TRUE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<2>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 1
+/\ removed = {}
+/\ todo = [drain |-> {1}, manual |-> {1, 2}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 10: <Answer line 216, col 5 to line 242, col 41 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 2]
+/\ sealed = <<1>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 1
+/\ pc = [drain |-> "work", manual |-> "write"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<2>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 1
+/\ removed = {}
+/\ todo = [drain |-> {}, manual |-> {1, 2}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 11: <LineEnd line 263, col 5 to line 277, col 68 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 2]
+/\ sealed = <<>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 0
+/\ ticks = 0
+/\ pc = [drain |-> "idle", manual |-> "write"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<2>>
+/\ probe = [drain |-> 0, manual |-> 1]
+/\ hd = 0
+/\ removed = {1}
+/\ todo = [drain |-> {}, manual |-> {1, 2}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 12: <DStart line 156, col 5 to line 168, col 62 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 2]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "line", manual |-> "write"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 0
+/\ removed = {1}
+/\ todo = [drain |-> {}, manual |-> {1, 2}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 13: <Write line 246, col 5 to line 258, col 86 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "line", manual |-> "work"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 0
+/\ removed = {1}
+/\ todo = [drain |-> {}, manual |-> {1}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 14: <LineStart line 174, col 5 to line 189, col 79 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "work", manual |-> "work"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 2
+/\ removed = {1}
+/\ todo = [drain |-> {1}, manual |-> {1}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 15: <Spawn line 202, col 5 to line 211, col 81 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 1]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "work", manual |-> "extract"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> TRUE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 2
+/\ removed = {1}
+/\ todo = [drain |-> {1}, manual |-> {1}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 16: <Answer line 216, col 5 to line 242, col 41 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "work", manual |-> "work"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 2
+/\ removed = {1}
+/\ todo = [drain |-> {1}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"none", 0>>>>>>
+
+State 17: <Read line 321, col 5 to line 325, col 101 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "work", manual |-> "work"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 2
+/\ removed = {1}
+/\ todo = [drain |-> {1}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+
+State 18: <MEnd line 280, col 5 to line 284, col 101 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "work", manual |-> "end"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 2
+/\ removed = {1}
+/\ todo = [drain |-> {1}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+
+State 19: <Spawn line 202, col 5 to line 211, col 81 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {}>>
+/\ cur = [drain |-> 1, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 1
+/\ pc = [drain |-> "extract", manual |-> "end"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> TRUE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 2
+/\ removed = {1}
+/\ todo = [drain |-> {1}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+
+State 20: <Answer line 216, col 5 to line 242, col 41 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {1}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 1
+/\ pc = [drain |-> "work", manual |-> "end"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 2
+/\ removed = {1}
+/\ todo = [drain |-> {}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+
+State 21: <DeadlineKill line 303, col 5 to line 308, col 48 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {1}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 0
+/\ ticks = 0
+/\ pc = [drain |-> "idle", manual |-> "end"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 0, manual |-> 1]
+/\ hd = 0
+/\ removed = {1}
+/\ todo = [drain |-> {}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+
+State 22: <DStart line 156, col 5 to line 168, col 62 of module design>
+/\ orphaned = FALSE
+/\ failedIn = <<{1}, {1}>>
+/\ cur = [drain |-> 0, manual |-> 0]
+/\ sealed = <<2>>
+/\ fails = 0
+/\ entry = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+/\ mark = <<{}>>
+/\ upgrades = 0
+/\ pos = 1
+/\ ticks = 0
+/\ pc = [drain |-> "line", manual |-> "end"]
+/\ ansVer = [drain |-> 1, manual |-> 1]
+/\ ext = [drain |-> FALSE, manual |-> FALSE]
+/\ kills = 0
+/\ appended = 2
+/\ ver = 1
+/\ openQ = <<>>
+/\ probe = [drain |-> 1, manual |-> 1]
+/\ hd = 0
+/\ removed = {1}
+/\ todo = [drain |-> {}, manual |-> {}]
+/\ cache = <<<<<<"none", 0>>, <<"manual", 1>>>>>>
+
+Back to state 18: <LineStart line 174, col 5 to line 189, col 79 of module design>
+
+Finished checking temporal properties in 00s at 2026-11-17 14:06:18
+5535 states generated, 1944 distinct states found, 0 states left on queue.
+Finished in 00s at (2026-11-17 14:06:18)

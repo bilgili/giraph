@@ -1,15 +1,16 @@
 ## 1. Design
 
-- [ ] 1.1 Write `design.md`: the merge base rule, the two folds, the walk, and the result shape.
-- [ ] 1.2 Run the design review subagent. Record "no TLA+ model" with a reason. Fold its findings into `design.md`.
+- [x] 1.1 Write `design.md`: the merge base rule, the two folds, the walk, and the result shape.
+- [x] 1.2 Run the design review subagent. Model the fold cache lock in TLA+ (`design.tla`). Fold its findings into `design.md`.
 
 ## 2. Tool
 
-- [ ] 2.1 Add `repo::read::merge_base`.
-- [ ] 2.2 Add the comparison of the merge base and `head` through the fold cache.
-- [ ] 2.3 Run the reverse walk for each changed and removed node in the fold of the merge base.
-- [ ] 2.4 Add the MCP tool `branch_impact` with `shape` `files` and `names`.
-- [ ] 2.5 Add `tests/serve.rs` tests with a fixture branch.
+- [ ] 2.1 Add `repo::read::merge_base`, with `None` for exit 1 and the shallow-clone text.
+- [ ] 2.2 Add `Server::apart` and the `Stop` guard. Move `commit_changes` to `Server::apart`.
+- [ ] 2.3 Add the comparison of the merge base and `head`, and the fold of `base`, through `Server::apart`.
+- [ ] 2.4 Map the changed and removed nodes to the fold of `base`, and run the reverse walk there, with `READS`.
+- [ ] 2.5 Add the MCP tool `branch_impact` with `shape` `files` and `names`.
+- [ ] 2.6 Add `tests/serve.rs` tests with a fixture branch.
 
 ## 3. Docs
 

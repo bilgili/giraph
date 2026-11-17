@@ -1,7 +1,7 @@
 ## 1. Design
 
-- [ ] 1.1 Write `design.md`: the command, the filters, the schema of each format, and the HTML layout and size rule.
-- [ ] 1.2 Run the design review subagent. Record "no TLA+ model" with a reason. Fold its findings into `design.md`.
+- [x] 1.1 Write `design.md`: the command, the filters, the schema of each format, and the HTML layout and size rule.
+- [x] 1.2 Run the design review subagent. Record "no TLA+ model" with a reason. Fold its findings into `design.md`.
 
 ## 2. Formats
 
@@ -11,6 +11,8 @@
 - [ ] 2.4 Add `mermaid` with `--path` and `--node`.
 - [ ] 2.5 Add `html` with the offline page and the folder view above 5,000 nodes.
 - [ ] 2.6 Add a byte test per format: two runs give the same bytes.
+- [ ] 2.7 Make the `match` of `query::Strength::of` exhaustive (design D3). Add the test over `Kind::ALL` and `EdgeKind::ALL`.
+- [ ] 2.8 Write `-o` through `platform::write_atomic`, and refuse a path in the graph repository (design D6).
 
 ## 3. Docs
 

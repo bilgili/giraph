@@ -9,7 +9,7 @@ Order 14 of 17. This change adds two pure functions over one fold and two tools.
 ## What Changes
 
 - A new MCP (Model Context Protocol) tool `hubs` with `limit` (default 10), `kinds` (the node kinds, default `Class`, `Function`, `Method`), `direction` (`in`, `out`, or `both`, default `in`), and `path` (a file prefix).
-- The score of a node is its count of proven `CALLS`, `INHERITS`, `IMPLEMENTS`, and `IMPORTS` edges in the chosen direction. Ties break by node id. `USAGE` edges do not count, because they are not proven.
+- The score of a node is its count of proven `CALLS`, `INHERITS`, `IMPLEMENTS`, and `IMPORTS` edges in the chosen direction. Ties break by node id. `USAGE` edges do not count, because they are not proven. Both ends of a proven `IMPORTS` edge are `Module` nodes, so `IMPORTS` counts only when `kinds` includes `Module`.
 - A new MCP tool `cycles` with `level` (`file` or `symbol`, default `file`) and `limit`.
   - `file` level: a graph of files with an edge from file `a` to file `b` when `a` has a resolved `IMPORTS` edge to a node in `b`.
   - `symbol` level: proven `CALLS` edges between symbols.

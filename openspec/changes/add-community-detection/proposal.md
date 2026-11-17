@@ -10,22 +10,23 @@ Order 3 of 17. This change adds a graph algorithm that must be deterministic, a 
 
 ## What Changes
 
-- A pure function `graph::community::detect(graph, params)` runs Leiden with a fixed seed over the nodes in id order. The input edges are proven `CALLS`, `IMPORTS`, `INHERITS`, and `IMPLEMENTS` edges, folded to the level of one symbol. `File`, `Folder`, and `Module` nodes are not members.
+- A pure function `graph::community::detect(graph, params)` runs Leiden with a fixed seed over the nodes in id order. (Changed by `design.md` D2 and D3: the input has no `IMPORTS` edge and has `READS` edges, and the algorithm makes no random choice.) The input edges are proven `CALLS`, `IMPORTS`, `INHERITS`, and `IMPLEMENTS` edges, folded to the level of one symbol. `File`, `Folder`, and `Module` nodes are not members.
 - The label of a community is deterministic: the longest common qualified-name prefix of its members, else the name of its member with the highest degree. No LLM (large language model) names a community.
 - The cohesion of a community is its internal edge count divided by its possible internal edge count.
 - A bridge is an edge between two communities. The tool ranks bridges by the product of the two community sizes, then by edge ids. A large score marks an edge that joins two large, far parts. `design.md` can replace this score, but the score must stay deterministic.
-- The server computes the communities of a graph commit once and keeps them in the index store, keyed by the graph commit and the algorithm version. The graph repository does not change.
+- The server computes the communities of a graph commit once and keeps them in the index store, keyed by the graph commit and the algorithm version. The graph repository does not change. (Changed by `design.md` D7: the server keeps them in memory, keyed by the graph commit, until a measurement shows that a store table is necessary.)
 - Three MCP (Model Context Protocol) tools: `communities` (list with label, size, and cohesion), `get_community` (members and top internal edges), and `bridges` (cross-community edges).
 
 ## Capabilities
 
 ### New Capabilities
 
-- `graph-analytics`: the community algorithm, its determinism, the label rule, the cohesion score, and the bridge rule.
+None. `add-hub-and-cycle-analysis` lands first and creates `graph-analytics`.
 
 ### Modified Capabilities
 
-- `graph-query-server`: the tools `communities`, `get_community`, and `bridges`.
+- `graph-analytics`: the community algorithm, its determinism, the label rule, the cohesion score, and the bridge rule.
+- `graph-query-server`: the tools `communities`, `get_community`, and `bridges`, and the `working` value `ignored`.
 
 ## Impact
 

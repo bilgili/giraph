@@ -40,8 +40,8 @@ None.
 
 ## Open questions
 
-- Is SQL still an opt-in grammar? Tables need the `all-languages` feature today.
-- Does a `Package` own its folder through `CONTAINS`? This proposal says no: `DEFINES` from the manifest file is enough.
+- Is SQL still an opt-in grammar? Tables need the `all-languages` feature today. Decided in `design.md` D3: yes.
+- Does a `Package` own its folder through `CONTAINS`? This proposal says no: `DEFINES` from the manifest file is enough. Decided in `design.md` D6: no.
 
 ## Non-goals
 

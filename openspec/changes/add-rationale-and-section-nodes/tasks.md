@@ -1,7 +1,7 @@
 ## 1. Design
 
 - [ ] 1.1 Write `design.md`: the kinds, the codec bytes, the heading path rule, the marker list, the target rule of `ANNOTATES`, and `get_text`.
-- [ ] 1.2 Run the Opus design review subagent. Record "no TLA+ model" with a reason. Fold its findings into `design.md`.
+- [x] 1.2 Run the Opus design review subagent with the TLA+ model `design.tla` and `design.cfg`. Fold its findings into `design.md` (section "Review outcome").
 
 ## 2. Model
 
@@ -16,8 +16,9 @@
 
 ## 4. Tool
 
-- [ ] 4.1 Add the MCP tool `get_text` with `max_chars`.
-- [ ] 4.2 Add `tests/serve.rs` tests.
+- [ ] 4.1 Add the MCP tool `get_text` with `max_chars`, the path check, and the File node hash check (design D6).
+- [ ] 4.2 Move the span-to-lines rule of `embed_text` into `graph::model::span_lines`, and use it in `text_of`.
+- [ ] 4.3 Add `tests/serve.rs` tests, with the edit race and the rejected `WORKING.jsonl` cases.
 
 ## 5. Docs
 

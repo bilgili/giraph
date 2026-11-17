@@ -13,7 +13,7 @@ Order 13 of 17. The rule is small, but it touches the tree domain of the engine.
 - A path that a pattern matches is outside the tree domain. It gets no node, and no Folder node exists only for it.
 - A commit that changes `.giraphignore` gets a delta that removes the nodes of newly excluded paths and adds the nodes of newly included paths.
 - No command-line `--exclude` option. An option would make the graph depend on the person who ran the command, and two clones could then disagree.
-- The engine fingerprint does not change. The exclude file is content of the tree.
+- The content of the exclude file is not an input of the engine fingerprint: the file is content of the tree. The exclude rule is one engine pass, so the fingerprint changes once with this change (`design.md` D5).
 
 ## Capabilities
 
@@ -31,7 +31,7 @@ None.
 - `crates/giraph/src/repo/tree.rs`: the domain filter.
 - `crates/giraph/src/graph/build.rs`, `crates/giraph/src/graph/diff.rs`: the full domain diff when the exclude file changes.
 - `crates/giraph/src/watch/`: the working copy of the file.
-- A gitignore pattern crate. `design.md` must pick one that matches git for the patterns that the tests use.
+- A gitignore pattern crate. `design.md` D1 picks `ignore` and adds the git parent-folder rule.
 - `README.md`, `docs/cli.md`.
 
 ## Non-goals

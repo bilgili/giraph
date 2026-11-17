@@ -14,10 +14,10 @@ Order 6 of 17. This change is security-sensitive: it opens a network port to the
 
 ## What Changes
 
-- `giraph mcp --http <addr>` serves the same tools over Streamable HTTP at the path `/mcp`. The default address is `127.0.0.1:8765`.
-- Authentication. The server reads a bearer token from the file named by `--token-file`, or from `GIRAPH_MCP_TOKEN`. The server never reads a token from git config or `.giraph.toml`. A bind to an address other than a loopback address without a token is refused.
-- Projects. `--project <name>=<path>` (repeatable) registers source worktrees. Each tool takes an optional `project` argument. A path that is not registered is refused. The server holds the views of at most 8 projects and evicts the least recently used one. The view rule per project does not change.
-- MCP resources: `giraph://status` (the `graph_status` result) and `giraph://tools` (a short guide to the tools). Other resources come with `add-orientation-report`.
+- `giraph mcp --http <addr>` serves the same tools over Streamable HTTP at the path `/mcp`. `<addr>` is an IP address and a port, and it has no default.
+- Authentication. The server reads a bearer token from the file named by `--token-file`, or from `GIRAPH_MCP_TOKEN`. The server never reads a token from git config or `.giraph.toml`. A start without a token is refused, on every address.
+- Projects. `--project <name>=<path>` (repeatable) registers source worktrees. Each tool takes a `project` argument, which is required with two or more projects. A path that is not registered is refused. The server holds the views of at most 8 projects and evicts the least recently used one. The view rule per project does not change.
+- MCP resources: `giraph://status` (the `graph_status` result), `giraph://tools` (a short guide to the tools), and `giraph://report` when `add-orientation-report` adds the tool `graph_report`.
 - The standard input transport stays the default and does not change.
 
 ## Capabilities
@@ -33,9 +33,10 @@ None.
 ## Impact
 
 - `crates/giraph/src/serve/http.rs` (new): the transport and the token check.
-- `crates/giraph/src/serve/mod.rs`: the project registry and the view cache.
+- `crates/giraph/src/serve/registry.rs` (new): the project registry and the view cache.
+- `crates/giraph/src/serve/mod.rs`: `Session::start` opens the marker on the blocking pool.
 - `crates/giraph/src/serve/protocol.rs`: `resources/list` and `resources/read`.
-- `Cargo.toml`: an HTTP server crate. The design must pick one with a small dependency tree.
+- `Cargo.toml`: the `rmcp` HTTP server feature, `hyper`, and `hyper-util` (design D2).
 - `docs/mcp-server.md`, `docs/cli.md`.
 
 ## Open questions
@@ -45,4 +46,4 @@ None.
 
 ## Non-goals
 
-- Write tools over HTTP. The server stays read-only.
+- Write tools over HTTP. An HTTP session lists no tool that writes.

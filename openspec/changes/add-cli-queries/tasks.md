@@ -1,18 +1,18 @@
 ## 1. Design
 
-- [ ] 1.1 Write `design.md`: the argument parse, the call path without a transport, the text format, and the exit status.
-- [ ] 1.2 Run the design review subagent. Record "no TLA+ model" with a reason. Fold its findings into `design.md`.
+- [x] 1.1 Write `design.md`: the argument parse, the call path without a transport, the text format, and the exit status.
+- [x] 1.2 Run the design review subagent. Model the deadline and the runtime end in TLA+ (`design.tla`). Fold its findings into `design.md`.
 
 ## 2. Command
 
-- [ ] 2.1 Make the tool dispatch callable without a transport.
-- [ ] 2.2 Add `giraph q <tool>` with `key=value` pairs and `--json`.
+- [ ] 2.1 Make `serve::check_args` public. `Session::call` is the dispatch without a transport (design D1).
+- [ ] 2.2 Add `giraph q <tool>` with `key=value` pairs and `--json`. End the runtime with `shutdown_background`, also in `giraph mcp`.
 - [ ] 2.3 Add `--format json|text` and `--list`.
-- [ ] 2.4 Add tests: the same result as the server, each exit status.
+- [ ] 2.4 Add tests: the same result as the server, each exit status, `no_match`, a closed pipe, and the deadline.
 
 ## 3. Docs
 
-- [ ] 3.1 Add the command to `docs/cli.md` and `README.md`.
+- [ ] 3.1 Add the command to `docs/cli.md` and `README.md`. Name `GIRAPH_MCP_DEADLINE_SECS` and the rule "status 1 with `index busy`: run again".
 
 ## 4. Verify
 

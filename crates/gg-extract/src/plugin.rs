@@ -645,6 +645,15 @@ mod tests {
                 "{row} v{v}: {inputs:?}"
             );
         }
+        // `slang-first-class` D5, `slang-member-lookup`: the Slang row and
+        // its resolver.
+        #[cfg(feature = "lang-slang")]
+        assert!(
+            inputs
+                .iter()
+                .any(|l| l.starts_with("plugin slang ") && l.ends_with("v5 resolver slang v2")),
+            "{inputs:?}"
+        );
     }
 
     /// The routing probe names the row of each path rule.

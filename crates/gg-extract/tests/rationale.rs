@@ -87,6 +87,16 @@ fn empty_heading_gives_no_section_and_its_children_take_the_named_parent() {
             ("B", "t.a.A.B", "", [3, 3], Some("t.a.A")),
         ]
     );
+    // Spec "Empty heading": an empty `#` ends no span.
+    let f = x("a.md", "# A\n\n## B\n\n#\n\n### C\n");
+    assert_eq!(
+        sections(&f),
+        [
+            ("A", "t.a.A", "", [1, 7], None),
+            ("B", "t.a.A.B", "", [3, 7], Some("t.a.A")),
+            ("C", "t.a.A.B.C", "", [7, 7], Some("t.a.A.B")),
+        ]
+    );
 }
 
 #[test]
@@ -199,13 +209,40 @@ fn adr_reference_inside_a_sentence() {
 
 #[test]
 fn module_level_note_has_no_target() {
+    // A blank line between the group and the next statement breaks the
+    // lead rule: a file header note annotates no definition.
     let f = x("a.py", "import os\n# NOTE: top\n\nx = os.sep\n");
-    // The comment group starts its line, but `x` is a Variable def that
-    // begins the next statement: the lead rule finds it.
-    assert_eq!(notes(&f)[0].0, "NOTE");
+    assert_eq!(notes(&f), [("NOTE", [2, 2], None)]);
     let f = x("a.py", "import os\n\n# NOTE: top\n");
     assert_eq!(notes(&f), [("NOTE", [3, 3], None)]);
     assert_eq!(f.notes[0].qn, "t.a.NOTE");
+}
+
+#[test]
+fn blank_line_breaks_the_lead_rule() {
+    let f = x("a.rs", "// NOTE: a\n\n// WHY: b\nfn f() {}\n");
+    assert_eq!(notes(&f), [("NOTE", [1, 1], None), ("WHY", [3, 3], Some("t.a.f"))]);
+}
+
+/// A Rust inner doc comment documents its enclosing item, not the next one.
+#[test]
+fn rust_inner_doc_comment_is_holder_only() {
+    let f = x("a.rs", "//! NOTE: module rationale\nfn f() {}\n");
+    assert_eq!(notes(&f), [("NOTE", [1, 1], None)]);
+    let f = x("a.rs", "fn f() {\n    /*! WHY: x */\n    g();\n}\n");
+    assert_eq!(notes(&f), [("WHY", [2, 2], Some("t.a.f"))]);
+}
+
+/// D3 step 2 in the default build: the Kconfig `comment "..."` entry is a
+/// statement with `comment` in its kind, not an extra, so it gives no note;
+/// a `#` comment, an extra, does.
+#[test]
+fn kconfig_comment_entry_is_no_comment_node() {
+    let f = x("Kconfig", "comment \"see ADR-12\"\n");
+    assert!(f.notes.is_empty(), "{:?}", notes(&f));
+    let f = x("Kconfig", "# see ADR-12\nconfig FOO\n\tbool \"foo\"\n");
+    assert_eq!(f.notes.len(), 1);
+    assert_eq!(f.notes[0].name, "ADR-12");
 }
 
 #[test]

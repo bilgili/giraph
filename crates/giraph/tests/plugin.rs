@@ -109,7 +109,7 @@ fn kinds_labels_edges_and_passes_change_the_fingerprint() {
         "labels Constant=Variable,Enum=Class,Field=Variable,Interface=Class,Struct=Class,Type=Class",
         "pass manifest v1",
         // `add-rationale-and-section-nodes` D7.
-        "pass notes v1",
+        "pass notes v2",
         "pass packages v1",
     ] {
         assert!(inputs.iter().any(|l| l == line), "{line}: {inputs:?}");

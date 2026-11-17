@@ -2279,11 +2279,37 @@ fn get_text_against_the_working_delta() {
         assert_eq!(t["view"]["working"], json!("applied"), "{t}");
         assert_eq!(t["text"], json!("def w():\n    return 2\n"), "{t}");
 
+        // A session opened in a subdirectory reads the working file from the
+        // worktree top, not from its own directory.
+        let sub = src.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let s2 = serve::open(&sub, Some("memory:")).await.unwrap();
+        let t = call(&s2, "get_text", json!({"id": w})).await;
+        assert_eq!(t["text"], json!("def w():\n    return 2\n"), "{t}");
+        s2.close().await;
+
         // Spec "Edit after the last watcher cycle".
         write(&src, "w.py", "def w():\n    return 3  # secret\n");
         let err = text_err(&s, json!({"id": w})).await;
         assert!(err.contains("changed since the last watcher cycle; retry"), "{err}");
         assert!(!err.contains("secret"));
+
+        // Spec "Span outside its file".
+        write(&src, "w.py", std::str::from_utf8(disk).unwrap());
+        let r = working_file("w.py", disk, "w.o", [5, 9]);
+        let o = first_id(&r);
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let err = text_err(&s, json!({"id": o})).await;
+        assert!(err.contains("is outside its file"), "{err}");
+
+        // A working file over 1 MiB.
+        let big = format!("def b():\n{}", "#".repeat(1 << 20));
+        write(&src, "big.py", &big);
+        let r = working_file("big.py", big.as_bytes(), "big.b", [1, 1]);
+        let b = first_id(&r);
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let err = text_err(&s, json!({"id": b})).await;
+        assert!(err.contains("is over 1 MiB"), "{err}");
 
         // A CRLF working file under `text=auto`: the bytes of the clean rule.
         let clean = b"def c():\n    return 4\n";
@@ -2293,6 +2319,20 @@ fn get_text_against_the_working_delta() {
         std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
         let t = call(&s, "get_text", json!({"id": c})).await;
         assert_eq!(t["text"], json!("def c():\n    return 4\n"), "{t}");
+
+        // Implementation deviation 1: an unchanged node of an edited file.
+        // The delta re-adds only the File node; the read goes to the disk.
+        let tail = "def f():\n    return 1\n# tail\n";
+        write(&src, "a.py", tail);
+        let mut r = working_file("a.py", tail.as_bytes(), "a.f", [1, 2]);
+        r.add_nodes.retain(|_, n| n.kind == gg_extract::Kind::File);
+        // `graph::diff` gives a changed node as a remove and an add of its id.
+        r.remove_nodes.extend(r.add_nodes.keys().copied());
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let f = id_of(&s, "f").await.unwrap();
+        let t = call(&s, "get_text", json!({"id": f})).await;
+        assert_eq!(t["view"]["working"], json!("applied"), "{t}");
+        assert_eq!(t["text"], json!("def f():\n    return 1\n"), "{t}");
 
         // A rejected delta: the read goes to the blob at `graph_source`.
         write(&src, "a.py", "def f():\n    return 9\n");
@@ -2312,5 +2352,45 @@ fn get_text_against_the_working_delta() {
             let err = text_err(&s, json!({"id": id})).await;
             assert!(err.contains("unsafe path"), "{bad_path:?}: {err}");
         }
+    });
+}
+
+/// `add-rationale-and-section-nodes` D8 recipes through the MCP server:
+/// `impact` with `kinds: ["ANNOTATES"]` and `depth: 1` gives the Note of a
+/// function, `get_text` gives its comment group, and `file_graph` with
+/// `edge_kinds: ["ANNOTATES"]` gives the edge to the function.
+#[test]
+fn rationale_recipes_end_to_end() {
+    let e = Env::new();
+    let (src, _graph) = repo_with(
+        &e,
+        &[(
+            "a.py",
+            "def g():\n    # SAFETY: the lock is held\n    # by the caller\n    return 1\n",
+        )],
+    );
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let g = id_of(&s, "g").await.unwrap();
+        let v = call(&s, "impact", json!({"id": g, "kinds": ["ANNOTATES"], "depth": 1})).await;
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{v}");
+        let note = &items[0]["node"];
+        assert_eq!(note["kind"], json!("Note"), "{v}");
+        assert_eq!(note["name"], json!("SAFETY"), "{v}");
+        let t = call(&s, "get_text", json!({"id": note["id"]})).await;
+        assert_eq!(
+            t["text"],
+            json!("    # SAFETY: the lock is held\n    # by the caller\n"),
+            "{t}"
+        );
+
+        let fg = call(&s, "file_graph", json!({"path": "a.py", "edge_kinds": ["ANNOTATES"]})).await;
+        let out = fg["out_edges"]["items"].as_array().unwrap();
+        assert_eq!(out.len(), 1, "{fg}");
+        assert_eq!(out[0]["kind"], json!("ANNOTATES"), "{fg}");
+        assert_eq!(out[0]["from"], note["id"], "{fg}");
+        assert_eq!(out[0]["to"], json!(g), "{fg}");
+        s.close().await;
     });
 }

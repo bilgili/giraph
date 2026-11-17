@@ -17,7 +17,7 @@
 ## 4. Tool
 
 - [x] 4.1 Add the MCP tool `get_text` with `max_chars`, the path check, and the File node hash check (design D6).
-- [x] 4.2 Move the span-to-lines rule of `embed_text` into `graph::model::span_lines`, and use it in `text_of`.
+- [x] 4.2 Move the span-to-lines rule of `embed_text` into `gg_extract::span_lines`, and use it in `text_of` and the Section and Note hashes.
 - [x] 4.3 Add `tests/serve.rs` tests, with the edit race and the rejected `WORKING.jsonl` cases.
 
 ## 5. Docs

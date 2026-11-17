@@ -22,7 +22,7 @@ use crate::kind_for_label;
 use crate::sections::ordinal;
 
 /// The version of the pass (an engine fingerprint input, D7).
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The line markers (D3 step 5). `TODO:` is not a rationale (D4).
 const MARKERS: [&str; 4] = ["NOTE", "WHY", "SAFETY", "HACK"];
@@ -140,10 +140,25 @@ fn groups<'t>(root: Node<'t>, src: &[u8]) -> Vec<Vec<Node<'t>>> {
     out
 }
 
+/// A Rust inner doc comment (`//!`, `/*!`): it documents the enclosing item,
+/// so it takes the holder rule only (D5). The grammar marks it with a child;
+/// a text rule would also catch the Doxygen `//!` of C++, which documents the
+/// next member.
+fn is_inner_doc(n: Node) -> bool {
+    let mut c = n.walk();
+    n.children(&mut c).any(|k| k.kind() == "inner_doc_comment_marker")
+}
+
 /// The lead target of a group that starts its line (D5 rule 1): the def that
-/// begins the next statement after the group.
+/// begins the next statement after the group. A blank line between the group
+/// and the next sibling breaks the lead, so a file or module header note
+/// annotates no definition.
 fn lead(last: Node, cands: &[(usize, u32, u32)]) -> Option<usize> {
-    let mut s = last.next_named_sibling();
+    let next = last.next_named_sibling()?;
+    if line(next.start_position().row) != end_line(last) + 1 {
+        return None;
+    }
+    let mut s = Some(next);
     while let Some(n) = s
         && is_skipped(n)
     {
@@ -204,7 +219,7 @@ pub(crate) fn scan(ctx: &mut ExtractCtx) {
         }
         let (first, last) = (g[0], g[g.len() - 1]);
         let (start, end) = (line(first.start_position().row), end_line(last));
-        let target = starts_line(first, src)
+        let target = (starts_line(first, src) && !g.iter().any(|n| is_inner_doc(*n)))
             .then(|| lead(last, &cands))
             .flatten()
             .or_else(|| holder(start, &cands));

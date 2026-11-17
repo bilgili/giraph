@@ -342,7 +342,7 @@ pub fn embed_text(n: &Node, blob: &[u8]) -> String {
     let ends = blob.iter().filter(|b| **b == b'\n').count();
     let [first, last] = n.span;
     let last = last.min(u32::try_from(ends + 1).unwrap_or(u32::MAX));
-    let text = crate::graph::model::span_lines(blob, [first.max(1), last]).unwrap_or_default();
+    let text = gg_extract::span_lines(blob, [first.max(1), last]).unwrap_or_default();
     let text = match text.strip_suffix(b"\n") {
         Some(t) if (last as usize) <= ends => t,
         _ => text,

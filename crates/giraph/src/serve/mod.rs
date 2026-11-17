@@ -575,8 +575,8 @@ impl Server {
         // The working delta re-adds only changed nodes, so an unchanged node
         // of an edited file is absent from it while its file changed.
         let dirty = working_ids.contains(&crate::graph::build::file_id(&n.file));
-        let (top, rev, slot, file) = (
-            self.repo.source.clone(),
+        let (repo, rev, slot, file) = (
+            self.repo.clone(),
             base.graph_source.clone(),
             self.text_tree.clone(),
             n.file.clone(),
@@ -586,9 +586,13 @@ impl Server {
             let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
             let tree = match slot.take() {
                 Some((r, t)) if r == rev => t,
-                _ => GitTree::open(&top, &rev).map_err(blocking_err)?,
+                _ => GitTree::open(&repo.source, &rev).map_err(blocking_err)?,
             };
             let (blob, tree) = if dirty {
+                // The worktree top of the watcher (`watch::worktree_top`),
+                // not `repo.source`: the server can start in a subdirectory,
+                // and `Overlay` joins paths and runs git from `top`.
+                let top = crate::watch::worktree_top(&repo).map_err(blocking_err)?;
                 let o = crate::watch::overlay::Overlay::new(top, tree, BTreeSet::from([file.clone()]))
                     .map_err(blocking_err)?;
                 (o.blob(&file), o.into_head())

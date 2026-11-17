@@ -69,6 +69,7 @@ mod type_refs;
 mod unified;
 mod usages;
 
+pub use defs::span_lines;
 pub use facts::{
     Call, ClassSite, CommonJs, Def, EsNsFact, FileFacts, Impl, Import, Note, PackageFact, PyBindingKind, PyNamespace,
     PyNsDefKind, PyNsFact, PyNsKind, PyNsReason, PyNsSequence, PyNsStatus, PyScopeBinding, Read, Usage,

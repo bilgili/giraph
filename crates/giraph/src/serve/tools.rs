@@ -379,7 +379,7 @@ pub fn text_result(
 /// `max_chars` Unicode scalar values (D6 step 9): whole lines while they fit,
 /// else the start of the first line. `None` for a span outside the bytes.
 pub fn text_of(bytes: &[u8], span: [u32; 2], max_chars: usize) -> Option<(String, bool)> {
-    let all = String::from_utf8_lossy(crate::graph::model::span_lines(bytes, span)?);
+    let all = String::from_utf8_lossy(gg_extract::span_lines(bytes, span)?);
     let mut out = String::new();
     let mut used = 0;
     for l in all.split_inclusive('\n') {

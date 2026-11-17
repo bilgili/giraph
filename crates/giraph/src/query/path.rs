@@ -5,16 +5,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Error, Result, Strength, name_hit, unproven_to};
+use super::{
+    Error, IMPACT_NAME_EDGES, Result, Strength, dot_suffixes, exclude_langs, family_admits, name_hit, unproven_into,
+};
 use crate::graph::model::{EdgeKind, Node, NodeId, Target};
-use crate::read::{GraphRead, NodeQuery, langs_admit};
+use crate::read::{GraphRead, NodeQuery};
 
 /// A level reads at most this many edges for each read (D2).
 pub const PATH_EDGES: usize = 50_000;
 /// The search admits at most this many nodes, `from` included (D5).
 pub const PATH_VISIT_MAX: usize = 10_000;
-/// The search does at most this many name reads for unproven steps (D4).
+/// The search does at most this many forward name reads (D4).
 pub const PATH_NAME_READS: usize = 1_000;
+/// The backward unproven steps read at most this many edges in all (D4); the
+/// budget of `impact`.
+pub const PATH_NAME_EDGES: usize = IMPACT_NAME_EDGES;
 pub const HOPS_DEFAULT: usize = 6;
 pub const HOPS_MAX: usize = 8;
 /// Rows kept from one name read; a read returns one more to show a cut.
@@ -49,13 +54,9 @@ pub struct Hop {
 }
 
 impl Hop {
-    /// A step of D4 is unproven; any other hop has the strength of its kind.
+    /// The strength of the kind (D6); a step of D4 is a `USAGE` edge.
     pub fn strength(&self) -> Option<Strength> {
-        if self.to_name.is_some() {
-            Some(Strength::Unproven)
-        } else {
-            Strength::of(self.kind)
-        }
+        Strength::of(self.kind)
     }
 }
 
@@ -106,29 +107,34 @@ fn offer(c: &mut Cands, node: NodeId, step: Step) {
     }
 }
 
-/// `n` and each part of it after a `.`: the names a node can have so that
-/// [`name_hit`] holds (D4).
-fn dot_suffixes(n: &str) -> impl Iterator<Item = &str> {
-    std::iter::once(n)
-        .chain(n.match_indices('.').map(|(i, _)| &n[i + 1..]))
-        .filter(|s| !s.is_empty())
-}
+/// A name read is keyed by the name and the language family of the source
+/// node, as the store cuts after the family (D4).
+type NameKey = (String, &'static str);
 
-/// The name reads of the unproven steps, with their budget (D4).
+/// The name reads of the forward unproven steps, with their budget (D4).
 #[derive(Default)]
 struct Names {
-    /// The nodes of one exact name.
-    reads: BTreeMap<String, Vec<Node>>,
-    /// The nodes that a `to_name` can mean.
-    matches: BTreeMap<String, Vec<Node>>,
+    /// The nodes of one exact name and family.
+    reads: BTreeMap<NameKey, Vec<Node>>,
+    /// The nodes that a `to_name` can mean for a source of one family.
+    matches: BTreeMap<NameKey, Vec<Node>>,
     used: usize,
     /// The budget is spent or a read was cut.
     cut: bool,
-    /// The budget is spent: no more unproven steps.
+    /// The budget is spent: no more forward unproven steps.
     spent: bool,
+    /// The edges left for the backward unproven steps.
+    back: usize,
 }
 
 impl Names {
+    fn new() -> Self {
+        Names {
+            back: PATH_NAME_EDGES,
+            ..Names::default()
+        }
+    }
+
     /// One read against the budget; false when it is spent.
     fn spend(&mut self) -> bool {
         if self.spent || self.used >= PATH_NAME_READS {
@@ -140,14 +146,18 @@ impl Names {
         true
     }
 
-    async fn targets<R: GraphRead>(&mut self, r: &mut R, to_name: &str) -> Result<&[Node]> {
+    /// The nodes that `to_name` can mean for the source node `u`.
+    async fn targets<R: GraphRead>(&mut self, r: &mut R, to_name: &str, u: &Node) -> Result<&[Node]> {
         if self.spent {
             return Ok(&[]);
         }
-        if !self.matches.contains_key(to_name) {
+        let family = gg_extract::plugin::family_of_path(&u.file);
+        let key = (to_name.to_owned(), family);
+        if !self.matches.contains_key(&key) {
             let mut all = Vec::new();
             for s in dot_suffixes(to_name) {
-                if !self.reads.contains_key(s) {
+                let rk = (s.to_owned(), family);
+                if !self.reads.contains_key(&rk) {
                     if !self.spend() {
                         return Ok(&[]);
                     }
@@ -157,7 +167,7 @@ impl Names {
                         mode: crate::read::Match::Exact,
                         kinds: Vec::new(),
                         file_prefix: None,
-                        exclude_langs: Vec::new(),
+                        exclude_langs: exclude_langs(family),
                         limit: NAME_ROWS + 1,
                     };
                     let mut rows = r.find_nodes(&q).await?;
@@ -165,18 +175,20 @@ impl Names {
                         rows.truncate(NAME_ROWS);
                         self.cut = true;
                     }
-                    self.reads.insert(s.to_owned(), rows);
+                    self.reads.insert(rk.clone(), rows);
                 }
-                all.extend(self.reads[s].iter().cloned());
+                all.extend(self.reads[&rk].iter().cloned());
             }
-            self.matches.insert(to_name.to_owned(), all);
+            self.matches.insert(key.clone(), all);
         }
-        Ok(&self.matches[to_name])
+        Ok(&self.matches[&key])
     }
 }
 
 /// The shortest path from `q.from` to `q.to`: fewest hops, then fewest
 /// unproven hops, then the lowest parent ids walking back from `to` (D3).
+/// A node is admitted only when the view holds it: one `nodes` read for each
+/// level (D2).
 pub async fn shortest<R: GraphRead>(r: &mut R, q: &PathQuery) -> Result<Path> {
     let ends = r.nodes(&[q.from, q.to]).await?;
     for id in [q.from, q.to] {
@@ -194,11 +206,13 @@ pub async fn shortest<R: GraphRead>(r: &mut R, q: &PathQuery) -> Result<Path> {
         });
     }
     let mut seen = BTreeSet::from([q.from]);
+    // The admitted nodes: the frontier map and the source of the final path.
+    let mut known: BTreeMap<NodeId, Node> = ends.into_iter().map(|n| (n.id, n)).collect();
     // The unproven hops on the path to each admitted node.
     let mut cost = BTreeMap::from([(q.from, 0usize)]);
     let mut parent: BTreeMap<NodeId, Step> = BTreeMap::new();
     let mut frontier = BTreeSet::from([q.from]);
-    let mut names = Names::default();
+    let mut names = Names::new();
     let mut truncated = false;
     let mut found = false;
     for _ in 0..q.max_hops.clamp(1, HOPS_MAX) {
@@ -243,8 +257,13 @@ pub async fn shortest<R: GraphRead>(r: &mut R, q: &PathQuery) -> Result<Path> {
             }
         }
         if q.include_unproven {
-            unproven_steps(r, q, &ids, &seen, &cost, &mut names, &mut cands, &mut truncated).await?;
+            let level: Vec<Node> = ids.iter().map(|i| known[i].clone()).collect();
+            unproven_steps(r, q, &level, &seen, &cost, &mut names, &mut cands, &mut truncated).await?;
         }
+        // An edge can name a node that the view does not hold: drop it.
+        let want: Vec<NodeId> = cands.keys().copied().collect();
+        let live: BTreeMap<NodeId, Node> = r.nodes(&want).await?.into_iter().map(|n| (n.id, n)).collect();
+        cands.retain(|id, _| live.contains_key(id));
         if let Some(step) = cands.remove(&q.to) {
             parent.insert(q.to, step);
             found = true;
@@ -259,6 +278,7 @@ pub async fn shortest<R: GraphRead>(r: &mut R, q: &PathQuery) -> Result<Path> {
             cost.insert(id, step.unproven);
             seen.insert(id);
             parent.insert(id, step);
+            known.insert(id, live[&id].clone());
             next.insert(id);
         }
         frontier = next;
@@ -287,13 +307,10 @@ pub async fn shortest<R: GraphRead>(r: &mut R, q: &PathQuery) -> Result<Path> {
         at = s.parent;
     }
     hops.reverse();
-    let ids: Vec<NodeId> = std::iter::once(q.from).chain(hops.iter().map(|h| h.to)).collect();
-    let mut by_id: BTreeMap<NodeId, Node> = r.nodes(&ids).await?.into_iter().map(|n| (n.id, n)).collect();
-    let nodes = ids
-        .iter()
-        .map(|id| by_id.remove(id).or_else(|| ends.iter().find(|n| n.id == *id).cloned()))
-        .collect::<Option<Vec<Node>>>()
-        .ok_or_else(|| Error::UnknownNode(q.to.to_string()))?;
+    let nodes = std::iter::once(q.from)
+        .chain(hops.iter().map(|h| h.to))
+        .map(|id| known[&id].clone())
+        .collect();
     Ok(Path {
         found: true,
         nodes,
@@ -302,33 +319,28 @@ pub async fn shortest<R: GraphRead>(r: &mut R, q: &PathQuery) -> Result<Path> {
     })
 }
 
-/// The steps of D4 from the frontier `ids` into `cands`.
+/// The steps of D4 from the frontier `level` into `cands`.
 #[allow(clippy::too_many_arguments)]
 async fn unproven_steps<R: GraphRead>(
     r: &mut R,
     q: &PathQuery,
-    ids: &[NodeId],
+    level: &[Node],
     seen: &BTreeSet<NodeId>,
     cost: &BTreeMap<NodeId, usize>,
     names: &mut Names,
     cands: &mut Cands,
     truncated: &mut bool,
 ) -> Result<()> {
-    let nodes: BTreeMap<NodeId, Node> = r.nodes(ids).await?.into_iter().map(|n| (n.id, n)).collect();
-    let usage = r.edges_from(ids, &[EdgeKind::Usage], Some(PATH_EDGES + 1)).await?;
+    let nodes: BTreeMap<NodeId, &Node> = level.iter().map(|n| (n.id, n)).collect();
+    let ids: Vec<NodeId> = level.iter().map(|n| n.id).collect();
+    let usage = r.edges_from(&ids, &[EdgeKind::Usage], Some(PATH_EDGES + 1)).await?;
     *truncated |= usage.len() > PATH_EDGES;
     for e in usage.into_iter().take(PATH_EDGES) {
         let (Target::Name(to_name), Some(u)) = (&e.to, nodes.get(&e.from)) else {
             continue;
         };
-        for v in names.targets(r, to_name).await? {
-            // The family rule of `callers`: the family of `v` admits `u`.
-            let rows = gg_extract::plugin::family_rows(gg_extract::plugin::family_of_path(&v.file));
-            if v.id != u.id
-                && !seen.contains(&v.id)
-                && name_hit(&e.to, &v.name)
-                && langs_admit(Some(&rows), || Some(u.lang()))
-            {
+        for v in names.targets(r, to_name, u).await? {
+            if v.id != u.id && !seen.contains(&v.id) && name_hit(&e.to, &v.name) && family_admits(v, u) {
                 let step = Step {
                     unproven: cost[&u.id] + 1,
                     parent: u.id,
@@ -343,20 +355,19 @@ async fn unproven_steps<R: GraphRead>(
     if q.directed {
         return Ok(());
     }
-    for v in nodes.values() {
-        if !names.spend() {
-            break;
-        }
-        let rows = unproven_to(r, v, false, &[EdgeKind::Usage], PATH_EDGES + 1).await?;
-        *truncated |= rows.len() > PATH_EDGES;
-        for e in rows.into_iter().take(PATH_EDGES) {
-            if let Target::Name(to_name) = &e.to
-                && e.from != v.id
-                && !seen.contains(&e.from)
-            {
+    // One batched read for the level, in edges, as `impact` (D4).
+    let (hits, cut) = unproven_into(r, level, &[EdgeKind::Usage], false, &mut names.back, |f| {
+        seen.contains(f)
+    })
+    .await?;
+    *truncated |= cut;
+    for (e, vs) in hits {
+        let Target::Name(to_name) = &e.to else { continue };
+        for v in vs {
+            if e.from != v {
                 let step = Step {
-                    unproven: cost[&v.id] + 1,
-                    parent: v.id,
+                    unproven: cost[&v] + 1,
+                    parent: v,
                     kind: EdgeKind::Usage,
                     reverse: true,
                     to_name: Some(to_name.clone()),
@@ -626,5 +637,88 @@ mod tests {
         let g = graph(&ns, es);
         let p = run(&g, &q(&hub, &t));
         assert!(!p.found && p.truncated);
+    }
+
+    /// An edge to a node that the view does not hold is no hop (review D2).
+    #[test]
+    fn dangling_edge_end_is_no_hop() {
+        let n = nodes("a.rs", 4);
+        let (a, b, c, ghost) = (&n[0], &n[1], &n[2], &n[3]);
+        // `ghost` is an edge end only: no node of the graph has its id.
+        let g = graph(
+            &[a, b, c],
+            vec![edge(CALLS, a, ghost), edge(CALLS, b, ghost), edge(CALLS, a, c)],
+        );
+        let mut u = q(a, b);
+        u.directed = false;
+        let p = run(&g, &u);
+        assert!(!p.found, "{p:?}");
+        let mut via = q(a, b);
+        via.directed = false;
+        let g = graph(
+            &[a, b, c],
+            vec![
+                edge(CALLS, a, ghost),
+                edge(CALLS, b, ghost),
+                edge(CALLS, a, c),
+                edge(CALLS, c, b),
+            ],
+        );
+        assert_eq!(ids(&run(&g, &via)), vec![a.id, c.id, b.id]);
+    }
+
+    #[test]
+    fn edge_limit_sets_truncated() {
+        let hub = node(Kind::Function, "a.rs", "hub", "hub");
+        let t = node(Kind::Function, "a.rs", "target", "target");
+        let leaves: Vec<Node> = (0..PATH_EDGES + 1)
+            .map(|i| node(Kind::Function, "a.rs", &format!("l{i}"), "l"))
+            .collect();
+        let mut ns: Vec<&Node> = leaves.iter().collect();
+        ns.extend([&hub, &t]);
+        let es = leaves.iter().map(|l| edge(CALLS, &hub, l)).collect();
+        let p = run(&graph(&ns, es), &q(&hub, &t));
+        assert!(!p.found && p.truncated);
+    }
+
+    #[test]
+    fn name_read_budget_sets_truncated() {
+        let a = node(Kind::Function, "a.py", "a", "a");
+        let t = node(Kind::Function, "a.py", "t", "t");
+        let es = (0..PATH_NAME_READS + 1)
+            .map(|i| usage(&a, &format!("none{i}")))
+            .collect();
+        let p = run(&graph(&[&a, &t], es), &q_unproven(&a, &t));
+        assert!(!p.found && p.truncated);
+        // Fewer reads than the budget: no cut.
+        let es = (0..10).map(|i| usage(&a, &format!("none{i}"))).collect();
+        assert!(!run(&graph(&[&a, &t], es), &q_unproven(&a, &t)).truncated);
+    }
+
+    #[test]
+    fn name_row_cut_sets_truncated() {
+        let a = node(Kind::Function, "a.py", "a", "a");
+        let same: Vec<Node> = (0..NAME_ROWS + 1)
+            .map(|i| node(Kind::Function, "b.py", &format!("m{i}.t"), "t"))
+            .collect();
+        let t = node(Kind::Function, "z.py", "zz", "other");
+        let mut ns: Vec<&Node> = same.iter().collect();
+        ns.extend([&a, &t]);
+        let p = run(&graph(&ns, vec![usage(&a, "t")]), &q_unproven(&a, &t));
+        assert!(!p.found && p.truncated);
+    }
+
+    /// Other families do not fill the 100 rows of a name read (review D4).
+    #[test]
+    fn name_cut_counts_only_the_family() {
+        let a = node(Kind::Function, "a.py", "a", "a");
+        let t = node(Kind::Function, "t.py", "t", "t");
+        let other: Vec<Node> = (0..NAME_ROWS + 1)
+            .map(|i| node(Kind::Function, "x.rs", &format!("m{i}"), "t"))
+            .collect();
+        let mut ns: Vec<&Node> = other.iter().collect();
+        ns.extend([&a, &t]);
+        let p = run(&graph(&ns, vec![usage(&a, "t")]), &q_unproven(&a, &t));
+        assert!(p.found && !p.truncated, "{p:?}");
     }
 }

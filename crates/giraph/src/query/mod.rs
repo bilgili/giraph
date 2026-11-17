@@ -185,6 +185,40 @@ pub(crate) async fn unproven_to<R: GraphRead>(
         .collect())
 }
 
+/// The `exclude_langs` list of a read that keeps only rows of `family`. The
+/// store filters by family before the limit cuts: every row outside the
+/// family is excluded, and `""` (no plugin) too unless it is the family.
+pub(crate) fn exclude_langs(family: &str) -> Vec<String> {
+    let own = gg_extract::plugin::family_rows(family);
+    let mut out: Vec<String> = gg_extract::plugin::registry()
+        .plugins()
+        .iter()
+        .map(|p| p.name().to_owned())
+        .filter(|r| !own.contains(r))
+        .collect();
+    if !own.iter().any(String::is_empty) {
+        out.push(String::new());
+    }
+    out
+}
+
+/// The family rule of `callers`: the language family of `target` admits the
+/// source node `source`.
+pub(crate) fn family_admits(target: &Node, source: &Node) -> bool {
+    let rows = gg_extract::plugin::family_rows(gg_extract::plugin::family_of_path(&target.file));
+    crate::read::langs_admit(Some(rows.as_slice()), || Some(source.lang()))
+}
+
+/// `n` and each part of it after a `.`: the names a node can have so that
+/// [`name_hit`] holds for the name target `n`. It is the exact inverse of
+/// `name_hit`: `name_hit(t, s)` holds exactly when `s` is one of
+/// `dot_suffixes(t)`.
+pub(crate) fn dot_suffixes(n: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(n)
+        .chain(n.match_indices('.').map(|(i, _)| &n[i + 1..]))
+        .filter(|s| !s.is_empty())
+}
+
 /// The kinds of a class of `same_name` (D5); none for a File, Folder, or
 /// Module node.
 fn name_class(k: Kind) -> &'static [Kind] {
@@ -209,18 +243,7 @@ pub async fn same_name<R: GraphRead>(r: &mut R, id: &NodeId) -> Result<Option<u6
         return Ok(None);
     }
     let family = gg_extract::plugin::family_of_path(&n.file);
-    // The store filters by family before the limit cuts: every row outside
-    // the family is excluded, and `""` (no plugin) too unless it is the family.
-    let own = gg_extract::plugin::family_rows(family);
-    let mut exclude_langs: Vec<String> = gg_extract::plugin::registry()
-        .plugins()
-        .iter()
-        .map(|p| p.name().to_owned())
-        .filter(|r| !own.contains(r))
-        .collect();
-    if !own.iter().any(String::is_empty) {
-        exclude_langs.push(String::new());
-    }
+    let exclude_langs = exclude_langs(family);
     let q = NodeQuery {
         text: n.name.clone(),
         field: Field::Name,
@@ -592,6 +615,64 @@ pub struct Impact {
     pub truncated: bool,
 }
 
+/// The reverse name step over a whole frontier (unproven-match-scope D4): one
+/// `edges_to_last` read for the names of `frontier`, each with the family of
+/// its node, within `budget` edges. Returns each edge whose source passes
+/// `skip` false, with the frontier nodes that its name target means, and
+/// whether the budget cut the read (then `budget` is spent).
+pub(crate) async fn unproven_into<R: GraphRead>(
+    r: &mut R,
+    frontier: &[Node],
+    by_name: &[EdgeKind],
+    cross_language: bool,
+    budget: &mut usize,
+    skip: impl Fn(&NodeId) -> bool,
+) -> Result<(Vec<(Edge, Vec<NodeId>)>, bool)> {
+    // An empty kind list reads every kind, so no name kind means no read.
+    if by_name.is_empty() || frontier.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    // The frontier by the key of its names: (name, family rows).
+    let mut by_key: BTreeMap<String, Vec<(&Node, LastLangs)>> = BTreeMap::new();
+    for n in frontier {
+        let (key, langs) = last_name(n, cross_language);
+        by_key.entry(key).or_default().push((n, langs));
+    }
+    let names: BTreeSet<LastName> = by_key
+        .iter()
+        .flat_map(|(k, v)| v.iter().map(|(_, l)| (k.clone(), l.clone())))
+        .collect();
+    let names: Vec<LastName> = names.into_iter().collect();
+    let mut u = r.edges_to_last(&names, by_name, Some(*budget + 1)).await?;
+    let mut cut = false;
+    if u.len() > *budget {
+        u.truncate(*budget);
+        cut = true;
+    }
+    *budget -= u.len();
+    // The read keeps an edge for some name of its key; the source node
+    // decides which frontier node it reaches (D4).
+    u.retain(|e| !skip(&e.from));
+    let ids: Vec<NodeId> = u.iter().map(|e| e.from).collect::<BTreeSet<_>>().into_iter().collect();
+    let src: BTreeMap<NodeId, Node> = r.nodes(&ids).await?.into_iter().map(|n| (n.id, n)).collect();
+    let mut out = Vec::new();
+    for e in u {
+        let Target::Name(to) = &e.to else { continue };
+        let lang = src.get(&e.from).map(Node::lang);
+        let hit: Vec<NodeId> = by_key
+            .get(last_segment(to))
+            .into_iter()
+            .flatten()
+            .filter(|(n, langs)| name_hit(&e.to, &n.name) && crate::read::langs_admit(langs.as_deref(), || lang))
+            .map(|(n, _)| n.id)
+            .collect();
+        if !hit.is_empty() {
+            out.push((e, hit));
+        }
+    }
+    Ok((out, cut))
+}
+
 /// The nodes that reach `id` through reverse edges of `kinds` (D13),
 /// breadth first, at most `depth` steps and [`IMPACT_MAX`] nodes. A File or
 /// Module start adds every node of its partition to the start set. One
@@ -643,43 +724,16 @@ pub async fn impact<R: GraphRead>(
         let edges = r.edges_to(&targets, kinds, Some(cap)).await?;
         truncated |= edges.len() >= cap;
         let mut next: BTreeSet<NodeId> = edges.iter().map(|e| e.from).filter(|f| !seen.contains(f)).collect();
-        // An empty kind list reads every kind, so no name kind means no read.
-        if include_unproven && !by_name.is_empty() {
-            // The frontier by the key of its names: (name, family rows).
-            let mut by_key: BTreeMap<String, Vec<(&str, LastLangs)>> = BTreeMap::new();
-            for n in &frontier {
-                let (key, langs) = last_name(n, cross_language);
-                by_key.entry(key).or_default().push((&n.name, langs));
-            }
-            let names: BTreeSet<LastName> = by_key
-                .iter()
-                .flat_map(|(k, v)| v.iter().map(|(_, l)| (k.clone(), l.clone())))
-                .collect();
-            let names: Vec<LastName> = names.into_iter().collect();
-            let mut u = r.edges_to_last(&names, &by_name, Some(budget + 1)).await?;
-            if u.len() > budget {
-                u.truncate(budget);
+        if include_unproven {
+            let (hits, cut) = unproven_into(r, &frontier, &by_name, cross_language, &mut budget, |f| {
+                seen.contains(f) || next.contains(f)
+            })
+            .await?;
+            if cut {
                 truncated = true;
                 stop = true;
             }
-            budget -= u.len();
-            // The read keeps an edge for some name of its key; the source
-            // node decides which frontier node it reaches (D4).
-            u.retain(|e| !seen.contains(&e.from) && !next.contains(&e.from));
-            let ids: Vec<NodeId> = u.iter().map(|e| e.from).collect::<BTreeSet<_>>().into_iter().collect();
-            let src: BTreeMap<NodeId, Node> = r.nodes(&ids).await?.into_iter().map(|n| (n.id, n)).collect();
-            for e in &u {
-                let Target::Name(to) = &e.to else { continue };
-                let lang = src.get(&e.from).map(Node::lang);
-                let hit = by_key.get(last_segment(to)).is_some_and(|v| {
-                    v.iter().any(|(name, langs)| {
-                        name_hit(&e.to, name) && crate::read::langs_admit(langs.as_deref(), || lang)
-                    })
-                });
-                if hit {
-                    next.insert(e.from);
-                }
-            }
+            next.extend(hits.into_iter().map(|(e, _)| e.from));
         }
         let mut level = Vec::new();
         for f in next {
@@ -767,4 +821,22 @@ pub async fn edge_files<R: GraphRead>(r: &mut R, f: &FileGraph) -> Result<BTreeM
         .into_iter()
         .collect();
     Ok(r.nodes(&ids).await?.into_iter().map(|n| (n.id, n.file)).collect())
+}
+
+#[cfg(test)]
+mod name_rule_tests {
+    use super::*;
+
+    /// `dot_suffixes` is the exact inverse of `name_hit` (add-shortest-path-tool D1).
+    #[test]
+    fn dot_suffixes_invert_name_hit() {
+        let names = ["t", "pkg.t", "x.pkg.t", "a.b", "b", "pkg", "tt", "xt", "x.t.", ".t"];
+        for t in ["t", "pkg.t", "x.pkg.t", "a.b", ".t", "t."] {
+            let target = Target::Name(t.to_owned());
+            let sfx: Vec<&str> = dot_suffixes(t).collect();
+            for s in names.iter().chain(sfx.iter()) {
+                assert_eq!(name_hit(&target, s), sfx.contains(s), "target {t} name {s}");
+            }
+        }
+    }
 }

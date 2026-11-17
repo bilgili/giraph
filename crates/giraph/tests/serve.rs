@@ -300,6 +300,16 @@ fn path_tool() {
         assert_eq!((none["found"].clone(), none["hops"].clone()), (json!(false), json!([])));
         let back = call(&s, "path", json!({"from": f, "to": m, "directed": false})).await;
         assert_eq!(back["hops"][0]["reverse"], json!(true), "{back}");
+        // The D8 errors, `kinds: []` for every kind, and the clamp of `max_hops`.
+        let err = s
+            .call("path", &obj(json!({"from": m, "to": f, "kinds": ["Nope"]})))
+            .await
+            .unwrap_err();
+        assert!(err.0.contains("bad kinds item"), "{}", err.0);
+        let every = call(&s, "path", json!({"from": m, "to": f, "kinds": []})).await;
+        assert_eq!(every["found"], json!(true), "{every}");
+        let wide = call(&s, "path", json!({"from": m, "to": f, "max_hops": 99})).await;
+        assert_eq!(wide["found"], json!(true), "{wide}");
         let err = s
             .call("path", &obj(json!({"from": m, "to": "ee".repeat(16)})))
             .await
@@ -309,6 +319,33 @@ fn path_tool() {
         assert!(err.0.contains("from must be 32 lowercase hex"), "{}", err.0);
         s.close().await;
     });
+}
+
+/// The same `path` call gives the same answer on both stores (D7).
+#[test]
+fn path_is_equal_on_both_stores() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    let mut out: Vec<Vec<Value>> = Vec::new();
+    for url in stores(&e) {
+        out.push(rt().block_on(async {
+            let s = serve::open(&src, Some(&url)).await.unwrap();
+            let (m, f) = (id_of(&s, "m").await.unwrap(), id_of(&s, "f").await.unwrap());
+            let mut v = Vec::new();
+            for args in [
+                json!({"from": m, "to": f}),
+                json!({"from": f, "to": m, "directed": false, "include_unproven": true}),
+                json!({"from": f, "to": m}),
+            ] {
+                let mut r = call(&s, "path", args).await;
+                r.as_object_mut().unwrap().remove("view");
+                v.push(r);
+            }
+            s.close().await;
+            v
+        }));
+    }
+    assert_eq!(out[0], out[1]);
 }
 
 /// Spec scenarios "Impact names shape", "Impact default unchanged", and

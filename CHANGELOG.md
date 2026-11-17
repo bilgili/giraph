@@ -8,6 +8,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add `giraph export <format>` with the formats `json`, `graphml`, `cypher`, `mermaid`, and `html`. The options are `--rev`, `-o`, `--path`, `--kinds`, and `--node`. Each format keeps the strength of an edge: `CALLS` and `READS` are `proven`, `USAGE` is `unproven`, and the other kinds have no strength. The same fold and the same options give the same bytes. The `html` page works offline and shows one node for each folder above 5,000 nodes. The command refuses an `-o` path inside the graph repository, and writes the file through a temporary file.
 - Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.
@@ -24,6 +25,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Every error text that starts with `usage: ` now gives exit status 2. Before, only the full usage text did.
 - A Python call in a parameter default, a decorator, or a class base resolves in the scope around the definition. Before, a nested function of the same name could take the call.
 - A Python call directly in a class body looks up the class first: `y = f()` in `class C` calls `C.f`. A lambda body or a comprehension in a class body does not see the class, except in the first iterable of the comprehension. A lambda default sees the class, as a method default does.
 - A Python class binding counts only when it starts on a line before the call or the read. Before it, Python reads the module name, so `y = q()` before `def q()` in a class body calls the module `q`.

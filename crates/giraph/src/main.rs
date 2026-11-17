@@ -9,7 +9,7 @@ use giraph::graph::{build, codec, model::Delta};
 use giraph::repo::resolve_commit;
 use giraph::repo::tree::GitTree;
 
-const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8]>";
+const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]>";
 
 fn index(args: &[String]) -> Result<(), String> {
     let (mut path, mut rev, mut out): (Option<PathBuf>, String, Option<PathBuf>) = (None, "HEAD".into(), None);
@@ -142,6 +142,12 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
     })
 }
 
+/// `giraph export` (add-graph-exports D6): reads the graph repository only.
+fn export(cwd: &Path, args: &[String]) -> Result<(), String> {
+    let o = giraph::export::Options::parse(args)?;
+    giraph::export::run(&open_repo(cwd)?, &o)
+}
+
 fn print_lines(lines: Vec<String>) {
     lines.iter().for_each(|l| println!("{l}"));
 }
@@ -184,6 +190,7 @@ fn main() -> ExitCode {
         Some("fetch") => share(&cwd, false, &args[1..]),
         Some("push") => share(&cwd, true, &args[1..]),
         Some("mcp") => mcp(&cwd, &args[1..]),
+        Some("export") => export(&cwd, &args[1..]),
         // Always exit 0 (D10).
         Some("hook") if args.get(1).is_some_and(|a| a == "--worker") => {
             return giraph::hook::worker(&cwd, &args[2..]);
@@ -195,7 +202,8 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("giraph: {e}");
-            ExitCode::from(if e == USAGE { 2 } else { 1 })
+            // A usage error starts with `usage: ` (add-graph-exports D6); `USAGE` does too.
+            ExitCode::from(if e.starts_with("usage: ") { 2 } else { 1 })
         }
     }
 }

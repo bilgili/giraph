@@ -221,6 +221,15 @@ A new command. No migration and no rollback step.
 
 None.
 
+## Implementation notes
+
+Deviations from the design, with the reason:
+
+- D5 `folder_edges` has a fifth number per item: `[from_folder, to_folder, proven_count, unproven_count, other_count]`. A folder pair that only `IMPORTS` or `DEFINES` edges link would show no line in the folder view without it.
+- D4 `mermaid` selects without `--path`. The seeds use the prefix, and the callees of a seed stay when they are outside the prefix. Rule 3 of D2 would drop them.
+- `platform::write_atomic(dest, fill)` takes a closure that writes to the temporary file. It does not copy permission bits and does not resolve a symbolic link. `add-agent-install` adds those when it needs them.
+- Task 4.2: a headless run of the page script (a stub of the page objects) built the view, ran the layout, and filled the node panel. A person must still open one page in a browser.
+
 ## Review outcome
 
 The Opus design review (task 1.2) ran on 2026-11-17.

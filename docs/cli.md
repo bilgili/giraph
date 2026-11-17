@@ -20,6 +20,7 @@ For an overview, read `README.md`. For the MCP (Model Context Protocol) server, 
   - [embed](#embed)
   - [embed --queue](#embed---queue)
   - [search](#search)
+  - [export](#export)
   - [--version and -V](#--version-and--v)
   - [Internal commands](#internal-commands)
 - [Environment variables](#environment-variables)
@@ -47,6 +48,8 @@ giraph embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <siz
 giraph embed --queue
 giraph search <text> [--rev <rev>] [--k <n>] [--model <name>] [--vectors <url>]
              [--max-tokens <n>] [--precision fp32|fp16|int8]
+giraph export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>]
+             [--kinds <list>] [--node <id>]
 ```
 
 The commands `embed` and `search` exist only in a build with the feature `embed`. See [Build features](#build-features).
@@ -637,6 +640,43 @@ view: 0fc2d50… at 934d7c3…, working delta absent
 0.5770  Function c.third  c.py:1
 0.6050  Function app.hello  app.py:1
 ```
+
+### export
+
+Writes the graph of one commit in a format that other tools read.
+
+```
+giraph export <format> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]
+```
+
+| Format | Output |
+|---|---|
+| `json` | Node-link JSON with `nodes` and `edges`. NetworkX reads it with `nx.node_link_graph(data, edges="edges")`. |
+| `graphml` | GraphML for Gephi, yEd, and NetworkX. |
+| `cypher` | `CREATE` statements for an empty Neo4j or FalkorDB database. giraph does not connect to a database. |
+| `mermaid` | A Mermaid flowchart of the callees of one file or one node. It needs exactly one of `--path` and `--node`. |
+| `html` | One offline page with the graph, a search box, and a node panel. |
+
+| Option | Meaning |
+|---|---|
+| `--rev <rev>` | The source commit. The default is `HEAD`. The commit needs an accepted tag. |
+| `-o <file>` | Writes the file. The default is standard output. |
+| `--path <prefix>` | Keeps the nodes whose file starts with `<prefix>`. |
+| `--kinds <list>` | Keeps the nodes of the listed kinds. The list is comma separated. It accepts the node kinds and `Name`. |
+| `--node <id>` | The node for `mermaid`. Other formats refuse it. |
+
+**Behavior.**
+
+1. The command folds the accepted tag of `<rev>`, selects the nodes and edges, and writes one format.
+2. An edge stays when both of its endpoints stay.
+3. A target name that has no node becomes a node of kind `Name`.
+4. An edge of kind `CALLS` or `READS` has the strength `proven`. An edge of kind `USAGE` has the strength `unproven`. An edge of another kind has no strength.
+5. The same fold and the same options give the same bytes.
+6. The page of `html` loads nothing from the network. Above 5,000 nodes, it shows one node for each folder. A click opens a folder. An open folder draws at most 5,000 nodes.
+7. `mermaid` writes at most 500 edges. A shorter output ends with the line `%% truncated: <n> more edges`.
+8. The command reads the graph repository and never writes it. It writes `-o` through a temporary file in the same directory, so a failed write leaves no partial file. It refuses an `-o` path inside the graph repository or its graph worktrees.
+
+**Exit status.** 0 on success. 2 for a wrong command line, an unknown format, or an unknown kind. 1 for an unknown revision, a revision with no accepted tag (run `giraph backfill`), an unknown `--node`, or a write error.
 
 ### --version and -V
 

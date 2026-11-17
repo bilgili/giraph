@@ -20,6 +20,7 @@
 //!   git runner.
 //! - [`private_dir`], [`open_private`], [`check_owned_file`]: the state
 //!   directory and the index store directory (D7).
+//! - [`write_atomic`]: a file write that leaves no partial file (add-graph-exports D6).
 //! - [`file_id`], [`file_id_nofollow`], [`rename_noreplace`], [`unlink`],
 //!   [`set_executable`], [`canonical`], and `peak_rss` (feature `embed`).
 
@@ -36,7 +37,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-use std::io;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -67,5 +68,44 @@ fn serve_stop(
                 std::thread::sleep(backoff);
             }
         }
+    }
+}
+
+/// Write `dest` through `<dest>.giraph-tmp` in the same directory, then rename
+/// it over `dest`. A failed write removes the temporary file and leaves `dest`
+/// as it was (add-graph-exports D6; shared with add-agent-install D6).
+pub fn write_atomic(dest: &std::path::Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(".giraph-tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let res = (|| {
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        fill(&mut f)?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(&tmp, dest)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+#[cfg(test)]
+mod write_atomic_tests {
+    use super::*;
+
+    #[test]
+    fn replaces_whole_or_not_at_all() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("out.txt");
+        write_atomic(&f, |w| w.write_all(b"one")).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"one");
+        let err = write_atomic(&f, |w| {
+            w.write_all(b"par")?;
+            Err(io::Error::other("boom"))
+        });
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"one");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "no temporary file");
     }
 }

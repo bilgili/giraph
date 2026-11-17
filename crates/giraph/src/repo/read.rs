@@ -430,17 +430,29 @@ pub enum Limited {
     Over(u64),
 }
 
-/// The blob `oid` through `cat`, with at most `max_bytes` bytes in memory.
-/// The one owner of the size-first read: the size of the header decides
-/// before any allocation.
-pub(crate) fn blob(cat: &mut CatFile, oid: &str, max_bytes: u64) -> Result<Limited> {
-    cat.ask(oid)?;
-    let size = cat.header()?;
-    if size > max_bytes {
-        cat.body_to(size, |_| Ok(()))?;
-        return Ok(Limited::Over(size));
+/// The blob `oid` of the repository at `dir` through the batch in `slot`
+/// (started on demand), with at most `max_bytes` bytes in memory. The one
+/// owner of the size-first read: the size of the header decides before any
+/// allocation. Over the limit no byte of the body is read: the batch ends
+/// (the stream is then out of step), and the next read starts a new one.
+/// An error also ends the batch.
+pub(crate) fn blob(dir: &Path, slot: &mut Option<CatFile>, oid: &str, max_bytes: u64) -> Result<Limited> {
+    let cat = match slot {
+        Some(c) => c,
+        None => slot.insert(CatFile::spawn(dir)?),
+    };
+    let res = (|| {
+        cat.ask(oid)?;
+        let size = cat.header()?;
+        if size > max_bytes {
+            return Ok(Limited::Over(size));
+        }
+        cat.body(size).map(Limited::Bytes)
+    })();
+    if !matches!(res, Ok(Limited::Bytes(_))) {
+        *slot = None;
     }
-    cat.body(size).map(Limited::Bytes)
+    res
 }
 
 /// The source sha of a graph commit subject `src <sha>`.

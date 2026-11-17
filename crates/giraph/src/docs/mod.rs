@@ -51,15 +51,24 @@ pub fn tree_documents(source: &Path, sha: &str) -> repo::Result<(GitTree, Vec<do
 /// config of the source repository can set it.
 pub const EXTRACTOR_KEY: &str = "giraph.docExtractor";
 
+/// The extractor command line of `giraph.docExtractor`. `None` when the key
+/// is missing or blank. The one "extractor configured" rule: the hooks, the
+/// watcher, `giraph docs`, and the drain all call it.
+pub fn extractor_line(repo: &GraphRepo) -> Result<Option<String>, String> {
+    source_config(&repo.source, EXTRACTOR_KEY)
+        .map(|v| v.filter(|l| !l.trim().is_empty()))
+        .map_err(|e| format!("cannot read {EXTRACTOR_KEY}: {e}"))
+}
+
 /// The D7 gate and append: one trigger line, the source commit id of
 /// `HEAD`, to the document queue of the worktree at `top`, only when
-/// `giraph.docExtractor` exists. The command is not parsed. Returns a
+/// [`extractor_line`] gives a command. The command is not parsed. Returns a
 /// message for the log of the caller when a line was due and not queued.
 pub fn enqueue(repo: &GraphRepo, top: &Path) -> Option<String> {
-    match source_config(&repo.source, EXTRACTOR_KEY) {
+    match extractor_line(repo) {
         Ok(Some(_)) => {}
         Ok(None) => return None,
-        Err(e) => return Some(format!("docs queue: cannot read {EXTRACTOR_KEY}: {e}; no line queued")),
+        Err(e) => return Some(format!("docs queue: {e}; no line queued")),
     }
     let head = match source_head(&repo.source) {
         Ok(Some(h)) => h,

@@ -559,10 +559,11 @@ impl Server {
 
     /// The document side of D9 steps 1 to 4 for the view `base`, on the
     /// blocking pool, before any index read transaction.
-    async fn doc_snapshot(&self, base: &Base) -> Result<docs::Snapshot, ToolError> {
+    /// `concept` is the concept key of `doc_links`: its entry is read there too.
+    async fn doc_snapshot(&self, base: &Base, concept: Option<String>) -> Result<docs::Snapshot, ToolError> {
         let (repo, head) = (self.repo.clone(), base.source_head.clone());
         let tool = self.docs.clone();
-        tokio::task::spawn_blocking(move || tool.snapshot(&repo.source, &head))
+        tokio::task::spawn_blocking(move || tool.snapshot(&repo.source, &head, concept.as_deref()))
             .await
             .map_err(blocking_err)?
     }
@@ -572,7 +573,7 @@ impl Server {
     /// busy.
     async fn doc_search(&self, args: &Map<String, Value>) -> Result<Value, ToolError> {
         let base = self.base().await?;
-        let snap = self.doc_snapshot(&base).await?;
+        let snap = self.doc_snapshot(&base, None).await?;
         let mut out = docs::search(&snap, args)?;
         out["view"] = json!({"source_head": base.source_head});
         tools::cap(&mut out, tools::MAX_RESULT);
@@ -596,7 +597,14 @@ impl Server {
         let base = self.base().await?;
         // add-document-ingest D9: the document side before the read transaction.
         let doc_snap = match name {
-            docs::DOC_LINKS => Some(self.doc_snapshot(&base).await?),
+            docs::DOC_LINKS => {
+                let (arg, limit) = docs::links_args(args)?;
+                let key = match &arg {
+                    docs::LinksArg::Concept(k) => Some(k.clone()),
+                    docs::LinksArg::Node(_) => None,
+                };
+                Some((self.doc_snapshot(&base, key).await?, arg, limit))
+            }
             _ => None,
         };
         let mut txn = advance::read_at(
@@ -639,8 +647,8 @@ impl Server {
                 Overlay::new(&mut txn, Records::default()).await?
             }
         };
-        let mut out = if let Some(s) = &doc_snap {
-            docs::links(&self.docs, &mut overlay, s, args).await?
+        let mut out = if let Some((s, arg, limit)) = doc_snap {
+            docs::links(&mut overlay, &s, arg, limit).await?
         } else if name == tools::RECORD_FINDING {
             record_finding(&mut overlay, args, &base).await?
         } else if name == tools::FINDINGS {

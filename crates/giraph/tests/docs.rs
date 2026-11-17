@@ -361,6 +361,11 @@ fn hooks_append_trigger_lines_only_with_the_key() {
     write(&s.src, "x.md", "x\n");
     e.commit(&s.src, "no key");
     assert!(!state_dir(&s.src).join("docs.queue").exists());
+    // A blank key is no key.
+    e.git(&s.src, &["config", "giraph.docExtractor", " "]);
+    write(&s.src, "x2.md", "x\n");
+    e.commit(&s.src, "blank key");
+    assert!(!state_dir(&s.src).join("docs.queue").exists());
     set_key(&e, &s.src, &s.fake);
     write(&s.src, "y.md", "y\n");
     let head = e.commit(&s.src, "with key");
@@ -370,17 +375,86 @@ fn hooks_append_trigger_lines_only_with_the_key() {
     assert_eq!(queued(&s.src).len(), 2);
     e.git(&s.src, &["checkout", "-q", "--", "y.md"]);
     assert_eq!(queued(&s.src).len(), 2);
-    // A rebase of three commits appends one line.
+    // A rebase of three commits: the post-rewrite hook appends one line.
+    // With all hooks, the sequencer also runs post-checkout (flag 1) and
+    // post-commit for each pick, and each of them appends a line too; so
+    // only post-rewrite is installed for this rebase.
     for i in 0..3 {
         write(&s.src, &format!("r{i}.md"), "r\n");
         e.commit(&s.src, &format!("r{i}"));
     }
+    let hooks = s.src.join(e.git(&s.src, &["rev-parse", "--git-path", "hooks"]));
+    let only = e.root().join("only-rewrite");
+    fs::create_dir(&only).unwrap();
+    fs::copy(hooks.join("post-rewrite"), only.join("post-rewrite")).unwrap();
     let before = queued(&s.src).len();
-    e.git(&s.src, &["rebase", "-q", "--force-rebase", "HEAD~3"]);
+    let path = format!("core.hooksPath={}", only.display());
+    e.git(&s.src, &["-c", &path, "rebase", "-q", "--force-rebase", "HEAD~3"]);
     let lines = queued(&s.src);
     let head = e.git(&s.src, &["rev-parse", "HEAD"]);
-    assert!(lines.len() > before, "the rebase appends");
-    assert_eq!(lines.last(), Some(&head), "the last line names the new HEAD");
+    assert_eq!(lines.len(), before + 1, "post-rewrite appends one line: {lines:?}");
+    assert_eq!(lines.last(), Some(&head), "the line names the new HEAD");
+}
+
+#[test]
+fn an_unreadable_blob_gets_a_marker_and_the_drain_goes_on() {
+    let e = Env::new();
+    let s = source(&e, true);
+    write(&s.src, "docs/gone.md", "an object that goes away\n");
+    let head = e.commit(&s.src, "two");
+    let blob = e.git(&s.src, &["rev-parse", "HEAD:docs/gone.md"]);
+    fs::remove_file(s.src.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    fs::write(state_dir(&s.src).join("docs.queue"), format!("{head}\n")).unwrap();
+    let (ok, text) = docs(&e, &s, &["--queue"], &[]);
+    assert!(ok, "{text}");
+    assert!(text.contains("cannot read the blob"), "{text}");
+    assert!(queued(&s.src).is_empty(), "the queue drains");
+    assert_eq!(entries(&e).len(), 2, "the documents after the blob are extracted");
+    assert_eq!(markers(&e), 1);
+    // `giraph docs` counts it as a failure and goes on.
+    let (ok, text) = docs(&e, &s, &[], &[]);
+    assert!(
+        !ok && text.contains("extracted 0, cached 2, skipped 0, failed 1"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_drain_skips_lines_without_the_key_and_keeps_them_when_the_version_request_fails() {
+    let e = Env::new();
+    let s = source(&e, false);
+    let head = e.git(&s.src, &["rev-parse", "HEAD"]);
+    let d = state_dir(&s.src);
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("docs.queue"), format!("{head}\n{head}\n")).unwrap();
+    let (ok, text) = docs(&e, &s, &["--queue"], &[]);
+    assert!(ok, "{text}");
+    assert!(text.contains("skipped 2"), "{text}");
+    assert!(queued(&s.src).is_empty());
+    // A failed version request: Transient, the sealed file stays.
+    set_key(&e, &s.src, &s.fake);
+    fs::write(s.fake.join("version"), "").unwrap();
+    fs::write(d.join("docs.queue"), format!("{head}\n")).unwrap();
+    let (ok, text) = docs(&e, &s, &["--queue"], &[]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("the version request failed"), "{text}");
+    assert!(d.join("docs.queue.draining").exists());
+    assert_eq!(queued(&s.src), [head]);
+    assert!(entries(&e).is_empty());
+}
+
+#[test]
+fn a_deleted_store_is_extracted_again() {
+    let e = Env::new();
+    let s = source(&e, true);
+    assert!(docs(&e, &s, &[], &[]).0);
+    fs::remove_dir_all(store(&e).parent().unwrap()).unwrap();
+    let r = q(&e, &s, &["doc_search", "query=fold"]);
+    assert_eq!(r["reason"], "no document entries; run giraph docs", "{r}");
+    let (ok, text) = docs(&e, &s, &[], &[]);
+    assert!(ok && text.contains("extracted 2, cached 0"), "{text}");
+    let r = q(&e, &s, &["doc_search", "query=fold"]);
+    assert_eq!(r["items"].as_array().unwrap().len(), 2, "{r}");
 }
 
 #[test]
@@ -434,6 +508,15 @@ fn a_killed_drain_leaves_no_extractor() {
         "the extractor outlived the drain"
     );
     assert_eq!(queued(&s.src), [head], "the line stays");
+    // The entry of the document before the hang stays, and the next child
+    // extracts only the missing documents.
+    assert_eq!(entries(&e).len(), 1);
+    let (ok, text) = docs(&e, &s, &["--queue"], &[("GIRAPH_DOCS_TIMEOUT_MS", "1000")]);
+    assert!(ok, "{text}");
+    assert!(queued(&s.src).is_empty());
+    assert_eq!((entries(&e).len(), markers(&e)), (2, 1));
+    // design.md and hang.md in the first child, hang.md and b.md in the next.
+    assert_eq!(requests(&s).iter().filter(|r| *r == "extract").count(), 4);
 }
 
 fn wait_pid(p: &Path) -> u32 {
@@ -446,6 +529,23 @@ fn wait_pid(p: &Path) -> u32 {
         pid > 0
     }));
     pid
+}
+
+#[test]
+fn the_watcher_queues_a_head_that_no_hook_reports() {
+    let e = Env::new();
+    let s = source(&e, true);
+    write(&s.src, "docs/new.md", "# New\n");
+    let two = e.commit_nohook(&s.src, "two");
+    e.git(&s.src, &["reset", "-q", "--hard", "HEAD~1"]);
+    let _d = Daemon::start(&e, &s.src, &[]);
+    // `reset --hard` runs no hook; the watcher cycle appends the trigger.
+    e.git(&s.src, &["reset", "-q", "--hard", &two]);
+    assert!(
+        wait_until(WAIT, || entries(&e).len() == 3),
+        "no entry for the new document: {:?}",
+        entries(&e)
+    );
 }
 
 #[test]

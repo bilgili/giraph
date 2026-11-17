@@ -65,15 +65,7 @@ impl GitTree {
     /// The blob `oid` of this repository with at most `max_bytes` bytes in
     /// memory ([`read::blob`]), through the batch of this tree.
     pub fn blob_limited(&self, oid: &str, max_bytes: u64) -> Result<Limited> {
-        let mut slot = self.batch.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(CatFile::spawn(&self.dir)?);
-        }
-        let res = read::blob(slot.as_mut().expect("batch started"), oid, max_bytes);
-        if res.is_err() {
-            *slot = None;
-        }
-        res
+        read::blob(&self.dir, &mut self.batch.borrow_mut(), oid, max_bytes)
     }
 
     /// Whether `path` is a regular blob of this tree (D15 domain).

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use serde_json::{Map, Value, json};
 
@@ -46,12 +47,17 @@ pub fn schemas(limit: &Value) -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
+/// The modification time and size of an entry file.
+type Stamp = (Option<SystemTime>, u64);
+
 #[derive(Default)]
 struct Cache {
     /// The document list of the newest `source_head`.
     tree: Option<(String, Arc<Vec<Doc>>)>,
-    /// Immutable entries, so a cached entry is never stale.
-    entries: BTreeMap<(String, String), Arc<Entry>>,
+    /// Entries with the stamp of their file. An entry never changes, but
+    /// a user can delete the store and a new run can write another entry
+    /// at the same key, so each hit checks the stamp (D9).
+    entries: BTreeMap<(String, String), (Stamp, Arc<Entry>)>,
     /// Invalid entries already logged.
     logged: BTreeSet<(String, String)>,
 }
@@ -66,6 +72,8 @@ pub struct Snapshot {
     paths: BTreeMap<String, Vec<String>>,
     coverage: Value,
     extracted: usize,
+    /// The concept key of `doc_links`, resolved on the blocking pool.
+    concept: Option<(String, Arc<Entry>, usize)>,
 }
 
 pub struct Tool {
@@ -85,7 +93,13 @@ impl Tool {
     /// process and treats it as absent.
     fn entry(&self, c: &mut Cache, fp: &str, blob: &str) -> Option<Arc<Entry>> {
         let key = (fp.to_owned(), blob.to_owned());
-        if let Some(e) = c.entries.get(&key) {
+        let Some(stamp) = self.store.entry_stamp(fp, blob) else {
+            c.entries.remove(&key);
+            return None;
+        };
+        if let Some((s, e)) = c.entries.get(&key)
+            && *s == stamp
+        {
             return Some(e.clone());
         }
         let parsed = match self.store.read_entry(fp, blob) {
@@ -96,7 +110,7 @@ impl Tool {
         match parsed {
             Ok(e) => {
                 let e = Arc::new(e);
-                c.entries.insert(key, e.clone());
+                c.entries.insert(key, (stamp, e.clone()));
                 Some(e)
             }
             Err(why) => {
@@ -111,8 +125,10 @@ impl Tool {
     }
 
     /// The document side for `source_head` of the source repository at
-    /// `source` (steps 2 to 4 of D9). Blocking: runs `ls-tree` and reads files.
-    pub fn snapshot(&self, source: &Path, head: &str) -> Result<Snapshot, ToolError> {
+    /// `source` (steps 2 to 4 of D9), and the entry of the concept key
+    /// `concept` of `doc_links`. Blocking: runs `ls-tree` and reads files,
+    /// so the caller runs it on the blocking pool.
+    pub fn snapshot(&self, source: &Path, head: &str, concept: Option<&str>) -> Result<Snapshot, ToolError> {
         let mut c = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         let current: Vec<String> = self
             .store
@@ -170,31 +186,42 @@ impl Tool {
                 None => {}
             }
         }
+        let concept = match concept {
+            Some(k) => {
+                let (e, i) = self.concept(&mut c, &chosen, k)?;
+                Some((k.to_owned(), e, i))
+            }
+            None => None,
+        };
         Ok(Snapshot {
             current,
             chosen,
             paths,
             coverage: json!({"documents": docs.len(), "extracted": extracted, "stale": stale, "failed": failed}),
             extracted,
+            concept,
         })
     }
 
     /// The entry of a concept key `<fp>:<blob>:<index>`, also for a blob
     /// that is not in the view.
-    fn concept(&self, s: &Snapshot, key: &str) -> Result<(Arc<Entry>, usize), ToolError> {
+    fn concept(
+        &self,
+        c: &mut Cache,
+        chosen: &BTreeMap<String, Arc<Entry>>,
+        key: &str,
+    ) -> Result<(Arc<Entry>, usize), ToolError> {
         let bad = || ToolError(format!("concept must be <fp>:<blob>:<index>: {key}"));
         let mut it = key.split(':');
         let (fp, blob, index) = match (it.next(), it.next(), it.next(), it.next()) {
             (Some(f), Some(b), Some(i), None) if valid_key(f, b) => (f, b, i.parse::<usize>().map_err(|_| bad())?),
             _ => return Err(bad()),
         };
-        let e = match s.chosen.get(blob).filter(|e| e.fp == fp) {
+        let e = match chosen.get(blob).filter(|e| e.fp == fp) {
             Some(e) => e.clone(),
-            None => {
-                let mut c = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-                self.entry(&mut c, fp, blob)
-                    .ok_or_else(|| ToolError(format!("no document entry for concept {key}")))?
-            }
+            None => self
+                .entry(c, fp, blob)
+                .ok_or_else(|| ToolError(format!("no document entry for concept {key}")))?,
         };
         if index >= e.concepts.len() {
             return Err(ToolError(format!("no document entry for concept {key}")));
@@ -287,14 +314,9 @@ pub fn links_args(args: &Map<String, Value>) -> Result<(LinksArg, usize), ToolEr
     Ok((arg, limit))
 }
 
-/// `doc_links` (D9 step 6) on the overlay `r` of the view.
-pub async fn links<R: GraphRead>(
-    tool: &Tool,
-    r: &mut R,
-    s: &Snapshot,
-    args: &Map<String, Value>,
-) -> Result<Value, ToolError> {
-    let (arg, limit) = links_args(args)?;
+/// `doc_links` (D9 step 6) on the overlay `r` of the view. `s` holds the
+/// resolved concept when `arg` is a concept key.
+pub async fn links<R: GraphRead>(r: &mut R, s: &Snapshot, arg: LinksArg, limit: usize) -> Result<Value, ToolError> {
     match arg {
         LinksArg::Node(id) => {
             let n = r
@@ -324,8 +346,11 @@ pub async fn links<R: GraphRead>(
                 .collect();
             Ok(finish(s, page(v, limit)))
         }
-        LinksArg::Concept(key) => {
-            let (e, i) = tool.concept(s, &key)?;
+        LinksArg::Concept(_) => {
+            let (key, e, i) = s
+                .concept
+                .clone()
+                .ok_or_else(|| ToolError("doc_links: the concept key was not resolved".into()))?;
             let c = &e.concepts[i];
             let paths = match s.chosen.get(&e.blob) {
                 Some(x) if x.fp == e.fp => s.paths.get(&e.blob).map_or(&[][..], Vec::as_slice),
@@ -354,4 +379,84 @@ pub fn store_dir(graph: &Path) -> Result<PathBuf, String> {
     crate::repo::common_dir(graph)
         .map(|c| crate::docs::store::dir_of(&c))
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::docs::entry::SCHEMA;
+    use crate::docs::store::dir_of;
+
+    fn entry(fp: &str, blob: &str, concepts: &[(&str, &str)]) -> Entry {
+        Entry {
+            schema: SCHEMA,
+            blob: blob.into(),
+            fp: fp.into(),
+            media_type: "text/markdown".into(),
+            concepts: concepts
+                .iter()
+                .map(|(name, summary)| Concept {
+                    name: (*name).into(),
+                    summary: (*summary).into(),
+                    span: [0, 0],
+                    mentions: vec![],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_cached_entry_is_reloaded_after_the_store_is_deleted_and_written_again() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = dir_of(t.path());
+        let (fp, blob) = ("a".repeat(32), "b".repeat(40));
+        Store::open(&dir)
+            .unwrap()
+            .write_entry(&entry(&fp, &blob, &[("first", "")]))
+            .unwrap();
+        let tool = Tool::new(&dir);
+        let get = || {
+            let mut c = tool.cache.lock().unwrap();
+            tool.entry(&mut c, &fp, &blob).map(|e| e.concepts[0].name.clone())
+        };
+        assert_eq!(get().as_deref(), Some("first"));
+        std::fs::remove_dir_all(t.path().join("giraph/docs")).unwrap();
+        assert_eq!(get(), None, "a deleted entry is gone from the cache");
+        Store::open(&dir)
+            .unwrap()
+            .write_entry(&entry(&fp, &blob, &[("second one", "")]))
+            .unwrap();
+        assert_eq!(get().as_deref(), Some("second one"));
+    }
+
+    #[test]
+    fn doc_search_puts_name_hits_first() {
+        let (fp, b1, b2) = ("a".repeat(32), "1".repeat(40), "2".repeat(40));
+        // The summary hit has the first path; the name hit comes first anyway.
+        let s = Snapshot {
+            current: vec![fp.clone()],
+            chosen: BTreeMap::from([
+                (
+                    b1.clone(),
+                    Arc::new(entry(&fp, &b1, &[("Other", "about the fold cache")])),
+                ),
+                (b2.clone(), Arc::new(entry(&fp, &b2, &[("Fold cache", "")]))),
+            ]),
+            paths: BTreeMap::from([(b1, vec!["a.md".into()]), (b2, vec!["z.md".into()])]),
+            coverage: json!({}),
+            extracted: 2,
+            concept: None,
+        };
+        let args = json!({"query": "FOLD"}).as_object().unwrap().clone();
+        let out = search(&s, &args).unwrap();
+        let names: Vec<&str> = out["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Fold cache", "Other"]);
+        let args = json!({"query": "fold", "limit": 1}).as_object().unwrap().clone();
+        assert_eq!(search(&s, &args).unwrap()["truncated"], true);
+    }
 }

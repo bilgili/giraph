@@ -12,12 +12,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::EXTRACTOR_KEY;
 use super::domain::{DOC_MAX_BYTES, Doc, is_lfs_pointer};
 use super::entry::{Entry, SCHEMA};
 use super::extract::{Extractor, fingerprint};
 use super::store::{self, FAIL_TTL, Store};
-use crate::embed::source_config;
+use super::{EXTRACTOR_KEY, extractor_line};
 use crate::queue::{self, Drained, LineError, Step};
 use crate::repo::read::{Limited, source_head};
 use crate::repo::tree::GitTree;
@@ -86,12 +85,20 @@ impl<'r> Work<'r> {
         Ok(w)
     }
 
-    /// `f` on the store under the graph lock, after the key check.
+    /// `f` on the store under the graph lock, after the key check. A busy
+    /// lock is not a store failure: the wait goes on, so a paid extractor
+    /// answer is kept until the lock is free, the drain deadline, or a
+    /// signal (I1). Only a gone key drops the answer.
     fn locked<T>(&mut self, f: impl FnOnce(&Store) -> std::io::Result<T>) -> Result<T, StoreErr> {
-        let _lock = match self.repo.lock_named(STORE_LOCK_WAIT) {
-            Ok(l) => l,
-            Err(repo::Error::KeyGone) => return Err(StoreErr::Gone),
-            Err(e) => return Err(StoreErr::Io(e.to_string())),
+        let _lock = loop {
+            match self.repo.lock_named(STORE_LOCK_WAIT) {
+                Ok(l) => break l,
+                Err(repo::Error::KeyGone) => return Err(StoreErr::Gone),
+                Err(repo::Error::LockTimeout) => {
+                    crate::log_line(format_args!("giraph docs: the graph lock is busy; waiting"));
+                }
+                Err(e) => return Err(StoreErr::Io(e.to_string())),
+            }
         };
         self.store = Store::open(self.store.dir()).map_err(|e| StoreErr::Io(e.to_string()))?;
         f(&self.store).map_err(|e| StoreErr::Io(format!("document store: {e}")))
@@ -102,15 +109,18 @@ impl<'r> Work<'r> {
         let bytes = match tree.blob_limited(&d.blob, DOC_MAX_BYTES) {
             Ok(Limited::Over(n)) => return One::Skipped(format!("{n} bytes, over 8 MiB")),
             Ok(Limited::Bytes(b)) if is_lfs_pointer(&b) => return One::Skipped("a Git LFS pointer".into()),
-            Ok(Limited::Bytes(b)) => b,
-            Err(e) => return One::Store(StoreErr::Io(format!("cannot read the blob: {e}"))),
+            Ok(Limited::Bytes(b)) => Ok(b),
+            // A blob that cannot be read (a missing object of a partial
+            // clone, a corrupt object) is a document failure, not a store
+            // failure: it gets a marker, so the drain goes past it (D7).
+            Err(e) => Err(format!("cannot read the blob: {e}")),
         };
         let (fp, blob) = (self.fp.clone(), d.blob.clone());
-        let answer = match self.ex.extract(d, &bytes) {
+        let answer = match bytes.and_then(|b| self.ex.extract(d, &b).map_err(|e| e.to_string())) {
             Ok(a) => a,
-            Err(e) => {
+            Err(why) => {
                 return match self.locked(|s| s.mark_failed(&fp, &blob)) {
-                    Ok(()) => One::Failed(e.to_string()),
+                    Ok(()) => One::Failed(why),
                     Err(s) => One::Store(s),
                 };
             }
@@ -142,12 +152,6 @@ fn log_doc(d: &Doc, why: &str) {
 
 fn tree_docs(repo: &GraphRepo, sha: &str) -> Result<(GitTree, Vec<Doc>), String> {
     super::tree_documents(&repo.source, sha).map_err(|e| e.to_string())
-}
-
-fn extractor_line(repo: &GraphRepo) -> Result<Option<String>, String> {
-    source_config(&repo.source, EXTRACTOR_KEY)
-        .map(|v| v.filter(|l| !l.trim().is_empty()))
-        .map_err(|e| format!("cannot read {EXTRACTOR_KEY}: {e}"))
 }
 
 fn open_repo(cwd: &Path) -> Result<GraphRepo, String> {

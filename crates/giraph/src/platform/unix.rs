@@ -228,14 +228,16 @@ extern "C" fn on_end_signal(sig: libc::c_int) {
     unsafe { libc::_exit(128 + sig) };
 }
 
-/// Installs the SIGTERM and SIGINT handler of a process that runs the
-/// document extractor (`giraph docs`, add-document-ingest D3): it kills the
-/// extractor group, then exits. No grace: an extractor holds no git lock.
+/// Installs the SIGTERM, SIGINT, SIGHUP, and SIGQUIT handler of a process
+/// that runs the document extractor (`giraph docs`, add-document-ingest
+/// D3): it kills the extractor group, then exits. No grace: an extractor
+/// holds no git lock. SIGHUP covers a closed terminal: the extractor leads
+/// its own group, so the terminal does not reach it.
 pub fn end_extractor_on_signals() {
     // SAFETY: the handler calls only `kill` and `_exit`, both async-signal-safe.
     unsafe {
         let h = on_end_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        for s in [libc::SIGINT, libc::SIGTERM] {
+        for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
             libc::signal(s, h);
         }
     }

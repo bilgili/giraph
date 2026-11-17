@@ -99,4 +99,34 @@ mod tests {
         assert!(is_target(Kind::Table) && is_target(Kind::Module));
         assert!(!is_target(Kind::File) && !is_target(Kind::Folder) && !is_target(Kind::Package));
     }
+
+    #[test]
+    fn nodes_of_cuts_at_the_limit_and_sets_truncated() {
+        use crate::graph::model::Graph;
+        use gg_extract::NodeKey;
+        let mut g = Graph::default();
+        for f in ["a.py", "b.py", "c.py"] {
+            let n = Node::new(
+                NodeKey::new(Kind::Class, f, "FoldCache", ""),
+                "FoldCache".into(),
+                "x".into(),
+                [1, 2],
+                [0; 16],
+                true,
+            );
+            g.nodes.insert(n.id, n);
+        }
+        let run = |limit| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(nodes_of(&mut &g, "cache::FoldCache()", limit))
+                .unwrap()
+        };
+        let (nodes, truncated) = run(2);
+        assert_eq!((nodes.len(), truncated), (2, true));
+        assert!(nodes[0].id < nodes[1].id, "node id order");
+        let (nodes, truncated) = run(3);
+        assert_eq!((nodes.len(), truncated), (3, false));
+    }
 }

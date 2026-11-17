@@ -90,6 +90,16 @@ impl Store {
         fs::symlink_metadata(self.file(fp, blob, "json")).is_ok_and(|m| m.is_file())
     }
 
+    /// The modification time and size of `<fp>/<blob>.json`, `None` when
+    /// absent. A reader cache checks it on each hit: a user can delete the
+    /// store, and a new run can write another entry at the same key (D9).
+    pub fn entry_stamp(&self, fp: &str, blob: &str) -> Option<(Option<SystemTime>, u64)> {
+        fs::symlink_metadata(self.file(fp, blob, "json"))
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| (m.modified().ok(), m.len()))
+    }
+
     /// The bytes of `<fp>/<blob>.json`, `None` when absent.
     pub fn read_entry(&self, fp: &str, blob: &str) -> io::Result<Option<Vec<u8>>> {
         Store::read_small(&self.file(fp, blob, "json"))

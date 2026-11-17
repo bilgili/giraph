@@ -8,6 +8,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add the MCP tool `hubs`. It ranks the nodes by their count of resolved `CALLS`, `INHERITS`, `IMPLEMENTS`, and `IMPORTS` edges, in the `direction` `in`, `out`, or `both`. `kinds` and `path` filter the nodes. A `USAGE` edge, a `TYPE_REF` edge, and an edge from a node to itself do not count.
+- Add the MCP tool `cycles`. It lists the dependency cycles: files that import each other (`level: "file"`) or symbols that call each other (`level: "symbol"`). Both tools answer from the view with the working overlay. The module `graph::analysis` and the loader `query::analysis::load` give the same input to later analysis tools.
 - Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.

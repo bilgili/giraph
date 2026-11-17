@@ -3,6 +3,7 @@
 //! `affected`, `lineage`, `cache`; `changes` for the `commit_changes` tool.
 
 pub mod affected;
+pub mod analysis;
 pub mod build;
 pub mod cache;
 pub mod changes;

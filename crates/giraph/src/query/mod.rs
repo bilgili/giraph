@@ -5,6 +5,7 @@
 //! Each list is in a deterministic order and carries `truncated` when a
 //! limit cut it: a read asks for `limit + 1` rows and keeps `limit`.
 
+pub mod analysis;
 pub mod overlay;
 pub mod semantic;
 

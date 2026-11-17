@@ -72,6 +72,22 @@ fn serve_stop(
     }
 }
 
+/// The file that [`write_atomic`] writes for `dest`: the target of a link,
+/// else `dest`. A dangling link resolves to the path that it names, so it
+/// stays a link (add-uninstall-command D4). A caller that guards the place
+/// of a write checks this path.
+pub fn write_target(dest: &std::path::Path) -> io::Result<std::path::PathBuf> {
+    match std::fs::canonicalize(dest) {
+        Ok(p) => Ok(p),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::read_link(dest) {
+            // ponytail: one level of a dangling link; a dangling chain writes the first hop's name.
+            Ok(to) => Ok(dest.parent().unwrap_or(std::path::Path::new("")).join(to)),
+            Err(_) => Ok(dest.to_path_buf()),
+        },
+        Err(e) => Err(e),
+    }
+}
+
 /// Write `dest` so a reader never sees a partial file (add-graph-exports D6,
 /// add-agent-install D6, add-uninstall-command D4). A symbolic link at `dest` is resolved first, so a
 /// link that a dotfile manager owns stays a link; a caller that must not
@@ -86,17 +102,7 @@ fn serve_stop(
 pub fn write_atomic(dest: &std::path::Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let target = match std::fs::canonicalize(dest) {
-        Ok(p) => p,
-        // A dangling link resolves to the path that it names, so it stays a
-        // link (add-uninstall-command D4).
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::read_link(dest) {
-            // ponytail: one level of a dangling link; a dangling chain writes the first hop's name.
-            Ok(to) => dest.parent().unwrap_or(std::path::Path::new("")).join(to),
-            Err(_) => dest.to_path_buf(),
-        },
-        Err(e) => return Err(e),
-    };
+    let target = write_target(dest)?;
     let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
     let mut open = std::fs::OpenOptions::new();
     open.write(true).create_new(true);

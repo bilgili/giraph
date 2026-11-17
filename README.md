@@ -397,7 +397,14 @@ One graph repository serves all worktrees of a source repository. Each source wo
 
 ## Remove giraph
 
-Run this command in a worktree of the source repository:
+First remove the agent files that `giraph agent install` wrote. Run the command once for each scope that you installed:
+
+```sh
+giraph agent uninstall
+giraph agent uninstall --scope user
+```
+
+Then run this command in a worktree of the source repository:
 
 ```sh
 giraph uninstall

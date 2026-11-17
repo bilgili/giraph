@@ -140,6 +140,12 @@ fn o_is_refused_under_the_worktrees_dir_and_through_a_symlinked_parent() {
     let o = run(&e, &src, &["json", "-o", file_link.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(fs::read_to_string(&inner).unwrap(), "keep");
+    // A dangling link names a new file in the graph repository.
+    let dangling = src.join("dangling.json");
+    std::os::unix::fs::symlink(graph.join("new.json"), &dangling).unwrap();
+    let o = run(&e, &src, &["json", "-o", dangling.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!graph.join("new.json").exists());
 }
 
 #[test]

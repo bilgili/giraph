@@ -356,7 +356,7 @@ fn pending_text(pairs: &[(PathBuf, PathBuf)]) -> Result<String> {
 /// Writes the pending record, so a crash leaves no record or the whole record.
 fn write_pending(common: &Path, text: &str) -> Result<()> {
     state::private_dir(&common.join("giraph"))?;
-    crate::platform::write_atomic(&pending_path(common), text.as_bytes())?;
+    crate::platform::write_atomic(&pending_path(common), |w| w.write_all(text.as_bytes()))?;
     Ok(())
 }
 

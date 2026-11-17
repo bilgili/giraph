@@ -343,7 +343,7 @@ pub fn remove_hooks(plan: Removal) -> Result<Vec<String>> {
                 lines.push(format!("{}: deleted", e.path.display()));
             }
             Some(bytes) => {
-                crate::platform::write_atomic(&e.path, &bytes)?;
+                crate::platform::write_atomic(&e.path, |w| w.write_all(&bytes))?;
                 lines.push(format!("{}: removed the giraph line", e.path.display()));
                 if e.unrecorded {
                     lines.push(format!("kept {}: no record that giraph created it", e.path.display()));

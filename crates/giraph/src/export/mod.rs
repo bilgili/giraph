@@ -304,11 +304,10 @@ pub fn run(repo: &GraphRepo, o: &Options) -> Result<(), String> {
 
 /// D6: the canonical parent of `file` must be outside the graph repository
 /// and outside `<graph>.worktrees/`. `platform::write_atomic` follows a link
-/// at `file` (add-agent-install D6), so a link is checked at its target.
+/// at `file` (add-agent-install D6), so the check uses its write target.
 fn refuse_graph_path(repo: &GraphRepo, file: &Path) -> Result<(), String> {
-    let resolved = std::fs::canonicalize(file).ok();
-    let file_or_target = resolved.as_deref().unwrap_or(file);
-    let parent = match file_or_target.parent() {
+    let target = crate::platform::write_target(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let parent = match target.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };

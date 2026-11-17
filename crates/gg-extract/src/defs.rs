@@ -43,6 +43,36 @@ pub(crate) fn range_hash(src: &[u8], range: std::ops::Range<usize>) -> [u8; 16] 
     out
 }
 
+/// The byte range of the 1-based inclusive lines `first..=last` of `src`,
+/// with the line end of `last` (`add-rationale-and-section-nodes` D2, D3).
+/// A line past the end clamps to the end of `src`.
+pub(crate) fn line_range(src: &[u8], first: u32, last: u32) -> std::ops::Range<usize> {
+    let start_of = |line: u32| -> usize {
+        if line <= 1 {
+            return 0;
+        }
+        src.iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .nth(line as usize - 2)
+            .map_or(src.len(), |(i, _)| i + 1)
+    };
+    let start = start_of(first);
+    start..start_of(last.saturating_add(1)).max(start)
+}
+
+/// The body hash of the lines `first..=last` of `src` (a Section or a Note).
+pub(crate) fn lines_hash(src: &[u8], first: u32, last: u32) -> [u8; 16] {
+    range_hash(src, line_range(src, first, last))
+}
+
+/// The last line of `src`, 1-based: a final line end opens no line.
+pub(crate) fn last_line(src: &[u8]) -> u32 {
+    let ends = src.iter().filter(|b| **b == b'\n').count();
+    let open = src.last().is_some_and(|b| *b != b'\n');
+    u32::try_from(ends + usize::from(open)).unwrap_or(u32::MAX).max(1)
+}
+
 pub(crate) fn line(row: usize) -> u32 {
     // TS_LINE_OFFSET (extract_defs.c:208): rows are 0-based, lines 1-based.
     u32::try_from(row + 1).expect("line number exceeds u32")

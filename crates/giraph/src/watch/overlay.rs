@@ -44,6 +44,12 @@ impl Overlay {
         })
     }
 
+    /// The `HEAD` tree back, so a caller can keep it (`get_text` caches one
+    /// tree per source commit, `add-rationale-and-section-nodes` D6).
+    pub fn into_head(self) -> GitTree {
+        self.head
+    }
+
     /// The bytes `git add` would store for `path` (D10): CRLF becomes LF.
     fn clean(&self, path: &str, mut b: Vec<u8>) -> Vec<u8> {
         let Some(&always) = self.rules.get(path) else {

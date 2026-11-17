@@ -104,7 +104,9 @@ impl Strength {
             EdgeKind::Usage => Some(Strength::Unproven),
             // No `_` arm (add-graph-exports D3): a new kind must choose here.
             // `add-schema-and-package-nodes` D-strength: no strength, as `IMPORTS`.
-            EdgeKind::Contains
+            // `add-rationale-and-section-nodes` D8: no strength.
+            EdgeKind::Annotates
+            | EdgeKind::Contains
             | EdgeKind::Defines
             | EdgeKind::DependsOn
             | EdgeKind::References
@@ -243,6 +245,9 @@ fn name_class(k: Kind) -> &'static [Kind] {
         Kind::Variable => &[Kind::Variable],
         Kind::Table | Kind::View => &[Kind::Table, Kind::View],
         Kind::Package => &[Kind::Package],
+        // `add-rationale-and-section-nodes` D8: a note name says nothing.
+        Kind::Section => &[Kind::Section],
+        Kind::Note => &[],
         Kind::File | Kind::Folder | Kind::Module => &[],
     }
 }

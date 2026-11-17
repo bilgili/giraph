@@ -20,6 +20,30 @@ pub(crate) fn trunc16(h: blake3::Hash) -> Hash16 {
     out
 }
 
+/// The bytes of the 1-based inclusive line span `span` of `blob`, with their
+/// line ends (`add-rationale-and-section-nodes` D6). Lines split at `\n`; the
+/// text after the last `\n` is the last line, empty when the blob ends in
+/// `\n`. `None` for a span that starts at 0, ends before it starts, or ends
+/// past the last line. The one owner of the span-to-lines rule.
+pub fn span_lines(blob: &[u8], span: [u32; 2]) -> Option<&[u8]> {
+    let [first, last] = span;
+    if first == 0 || last < first {
+        return None;
+    }
+    let ends: Vec<usize> = blob
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .map(|(i, _)| i)
+        .collect();
+    if last as usize > ends.len() + 1 {
+        return None;
+    }
+    let start = if first == 1 { 0 } else { ends[first as usize - 2] + 1 };
+    let end = ends.get(last as usize - 1).map_or(blob.len(), |i| i + 1);
+    Some(&blob[start..end])
+}
+
 pub fn hex16(h: &Hash16) -> String {
     const D: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(32);
@@ -157,6 +181,7 @@ impl Node {
 /// the derived `Ord` is the canonical byte order (D3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EdgeKind {
+    Annotates,
     Calls,
     Contains,
     Defines,
@@ -172,7 +197,8 @@ pub enum EdgeKind {
 }
 
 impl EdgeKind {
-    pub const ALL: [EdgeKind; 12] = [
+    pub const ALL: [EdgeKind; 13] = [
+        EdgeKind::Annotates,
         EdgeKind::Calls,
         EdgeKind::Contains,
         EdgeKind::Defines,
@@ -189,6 +215,7 @@ impl EdgeKind {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            EdgeKind::Annotates => "ANNOTATES",
             EdgeKind::Calls => "CALLS",
             EdgeKind::Contains => "CONTAINS",
             EdgeKind::Defines => "DEFINES",
@@ -342,6 +369,20 @@ pub struct Delta {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn span_lines_rule() {
+        use super::span_lines;
+        let b = b"a\nbb\r\nc";
+        assert_eq!(span_lines(b, [2, 2]), Some(&b"bb\r\n"[..]));
+        assert_eq!(span_lines(b, [2, 3]), Some(&b"bb\r\nc"[..]));
+        assert_eq!(span_lines(b, [1, 1]), Some(&b"a\n"[..]));
+        assert_eq!(span_lines(b, [3, 4]), None);
+        assert_eq!(span_lines(b, [0, 1]), None);
+        assert_eq!(span_lines(b, [2, 1]), None);
+        // A final line end opens an empty last line.
+        assert_eq!(span_lines(b"a\n", [2, 2]), Some(&b""[..]));
+    }
+
     use super::*;
 
     #[test]

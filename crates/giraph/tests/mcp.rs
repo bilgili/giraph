@@ -153,6 +153,7 @@ fn handshake_tools_and_line_rules() {
             "graph_status",
             "search_nodes",
             "get_node",
+            "get_text",
             "callers",
             "callees",
             "impact",

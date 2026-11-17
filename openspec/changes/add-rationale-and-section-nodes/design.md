@@ -287,3 +287,12 @@ Cross-change items:
 Implementation model: Opus. The `get_text` data flow must keep the order of the overlay check, the read, and the hash check against the watcher. The comment-group and lead rules must stay deterministic across grammars.
 
 Dependencies: `add-schema-and-package-nodes` must merge first. It owns the fingerprint mechanism, `Table` and `View` (note targets), and the first edits of `name_class` and the AC-17 class-kind set.
+
+## Implementation deviations
+
+1. The `File` node picks the disk read, not the node (D6 steps 1 and 6). `graph::diff` re-adds only the nodes that changed. So an unchanged node of an edited file is not in the working delta, while its file changed. The node rule of the first draft then reads the blob at `graph_source`, and the hash check fails at each call until the next commit. The implementation reads the working tree file when the applied working delta adds the `File` node of `n.file`. A `File` node changes exactly when the bytes of its file change, so the read source and the hash of step 8 agree. The hash check stays, so no byte of another version leaves the server. The spec delta says "the `File` node of the node file".
+2. A heading with an empty name is no heading for the outline (D2). It gives no def, it ends no span, and it is no parent. So the span of the named parent holds its sub-headings, and the `CONTAINS` lookup by span finds the parent.
+3. The `CONTAINS` lookup of D2 falls back to `DEFINES` from the Module node when no Section of the parent QN holds the start line of the child. The outline rule makes this case impossible; the fallback keeps every Section reachable.
+4. The Markdown block grammar parses `<!-- ... -->` as an `html_block`, which is not an extra node. So a Markdown HTML comment gives no note. This is the case "a row with another name gets no notes" of Risks. A fixture records it.
+5. `watch::overlay::Overlay` gets `into_head`, so `get_text` gives the cached `GitTree` back after a read through the watcher overlay.
+6. `repo::read::blob(dir, oid, max_bytes)` is new. `get_text` does not call it: it reads through `GitTree::blob` (D6 step 6). The function is the shared blob reader with a size limit that `add-document-ingest` names (its item C2), and the first change to land owns it. Only a 40-hex object id reaches `cat-file`, so the injection of review finding 2 cannot occur.

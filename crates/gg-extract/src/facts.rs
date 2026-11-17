@@ -381,6 +381,9 @@ pub struct FileFacts {
     /// The package of a manifest file (`add-schema-and-package-nodes` D4):
     /// `None` for any other file and for a manifest without a package name.
     pub package: Option<PackageFact>,
+    /// The rationale notes of the comments, in source order
+    /// (`add-rationale-and-section-nodes` D5). Not an upstream field.
+    pub notes: Vec<Note>,
     /// `root.has_error()`; upstream `error_ranges` is dropped.
     pub parse_incomplete: bool,
 }
@@ -397,4 +400,23 @@ pub struct PackageFact {
     /// [`crate::manifest::package_key`], each key once: the first spelling
     /// in source order survives.
     pub deps: Vec<String>,
+}
+
+/// A rationale note: one marker of one comment group
+/// (`add-rationale-and-section-nodes` D5). Not an upstream fact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// `NOTE`, `WHY`, `SAFETY`, `HACK`, or `ADR-<digits>`.
+    pub name: String,
+    /// `<owner qn>.<name>`: the owner is the target def, else the module.
+    pub qn: String,
+    /// `""` for the first note of the QN in source order, then `#2`, `#3`, ...
+    pub sig: String,
+    /// The span of the comment group, 1-based, inclusive.
+    pub start_line: u32,
+    pub end_line: u32,
+    /// blake3 of the lines of the comment group, first 16 bytes.
+    pub body_hash: [u8; 16],
+    /// The annotated def: an index into `FileFacts::defs`.
+    pub target: Option<usize>,
 }

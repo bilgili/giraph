@@ -5,6 +5,7 @@ Ask the graph before you read files or run Grep. Each line names a tool and the 
 - `graph_status`: is the graph ready, and which commit does it describe?
 - `search_nodes`: which symbols have this name or part of a name?
 - `get_node`: what is this symbol, and how many edges of each kind does it have?
+- `get_text`: what is the source text of this node, a heading section, or a rationale note?
 - `callers`: who calls X?
 - `callees`: what does X call?
 - `impact`: what breaks if I change X?

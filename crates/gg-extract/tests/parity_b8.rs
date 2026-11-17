@@ -605,7 +605,8 @@ const GRAMMAR_ROWS: &[(&str, &str, &str, usize, &str)] = &[
         "Module:1,Variable:1",
     ),
     ("markdown", "a.md", "# Title\n\nSome text.\n", 0, "Module:1,Section:1"),
-    ("rst", "a.rst", "Title\n=====\n\ntext\n", 0, "Module:1"),
+    // `add-rationale-and-section-nodes` D2: an RST title is a Section.
+    ("rst", "a.rst", "Title\n=====\n\ntext\n", 0, "Module:1,Section:1"),
     ("mermaid", "a.mmd", "graph TD\n  A --> B\n", 0, "Module:1"),
     ("bibtex", "a.bib", "@article{key,\n  title = {X}\n}\n", 0, "Module:1"),
     ("po", "a.po", "msgid \"x\"\nmsgstr \"y\"\n", 0, "Module:1"),

@@ -336,18 +336,23 @@ pub fn model_fp(
 /// `"{kind} {qn}\n{sig}\n{body}"` (D10): `body` is lines `span[0]` to
 /// `span[1]` (1-based) of the source blob, without the last newline.
 pub fn embed_text(n: &Node, blob: &[u8]) -> String {
+    // The clamp: a span past the end keeps the lines that exist. The lines
+    // join with `\n`, so the line end of the last line drops; the empty line
+    // after a final line end has none.
+    let ends = blob.iter().filter(|b| **b == b'\n').count();
     let [first, last] = n.span;
-    let lines: Vec<&[u8]> = blob
-        .split(|b| *b == b'\n')
-        .skip(first.saturating_sub(1) as usize)
-        .take((last + 1).saturating_sub(first) as usize)
-        .collect();
+    let last = last.min(u32::try_from(ends + 1).unwrap_or(u32::MAX));
+    let text = crate::graph::model::span_lines(blob, [first.max(1), last]).unwrap_or_default();
+    let text = match text.strip_suffix(b"\n") {
+        Some(t) if (last as usize) <= ends => t,
+        _ => text,
+    };
     format!(
         "{} {}\n{}\n{}",
         n.kind.as_str(),
         n.qn,
         n.sig,
-        String::from_utf8_lossy(&lines.join(&b'\n'))
+        String::from_utf8_lossy(text)
     )
 }
 
@@ -798,6 +803,18 @@ mod tests {
         );
         let blob = b"import os\ndef f(x):\n    return x\n\ndef g():\n";
         assert_eq!(embed_text(&n, blob), "Function a.f\n(x)\ndef f(x):\n    return x");
+        // `add-rationale-and-section-nodes` D6: the text through `span_lines`
+        // keeps the join of the old split, the clamp included.
+        let mut m = n.clone();
+        for (span, b, want) in [
+            ([1, 2], &b"a\n"[..], "a\n"),
+            ([1, 9], &b"a\nb"[..], "a\nb"),
+            ([2, 2], &b"a\r\nb\r\n"[..], "b\r"),
+            ([5, 6], &b"a\n"[..], ""),
+        ] {
+            m.span = span;
+            assert_eq!(embed_text(&m, b), format!("Function a.f\n(x)\n{want}"), "{span:?}");
+        }
     }
 
     #[cfg(feature = "embed")]

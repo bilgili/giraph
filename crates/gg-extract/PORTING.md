@@ -198,7 +198,7 @@ The port reads no environment variable and no process-global state.
 | `Interface`, `Enum`, `Type`, `Struct` | `Class` |
 | `Field`, `Constant` | `Variable` |
 
-`graph::build` drops every other label and logs one count line per run. A search of the label assignments in the upstream `internal/cbm/*.c` files finds these other labels: `ADR`, `Diagram`, `DiagramElement`, `Index`, `Macro`, `Model`, `Route`, `Section`, `Storage`, `Table`, `Trigger`, `View`, and `XData`. The Python row emits none of them.
+`graph::build` drops every other label and logs one count line per run. A search of the label assignments in the upstream `internal/cbm/*.c` files finds these other labels: `ADR`, `Diagram`, `DiagramElement`, `Index`, `Macro`, `Model`, `Route`, `Section`, `Storage`, `Table`, `Trigger`, `View`, and `XData`. The Python row emits none of them. `Table` and `View` (`add-schema-and-package-nodes`) and `Section` (`add-rationale-and-section-nodes`) are node kinds now.
 
 ## Divergences from upstream
 
@@ -1459,7 +1459,7 @@ Tests:
 
 - `tests/parity_b8.rs` ports the upstream test cases (inventory below). Run `cargo test -p gg-extract --test parity_b8`.
 - `tests/parity_b8_branches.rs` has one test for each special case that no upstream test pins.
-- `tests/linked_rows.rs` keeps only the pair `("markdown", "Class")` in `PENDING`. Upstream labels a heading `Section`, not a class kind (extract_defs.c:7563), so the generic class check finds no class def.
+- `tests/linked_rows.rs` keeps no Batch B8 pair in `PENDING`. A heading is a `Section` def, and the class check counts the kind `Section` (`add-rationale-and-section-nodes` D2).
 
 ### Design: the embedded-language walker
 
@@ -1523,7 +1523,7 @@ Rows with no `CBM_LANG_<X>` branch: Blade, Liquid, reStructuredText, BibTeX, Mer
 ### Records and divergences
 
 - Doc passes: the doc-link and doc-mention extraction (`doclink*.c`, `doc_adr.c`, `doc_adoc.c`) is out of port scope (design D4). It gives RST its `Section` defs, and Markdown its links. `diagram.c` gives Mermaid its `Diagram` and `DiagramElement` defs. Design D4 drops those labels from the graph. The cases that assert only these facts are N/A(a) in the inventory.
-- Markdown `Section` is a def label that `kind_for_label` maps to no kind. `graph::build` counts and drops it (design D2). The extractor still emits it, as upstream does.
+- Markdown and RST `Section` defs come from `sections::outline` (`add-rationale-and-section-nodes` D2). `kind_for_label` maps the label to the kind `Section`. The QN is the heading path, not the flat upstream QN.
 - Markdown section bodies (`extract_markdown_section_body`, the #518 docstring) are a dropped field (design D4).
 - Blade and JSDoc have no extension. Upstream selects Blade by the compound extension `.blade.php` (language.c:1047) and JSDoc by embedding. The registry reads the last extension only. No path selects the two rows. The parity cases call the plugin by name. Compound-extension routing belongs to the discover layer, which is not ported (`lang:605`).
 - Typst imports: the generic import parser reads the root children of kind `import` or `include`. The Typst grammar wraps them in `code`, so upstream and the port yield no Typst import.

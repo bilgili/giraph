@@ -290,6 +290,29 @@ impl GraphRepo {
     }
 }
 
+/// One blob of the repository at `dir` by object id, with a size limit
+/// (`add-rationale-and-section-nodes`; `add-document-ingest` reads its
+/// documents through it). `Ok(None)` for a missing object. The size of the
+/// header is checked against `max_bytes` before any byte is read, so an
+/// object over the limit is `Error::Refused` with no allocation of its size.
+/// Only a 40-hex id reaches `cat-file`, so no input can inject a request.
+pub fn blob(dir: &Path, oid: &str, max_bytes: u64) -> Result<Option<Vec<u8>>> {
+    if !valid_sha(oid) {
+        return Err(Error::Refused(format!("bad object id {oid}")));
+    }
+    let mut c = CatFile::spawn(dir)?;
+    c.ask(oid)?;
+    let Some(size) = c.header_or_missing()? else {
+        return Ok(None);
+    };
+    if size > max_bytes {
+        return Err(Error::Refused(format!(
+            "object {oid} of {size} bytes is over {max_bytes}"
+        )));
+    }
+    c.body(size).map(Some)
+}
+
 /// One `git cat-file --batch` child (design D15, Codex B2). Object sizes in
 /// its headers are untrusted: a caller checks the size from [`Self::header`]
 /// against its budget before it calls [`Self::body`], which allocates
@@ -730,6 +753,22 @@ mod tests {
             "{err}"
         );
         assert!(t.elapsed() < Duration::from_millis(100));
+    }
+
+    /// `blob(oid, max_bytes)`: the bytes, a missing object, the limit, and
+    /// a bad id that never reaches `cat-file`.
+    #[test]
+    fn blob_by_id_with_a_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| run(git(d.path()).args(args), None).unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(d.path().join("a.txt"), "hello\n").unwrap();
+        let oid = String::from_utf8(git(&["hash-object", "-w", "a.txt"])).unwrap();
+        let oid = oid.trim();
+        assert_eq!(blob(d.path(), oid, 6).unwrap(), Some(b"hello\n".to_vec()));
+        assert!(matches!(blob(d.path(), oid, 5), Err(Error::Refused(m)) if m.contains("over 5")));
+        assert_eq!(blob(d.path(), &"0".repeat(40), 6).unwrap(), None);
+        assert!(matches!(blob(d.path(), "HEAD:a.txt", 6), Err(Error::Refused(m)) if m.contains("bad object id")));
     }
 
     #[test]

@@ -32,6 +32,7 @@ use crate::graph::model::{NodeId, Records, hex16};
 use crate::query::overlay::Overlay;
 use crate::read::{Error as ReadError, GraphRead};
 use crate::repo::GraphRepo;
+use crate::repo::tree::GitTree;
 use crate::store::url::{ConnectOptions, StoreUrl, select};
 use crate::store::{AnyStore, IndexStore, ReadTxn, SlotKey, connect};
 use crate::view::{Base, Skip, ViewCache, WorkingCache};
@@ -84,6 +85,9 @@ pub struct Server {
     /// `branch_impact`), so a long call never makes the slot advance wait
     /// for `folds` (add-branch-impact-tool D3).
     apart: Arc<Mutex<FoldCache>>,
+    /// The commit tree of `get_text`: one per `graph_source`, so a call runs
+    /// no `ls-tree` while the view stays (add-rationale-and-section-nodes D6).
+    text_tree: Arc<Mutex<Option<(String, GitTree)>>>,
     /// Serializes the slot advance in this process (D15).
     advance: tokio::sync::Mutex<()>,
     /// The tool `semantic_search`, when a vector URL resolves
@@ -294,6 +298,7 @@ impl Server {
             working: Arc::default(),
             folds: Arc::default(),
             apart: Arc::default(),
+            text_tree: Arc::default(),
             advance: tokio::sync::Mutex::new(()),
             #[cfg(feature = "embed")]
             semantic,
@@ -551,6 +556,53 @@ impl Server {
         Ok(out)
     }
 
+    /// `get_text` (add-rationale-and-section-nodes D6): the node and its
+    /// File node through the overlay `r`, then on the blocking pool the
+    /// bytes of the file: through the watcher overlay (the clean rule of the
+    /// watcher) when the applied working delta adds the File node, else the
+    /// blob at `graph_source`. The hash check of [`tools::text_result`] keeps
+    /// bytes of another version out.
+    async fn get_text<R: GraphRead>(
+        &self,
+        r: &mut R,
+        args: &Map<String, Value>,
+        base: &Base,
+        working_ids: &BTreeSet<NodeId>,
+    ) -> Result<Value, ToolError> {
+        let (id, max_chars) = tools::text_args(args)?;
+        let (n, file_hash) = tools::text_target(r, id).await?;
+        // Deviation (design D6): the File node, not the node, picks the disk.
+        // The working delta re-adds only changed nodes, so an unchanged node
+        // of an edited file is absent from it while its file changed.
+        let dirty = working_ids.contains(&crate::graph::build::file_id(&n.file));
+        let (top, rev, slot, file) = (
+            self.repo.source.clone(),
+            base.graph_source.clone(),
+            self.text_tree.clone(),
+            n.file.clone(),
+        );
+        let blob = tokio::task::spawn_blocking(move || -> Result<_, ToolError> {
+            use crate::graph::TreeView;
+            let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            let tree = match slot.take() {
+                Some((r, t)) if r == rev => t,
+                _ => GitTree::open(&top, &rev).map_err(blocking_err)?,
+            };
+            let (blob, tree) = if dirty {
+                let o = crate::watch::overlay::Overlay::new(top, tree, BTreeSet::from([file.clone()]))
+                    .map_err(blocking_err)?;
+                (o.blob(&file), o.into_head())
+            } else {
+                (tree.blob(&file), tree)
+            };
+            *slot = Some((rev, tree));
+            blob.map_err(blocking_err)
+        })
+        .await
+        .map_err(blocking_err)??;
+        tools::text_result(&n, file_hash, blob, max_chars)
+    }
+
     async fn call_once(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
         // Test seam (cancel, deadline, and ping-during-call tests): live
         // only in builds with the `test-seams` feature.
@@ -593,12 +645,20 @@ impl Server {
         // step 5), also for the meaning seeds of `query` (add-ranked-query D8).
         #[cfg(feature = "embed")]
         let mut applied = (matches!(name, semantic::NAME | "query") && working == "applied").then(|| w.clone());
+        // add-rationale-and-section-nodes D6 step 1: the nodes of the working
+        // delta, kept only when the validator accepts it.
+        let mut working_ids: BTreeSet<NodeId> = if name == tools::GET_TEXT {
+            w.add_nodes.keys().copied().collect()
+        } else {
+            BTreeSet::new()
+        };
         // D4 step 5: the validator; a rejected delta is left out.
         let mut overlay = match Overlay::new(&mut txn, w).await {
             Ok(o) => o,
             Err(e) => {
                 log(format_args!("WORKING.jsonl not applied (invalid): {e}"));
                 working = "invalid".into();
+                working_ids.clear();
                 #[cfg(feature = "embed")]
                 {
                     applied = None;
@@ -610,6 +670,8 @@ impl Server {
             record_finding(&mut overlay, args, &base).await?
         } else if name == tools::FINDINGS {
             self.findings(&mut overlay, args).await?
+        } else if name == tools::GET_TEXT {
+            self.get_text(&mut overlay, args, &base, &working_ids).await?
         } else if name == "graph_status" {
             let c = overlay.counts().await?;
             let mut v = json!({

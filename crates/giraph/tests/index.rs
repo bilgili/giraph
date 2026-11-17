@@ -806,3 +806,72 @@ fn sql_schema_nodes() {
     let k = kinds(&bytes, "add_node");
     assert!(k.contains("Table") && k.contains("View"), "{k:?}");
 }
+
+/// `add-rationale-and-section-nodes` spec "Nested headings" and "Repeated
+/// heading": Section nodes with the heading path, CONTAINS to a
+/// sub-section, DEFINES from the Module to a top-level section.
+#[test]
+fn rationale_nested_headings() {
+    let d = repo(
+        "md-sections",
+        &[(
+            "README.md",
+            "## Install\n\n### With uv\n\nrun\n\n# Tool\n\n## Usage\n\na\n\n## Usage\n\nb\n",
+        )],
+    );
+    let bytes = index(&d);
+    assert!(kinds(&bytes, "add_node").contains("Section"));
+    assert_eq!(
+        edges_of(&bytes, "CONTAINS")
+            .into_iter()
+            .filter(|(f, _)| !f.ends_with("__file__"))
+            .collect::<BTreeSet<_>>(),
+        pairs(&[
+            ("README.md:README.Install", "README.md:README.Install.With-uv"),
+            ("README.md:README.Tool", "README.md:README.Tool.Usage"),
+        ])
+    );
+    let usages = lines(&bytes)
+        .iter()
+        .filter(|v| v["op"] == "add_node" && v["kind"] == "Section" && v["name"] == "Usage")
+        .count();
+    assert_eq!(usages, 2);
+    let contains = lines(&bytes)
+        .iter()
+        .filter(|v| v["op"] == "add_edge" && v["kind"] == "CONTAINS")
+        .count();
+    // File→Module, Install→With uv, Tool→Usage twice.
+    assert_eq!(contains, 4);
+    let defines = edges_of(&bytes, "DEFINES");
+    assert!(defines.contains(&("README.md:README".into(), "README.md:README.Install".into())));
+    assert!(defines.contains(&("README.md:README".into(), "README.md:README.Tool".into())));
+}
+
+/// `add-rationale-and-section-nodes` spec "Safety comment" and "Comment
+/// above a function": Note nodes, DEFINES from the Module, ANNOTATES to the
+/// target def; no comment text in the delta.
+#[test]
+fn rationale_notes_annotate_definitions() {
+    let d = repo(
+        "notes",
+        &[
+            (
+                "a.rs",
+                "fn read_raw(p: *const u8) -> u8 {\n    // SAFETY: the buffer outlives the call\n    unsafe { *p }\n}\n",
+            ),
+            ("b.py", "# WHY: retries hide flaky disks\ndef fetch():\n    pass\n"),
+        ],
+    );
+    let bytes = index(&d);
+    assert_eq!(
+        edges_of(&bytes, "ANNOTATES"),
+        pairs(&[
+            ("a.rs:a.read_raw.SAFETY", "a.rs:a.read_raw"),
+            ("b.py:b.fetch.WHY", "b.py:b.fetch"),
+        ])
+    );
+    let defines = edges_of(&bytes, "DEFINES");
+    assert!(defines.contains(&("a.rs:a".into(), "a.rs:a.read_raw.SAFETY".into())));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains("outlives") && !text.contains("flaky"));
+}

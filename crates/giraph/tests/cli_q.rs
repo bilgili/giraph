@@ -181,3 +181,25 @@ fn deadline_bounds_the_command() {
     // A blocking task is live at the deadline: only shutdown_background bounds the exit.
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }
+
+/// add-community-detection spec scenario "Two runs": two processes give
+/// byte-identical `communities` and `bridges` results.
+#[test]
+fn communities_are_equal_in_two_processes() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(
+        &src,
+        "a.py",
+        "def a0():\n    a1()\n\ndef a1():\n    a2()\n\ndef a2():\n    a0()\n    b0()\n\ndef b0():\n    b1()\n\ndef b1():\n    b2()\n\ndef b2():\n    b0()\n",
+    );
+    e.commit(&src, "one");
+    e.init(&src);
+    for tool in ["communities", "bridges"] {
+        let one = q(&e, &src, &[tool, "--format", "json"]);
+        let two = q(&e, &src, &[tool, "--format", "json"]);
+        assert_eq!(one.0, 0, "{}", one.2);
+        assert!(one.1.contains("\"working\":\"ignored\""), "{}", one.1);
+        assert_eq!(one.1, two.1);
+    }
+}

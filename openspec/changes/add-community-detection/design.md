@@ -80,7 +80,18 @@ The steps per level:
 2. **Refinement.** For each community `S`, in the order of its lowest vertex, start from singletons. For each vertex `v` of `S` in index order that is still a singleton, and well connected (`2m * w(v, S - v) >= k_v * (Σ_S - k_v)`): consider each refined community `T` in `S` that is well connected (`2m * w(T, S - T) >= Σ_T * (Σ_S - Σ_T)`). Move `v` into the `T` with the highest gain, when that gain is 0 or more. On a tie, take the lowest label.
 3. **Aggregation.** Each refined community becomes one vertex of the next level. The order of the new vertices is the order of their lowest member. Edge weights add up, and internal weight becomes a self-loop. A degree is the sum of the member degrees. The start partition of the next level is the partition of step 1.
 
-The run stops when step 1 leaves each community as one vertex, or after 32 levels. Each move raises an integer quality value that has an upper bound, so step 1 ends.
+A pass stops when step 1 leaves each community as one vertex, or after 32 levels. Each move raises an integer quality value that has an upper bound, so step 1 ends.
+
+**Passes.** One pass does not make the result node-optimal. The paper gives that guarantee only for a run that iterates to a fixed point. So the run repeats the pass:
+
+- The first pass starts at level 0 from singletons.
+- Each next pass starts at level 0 from the final partition of the last pass. The run relabels that partition `0..k` in the order of the lowest vertex of each community.
+- The run stops when a pass returns the same partition, or at the pass cap.
+- The pass cap is `1,200,000 / links`, from 1 to 16, where `links` is the count of input links. One pass costs about 1 second per 600,000 links in a release build. So the cap keeps `detect` inside the D9 budget.
+
+The cap is a pure function of the input, so the passes stay deterministic and integer-only. A graph without structure has no fixed point: the D9 graph still changed after 16 passes, at about 6.5 times the cost of one pass. Known limit: a graph above 600,000 links gets one pass, and a graph of 400,001 to 600,000 links gets two. Such a graph can keep an improving move. The upgrade path is a cheaper later pass that moves only the vertices of changed communities.
+
+When the run reaches a fixed point, no single move of a level-0 vertex raises modularity (test `iterated_run_is_node_optimal`, 300 random planted partitions). The pre-merge review measured the same rule on 3,895 random graphs: one pass left an improving move in 35% of the results, and the iterated run left none, with at most 9 passes.
 
 Discarded:
 - A Leiden crate. No crate that we know of promises the same result on all three targets for one seed. Each one uses `f64` gains, and each one adds a dependency to a shipped binary. The algorithm is about 300 lines.
@@ -129,6 +140,8 @@ pub struct Bridge {
 
 Discarded: a sequence number as the id (`c0`, `c1`). It changes when any community above it changes size.
 
+Known limit of the label rule: one member from another module breaks the common prefix. For example, nine `graph.*` members and one `query.*` member get the fallback name of one function, not `graph`. The iterated run of D3 makes this case less frequent, but does not remove it. A follow-up change can use the longest prefix that at least half of the members share, with the name as the fallback.
+
 ### D5. The bridge rule
 
 A bridge is an input link whose two ends are in two different communities. The order is:
@@ -158,7 +171,7 @@ The resolution of the view, the slot advance, the corrupt-store retry, and the d
 - `on_view` passes `(&Base, &mut Overlay<'_, Txn>, Option<OwnedMutexGuard<()>>)` to `op`. The guard is `None` for other tools and on a memo hit.
 - On the corrupt-slot retry, `on_view` runs the gate step again, because the first `op` call can consume the guard.
 
-`call_once` sets `committed_only` from `COMMITTED_ONLY`. The rule then stays in one owner. Whichever change lands second makes this merge. The owner of `add-multi-repo-graph` must agree on this signature before either change lands.
+`call_once` sets `committed_only` from `COMMITTED_ONLY`. The rule then stays in one owner. This change lands first. So this branch writes the contract into `add-multi-repo-graph` D5: the gate step, the second gate step on the retry, and the guard argument of `op`. `add-multi-repo-graph` implements that contract when it lands. Task 3.1a stays open until the route moves into `on_view`.
 
 Other changes also add `match` arms to `call_once` (`add-work-memory`, `add-ranked-query`). Each arm keys on its own tool name, so the arms do not overlap.
 
@@ -270,6 +283,7 @@ The memo, the gate, the deadline, and the key have a TLA+ model: `design.tla`, w
   - The label of `store.sqlite.open` and `store.sqlite.read` is `store.sqlite`. Members with no common segment get the name of the member with the highest degree.
   - Two communities with the same label get different labels by the suffix rule.
   - A level-2 graph with self-loops: `k_i,C` and `w(v, S - v)` leave out the self-loop, and the result equals a hand-computed partition.
+  - The iterated run of D3: on random planted partitions, no single move of a level-0 vertex raises modularity, and each community is connected.
   - A community of one node has the cohesion 0.
   - An isolated function is not a member.
   - An `IMPORTS` link changes no community.
@@ -336,3 +350,60 @@ An ad-hoc run (scratchpad only) shows that `NoStaleEviction` stays violated with
 **Findings dismissed:** none.
 
 **Cross-change items.** `add-http-mcp-transport` shares one `Session` per project, so the gate is necessary. Whichever change lands second adds `communities`, `get_community`, and `bridges` to `crates/giraph/assets/tools.md`, and the SKILL.md row "parts of the code" of `add-agent-install`.
+
+## Implementation notes
+
+The implementation follows D1 to D12. These notes record the choices that the design did not fix, and one clarification.
+
+- **The level cap (D3).** When the run reaches 32 levels, each aggregate of the last refinement is one community. The start partition of a next level can hold a community that is not connected. A refined aggregate is always connected, so the spec rule "connected communities" holds at the cap too.
+- **The edge strength (D8).** An edge item of `get_community` and of `bridges` also has `strength` (`proven` for `CALLS` and `READS`), by `query::Strength::of`. The field is the same as in the other tools. No other field changes.
+- **The route (D6).** `add-multi-repo-graph` has not landed, so `Server::on_view` does not exist. The committed-only route is in `Server::call_once`. `call_once` takes the key once from `self.base()`, runs the memo step and the gate step before `read_at`, and passes the key to `Server::communities`. The corrupt-store retry of `Server::call` runs `call_once` again, so the gate step runs again (D6). Task 3.1a applies when `add-multi-repo-graph` lands.
+- **The test counter (D7).** `Server` counts the `detect` runs only with the feature `test-seams`. `Session::detect_runs` reads the count.
+- **The skill map (task 4.2).** The skill of `add-agent-install` includes `crates/giraph/assets/tools.md`. So the lines of `communities`, `get_community`, and `bridges` in that file are also the rows of the skill. The `communities` line answers "what are the parts of the code?".
+- **No store table (D7).** The server keeps the memo in memory only, as D7 says.
+
+## D9 measurement
+
+The corpus `bench-python-corpus` is not in this checkout. So the measurement uses the synthetic graph of `add-hub-and-cycle-analysis` (its D8): 200,000 `Function` nodes and 600,000 `CALLS` links. The ignored test `d9_measure` in `graph/community/tests.rs` runs `detect` on a release build (`cargo test --release -p giraph --lib d9_measure -- --ignored --nocapture`).
+
+| Measurement | Result | Line |
+|---|---|---|
+| `detect`, 200,000 nodes, 600,000 links | 1.15 s (26 communities, 270,270 bridges) | — |
+| `Projection::new` on the same graph (`add-hub-and-cycle-analysis` D8) | 0.41 s | — |
+| Load and `detect` together, without the store read | about 1.6 s | at most 3 s: holds |
+| Cold `giraph q communities`, a clone of this repository (13,606 nodes, 60,954 edges, `sqlite:`, warm slot) | 0.16 s for the whole process | — |
+| Cold `giraph q bridges`, the same clone | 0.16 s for the whole process | — |
+
+The synthetic graph has no structure, so `detect` makes many passes and gives many bridges. A real graph has fewer bridges. Two `giraph q communities` processes on the clone gave byte-identical output.
+
+**Re-measure after the pre-merge review (the passes of D3).** The same command, on a machine with a load average of about 9 (other builds ran at the same time):
+
+| Measurement | Result |
+|---|---|
+| 16 passes, no fixed point (no pass cap) | 31.4 s and 45.1 s in two runs; pass 1 took 6.9 s, the 15 later passes 0.23 to 0.77 times pass 1 |
+| The pass cap of D3 (2 passes at 600,000 links), 20 communities, 226,558 bridges | 9.3 s |
+| The cap, scaled to an idle machine by pass 1 (6.9 s loaded, 1.15 s idle) | about 1.6 to 2.0 s |
+| Load and `detect` together, scaled, without the store read | about 2.0 to 2.4 s: holds, with less margin |
+
+These numbers come from a loaded machine. Measure again on an idle machine with task 5.4. The design state of D9 is `NEEDS_MEASUREMENT` for the load line and for the idle time of the pass cap.
+
+The store read of the loader is not in the numbers for 200,000 nodes. On the clone, the whole cold process takes 0.16 s, far below the load line (6 s, 1/10 of `DEADLINE`). The design state of D9 is measured for the synthetic graph and the giraph repository. Measure the store read again on `bench-python-corpus` when that corpus is in the checkout. Use the upgrade path of D7 when the load line fails there.
+
+## Pre-merge review
+
+The pre-merge review of the branch `gf/add-community-detection` ran on 2026-11-18. Each finding has an outcome below.
+
+**Fixed:**
+
+- One Leiden pass is not node-optimal (major). `leiden` now repeats the pass from the last partition until the partition stops changing (D3). A test-first case, `iterated_run_is_node_optimal`, failed on one pass and passes now. The golden fixture now gives the six planted modules with the labels `graph`, `query`, `serve`, `store`, `sync`, and `watch`. The labels `f5` and `f7` are gone. The D9 re-measure showed that a graph without structure runs all 16 passes, at about 6.5 times the cost of one pass. So D3 adds a pass cap of `1,200,000 / links`, from 1 to 16. D3 records this cap and its limit for large graphs.
+- The `on_view` contract (major). This branch amends `add-multi-repo-graph` D5. The amendment adds the gate step before `read_at`, and runs it again on the corrupt-slot retry. It also passes `Option<OwnedMutexGuard<()>>` to `op` for each attempt. D6 records that this change lands first. Task 3.1a is open again until the route moves into `on_view`.
+- The working-overlay test (minor). `community_tools` now writes the working delta first. Then a fresh server with a cold memo runs `communities`, and another fresh server runs `bridges`. Each result equals the result of a server without the delta, and `bridges` gives one bridge. `hubs` shows `applied`, so the delta is valid.
+- The self-loop test (minor). `self_loops_count_in_the_degree_only` now builds a level 2 with `aggregate`. It checks that `adj` holds no self-loop and that `deg` is the member degree sum. It then runs `local_moving` and `refine` against a hand-computed result. A self-loop in `k_i,C` would give `[0, 0]`, not `[1, 1]`.
+- The dead `Target::Name` arms (minor). `Bridge::to` gives the node end of the bridge edge. The `bridges` tool uses it and has no `Target::Name` arm.
+
+**Recorded, not changed in this merge:**
+
+- The label rule (minor). D4 records the known limit: one member from another module breaks the common prefix. A follow-up change can use the longest prefix that at least half of the members share.
+- The D9 load line (minor). D9 stays partly `NEEDS_MEASUREMENT`. Task 5.4 measures the store read on `bench-python-corpus` with `sqlite:` and Postgres before the upgrade-path decision of D7 closes. The same task measures the pass cap again on an idle machine.
+
+**Dismissed:** none.

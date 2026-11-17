@@ -190,6 +190,8 @@ fn tools_change_nothing_in_the_graph_repository() {
             ("file_graph", json!({"path": "a.py"})),
             ("hubs", json!({})),
             ("cycles", json!({"level": "symbol"})),
+            ("communities", json!({})),
+            ("bridges", json!({})),
             ("commit_changes", json!({"rev": "HEAD"})),
             ("history", json!({"name": "f"})),
         ] {
@@ -2135,5 +2137,150 @@ fn record_finding_needs_local_writes() {
         assert_eq!(err.0, "unknown tool record_finding");
         assert!(!findings_file(&src).exists());
         s.close().await;
+    });
+}
+
+/// Two groups of four functions that call inside their group, and one call
+/// `a3 -> b0` between them (add-community-detection test plan).
+fn two_groups(e: &Env) -> (PathBuf, PathBuf) {
+    repo_with(
+        e,
+        &[
+            (
+                "alpha.py",
+                "from beta import b0\n\ndef a0():\n    a1()\n    a2()\n\ndef a1():\n    a2()\n    a3()\n\ndef a2():\n    a3()\n    a0()\n\ndef a3():\n    a0()\n    b0()\n",
+            ),
+            (
+                "beta.py",
+                "def b0():\n    b1()\n    b2()\n\ndef b1():\n    b2()\n    b3()\n\ndef b2():\n    b3()\n    b0()\n\ndef b3():\n    b0()\n",
+            ),
+        ],
+    )
+}
+
+/// add-community-detection spec scenarios "List communities", "Bridge
+/// edge", "Unknown community", and "Committed-only tool"; the same bytes
+/// on `memory:` and `sqlite:`.
+#[test]
+fn community_tools() {
+    use giraph::graph::model::{Edge, EdgeKind, NodeId, Records, Target};
+    let e = Env::new();
+    let (src, graph) = two_groups(&e);
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    for url in stores(&e) {
+        rt().block_on(async {
+            let s = serve::open(&src, Some(&url)).await.unwrap();
+            let list = call(&s, "communities", json!({})).await;
+            assert_eq!(list["view"]["working"], json!("ignored"), "{list}");
+            assert_eq!(list["total"], json!(2), "{list}");
+            let items = list["communities"]["items"].as_array().unwrap();
+            let labels: BTreeSet<&str> = items.iter().map(|c| c["label"].as_str().unwrap()).collect();
+            assert_eq!(labels, BTreeSet::from(["alpha", "beta"]), "{list}");
+            for c in items {
+                assert_eq!(c["size"], json!(4), "{list}");
+                assert!(c["cohesion"].as_f64().unwrap() > 0.0, "{list}");
+            }
+            let id_of_label = |l: &str| {
+                items.iter().find(|c| c["label"] == json!(l)).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let (alpha, beta) = (id_of_label("alpha"), id_of_label("beta"));
+            let b = call(&s, "bridges", json!({})).await;
+            let bs = b["bridges"]["items"].as_array().unwrap();
+            assert_eq!(bs.len(), 1, "{b}");
+            assert_eq!(bs[0]["from"]["name"], json!("a3"), "{b}");
+            assert_eq!(bs[0]["to"]["name"], json!("b0"), "{b}");
+            assert_eq!(bs[0]["kind"], json!("CALLS"));
+            assert_eq!(bs[0]["strength"], json!("proven"));
+            assert_eq!(bs[0]["from_community"], json!(alpha));
+            assert_eq!(bs[0]["to_community"], json!(beta));
+            assert_eq!(
+                (bs[0]["pair_edges"].clone(), bs[0]["score"].clone()),
+                (json!(1), json!(16))
+            );
+            let one = call(&s, "get_community", json!({"id": alpha, "limit": 2})).await;
+            assert_eq!(one["label"], json!("alpha"));
+            assert_eq!(one["members"]["items"].as_array().unwrap().len(), 2, "{one}");
+            assert_eq!(one["members"]["truncated"], json!(true));
+            assert_eq!(one["edges"]["items"][0]["kind"], json!("CALLS"), "{one}");
+            assert_eq!(one["view"]["working"], json!("ignored"));
+            for bad in [beta.replace(|c: char| c != '0', "0"), "zz".to_owned()] {
+                let err = s.call("get_community", &obj(json!({"id": bad}))).await.unwrap_err();
+                assert_eq!(err.0, format!("unknown community {bad}"));
+            }
+            let strip = |v: &Value| {
+                let mut v = v.clone();
+                v.as_object_mut().map(|m| m.remove("view"));
+                serde_json::to_vec(&v).unwrap()
+            };
+            seen.push([strip(&list), strip(&b), strip(&one)].concat());
+            s.close().await;
+        });
+    }
+    assert_eq!(seen[0], seen[1], "memory and sqlite give the same bytes");
+
+    // A working delta that adds b1 -> a1, a second bridge if it applied.
+    // Each tool runs first on a fresh server, so its memo is cold: the
+    // result comes from the committed graph, not from an earlier memo fill.
+    let head = e.git(&src, &["rev-parse", "HEAD"]);
+    let g = e.tag(&graph, &head).unwrap();
+    let _w = FakeWatcher::start(&src);
+    let path = graph.join("deltas/WORKING.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let id = |n: &'static str| {
+            let s = &s;
+            async move { NodeId::parse(&id_of(s, n).await.unwrap()).unwrap() }
+        };
+        let mut r = Records::default();
+        r.add_edges.insert(Edge {
+            kind: EdgeKind::Calls,
+            from: id("b1").await,
+            to: Target::Node(id("a1").await),
+        });
+        let list = call(&s, "communities", json!({})).await;
+        let b = call(&s, "bridges", json!({})).await;
+        s.close().await;
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        for (tool, key, cold) in [("communities", "communities", &list), ("bridges", "bridges", &b)] {
+            let s = serve::open(&src, Some("memory:")).await.unwrap();
+            let got = call(&s, tool, json!({})).await;
+            assert_eq!(got["view"]["working"], json!("ignored"), "{got}");
+            assert_eq!(got[key], cold[key], "{tool} equals a cold server without the delta");
+            if tool == "bridges" {
+                assert_eq!(got["bridges"]["items"].as_array().unwrap().len(), 1, "{got}");
+                let hubs = call(&s, "hubs", json!({})).await;
+                assert_eq!(hubs["view"]["working"], json!("applied"), "{hubs}");
+            }
+            s.close().await;
+        }
+    });
+}
+
+/// D7: three parallel cold calls run `detect` once, and a later call runs
+/// none.
+#[test]
+fn parallel_cold_calls_detect_once() {
+    let e = Env::new();
+    let (src, _graph) = two_groups(&e);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let first = id_of(&s, "a0").await.unwrap();
+        assert_eq!(s.detect_runs(), 0);
+        // the id of a community is its lowest member id; any member id is
+        // a valid tool argument here, a known or an unknown community
+        let one = obj(json!({"id": first}));
+        let (_, _, c) = tokio::join!(
+            call(&s, "communities", json!({})),
+            call(&s, "bridges", json!({})),
+            s.call("get_community", &one),
+        );
+        let _ = c;
+        assert_eq!(s.detect_runs(), 1);
+        call(&s, "communities", json!({})).await;
+        assert_eq!(s.detect_runs(), 1);
     });
 }

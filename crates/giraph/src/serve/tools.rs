@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::findings;
 use crate::graph::analysis::{Direction, HUB_DEFAULT_KINDS, Level};
 use crate::graph::changes::{FileChanges, Status};
+use crate::graph::community::Communities;
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Target};
 use crate::history::{self, CommitChanges};
 use crate::query::analysis;
@@ -144,6 +145,21 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
             ),
         ),
         (
+            COMMUNITIES,
+            "The parts of the code: communities of Class, Function, Method, and Variable nodes that link more inside than outside, by proven CALLS, INHERITS, IMPLEMENTS, and READS edges (resolved, between two different nodes). The same graph commit always gives the same communities. A node with none of these edges is in no community. Items: {id, label, size, cohesion}, largest first, then by id. id: the lowest node id of the members. label: the longest common prefix of whole . segments of the member qns, else the name of the member with the most edges; equal labels get \" (<name>)\" of that member. cohesion: the share of ordered member pairs with an edge, 3 decimals. total: the number of communities. From the committed graph only: view.working is ignored. Then: get_community for the members, bridges for the links between parts.",
+            obj(json!({"limit": limit}), &[]),
+        ),
+        (
+            GET_COMMUNITY,
+            "One community of communities by its id: id, label, size, cohesion, members [{id, name, kind, file}] (most internal edges first, then by id), and edges [{kind, from, to, strength}] (the edges inside the community, in edge order). limit: the size of each list. An id that names no community is an error. From the committed graph only.",
+            obj(json!({"id": id, "limit": limit}), &["id"]),
+        ),
+        (
+            BRIDGES,
+            "The edges between two communities of communities: {kind, strength, from: {id, name, file}, to: {id, name, file}, from_community, to_community, pair_edges, score}. pair_edges: the number of edges between the same two communities, in either direction; score: the product of the two community sizes. Order: pair_edges, lowest first (a single link between two parts is the most surprising), then score, highest first, then the edge. From the committed graph only.",
+            obj(json!({"limit": limit}), &[]),
+        ),
+        (
             COMMIT_CHANGES,
             "What one commit changed, by name, grouped by file: the change from its base (the nearest first-parent ancestor with a graph commit; for a merge, the first parent) to the commit. Each file entry has added, changed, and removed lists of {name, kind, qn?, sig?} (qn: the name inside the file, only when it differs from name; sig: only to tell overloads apart), moved (the count of nodes whose only change is their line span), and status added or removed for a new or deleted file. rev: any revision, such as a short sha. path: only files whose path starts with it. limit: the number of file entries. No view block: history does not depend on HEAD.",
             obj(
@@ -246,6 +262,81 @@ pub async fn query_tool<R: GraphRead>(r: &mut R, ask: &ranked::Ask, extra: &[Nod
 
 /// The branch tool (add-branch-impact-tool), run apart like `commit_changes`.
 pub const BRANCH_IMPACT: &str = "branch_impact";
+pub const COMMUNITIES: &str = "communities";
+pub const GET_COMMUNITY: &str = "get_community";
+pub const BRIDGES: &str = "bridges";
+/// The tools that answer from the committed graph only, with `view.working`
+/// `ignored` (add-community-detection D6). add-orientation-report adds
+/// `graph_report`.
+pub const COMMITTED_ONLY: [&str; 3] = [COMMUNITIES, GET_COMMUNITY, BRIDGES];
+
+/// `communities`, `get_community`, and `bridges` (add-community-detection
+/// D8) over the memo value `c`; `r` gives the node rows of the page.
+pub async fn community_call<R: GraphRead>(
+    r: &mut R,
+    c: &Communities,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    let limit = query::clamp_limit(usize_arg(args, "limit")?);
+    let rows = async |r: &mut R, ids: Vec<NodeId>| -> Result<BTreeMap<NodeId, Node>> {
+        Ok(r.nodes(&ids).await?.into_iter().map(|n| (n.id, n)).collect())
+    };
+    match name {
+        COMMUNITIES => {
+            let items: Vec<Value> = c
+                .list
+                .iter()
+                .take(limit)
+                .map(|k| json!({"id": k.id.to_string(), "label": k.label, "size": k.members.len(), "cohesion": k.cohesion}))
+                .collect();
+            Ok(json!({"communities": {"items": items, "truncated": c.list.len() > limit}, "total": c.list.len()}))
+        }
+        GET_COMMUNITY => {
+            let s = need(args, "id")?;
+            let k = NodeId::parse(&s)
+                .and_then(|id| c.get(&id))
+                .ok_or_else(|| ToolError(format!("unknown community {s}")))?;
+            let ids: Vec<NodeId> = k.members.iter().take(limit).copied().collect();
+            let nodes = rows(r, ids.clone()).await?;
+            let members: Vec<Value> = ids
+                .iter()
+                .filter_map(|id| nodes.get(id))
+                .map(|n| json!({"id": n.id.to_string(), "name": n.name, "kind": n.kind.as_str(), "file": n.file}))
+                .collect();
+            let edges: Vec<Value> = k.internal_edges.iter().take(limit).map(edge_json).collect();
+            Ok(json!({
+                "id": k.id.to_string(), "label": k.label, "size": k.members.len(), "cohesion": k.cohesion,
+                "members": {"items": members, "truncated": k.members.len() > limit},
+                "edges": {"items": edges, "truncated": k.internal_edges.len() > limit},
+            }))
+        }
+        BRIDGES => {
+            let page = &c.bridges[..c.bridges.len().min(limit)];
+            // `Bridge::to` is the node end of `Bridge::edge` (D2 inputs are
+            // node-to-node links).
+            let ids: Vec<NodeId> = page.iter().flat_map(|b| [b.edge.from, b.to()]).collect();
+            let nodes = rows(r, ids).await?;
+            let end = |id: &NodeId| nodes.get(id).map_or(Value::Null, member_json);
+            let items: Vec<Value> = page
+                .iter()
+                .map(|b| {
+                    let mut v = json!({"kind": b.edge.kind.as_str(), "from": end(&b.edge.from),
+                                       "to": end(&b.to()),
+                                       "from_community": b.from_community.to_string(),
+                                       "to_community": b.to_community.to_string(),
+                                       "pair_edges": b.pair_edges, "score": b.score});
+                    if let Some(s) = Strength::of(b.edge.kind) {
+                        v["strength"] = json!(s.as_str());
+                    }
+                    v
+                })
+                .collect();
+            Ok(json!({"bridges": {"items": items, "truncated": c.bridges.len() > limit}}))
+        }
+        other => Err(ToolError(format!("unknown tool {other}"))),
+    }
+}
 
 /// `(base, head, depth, shape, limit)` of a `branch_impact` call (D6).
 pub fn branch_args(args: &Map<String, Value>) -> Result<(String, String, Option<usize>, BranchShape, usize)> {

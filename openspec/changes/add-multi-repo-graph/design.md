@@ -188,13 +188,33 @@ pub struct ViewCtx<'a> {
 async fn on_view<T>(
     &self,
     opts: ViewOpts,
-    op: impl AsyncFn(&mut Overlay<'_, Txn>, &ViewCtx<'_>) -> Result<T, ToolError>,
+    // The guard: see "The guard argument" below.
+    op: impl AsyncFn(&mut Overlay<'_, Txn>, &ViewCtx<'_>, Option<OwnedMutexGuard<()>>)
+        -> Result<T, ToolError>,
 ) -> Result<(T, Value /* view block */), ToolError>;
 ```
 
-`on_view` owns the view resolution, the advance, the working overlay, the validator, the retry after a `CORRUPT` store error, and the view block. `graph_status` reads `fold_fp` and `fallback` from `ViewCtx`. `semantic_search` reads `base.graph_rev` and the applied records from `ViewCtx`. `call_once` becomes `on_view(opts, |o, ctx| tools::call(o, ctx, name, args))`, and it then adds the view block and runs `tools::cap` as today. The fan-out of D6 and D7 calls `on_view` with other operations. Thus each per-repository phase gets the same pipeline, the same working rule, and the same corrupt-slot retry. No caller copies them.
+`on_view` owns the view resolution, the advance, the working overlay, the validator, the retry after a `CORRUPT` store error, and the view block. `graph_status` reads `fold_fp` and `fallback` from `ViewCtx`. `semantic_search` reads `base.graph_rev` and the applied records from `ViewCtx`. `call_once` becomes `on_view(opts, |o, ctx, guard| tools::call(o, ctx, guard, name, args))`, and it then adds the view block and runs `tools::cap` as today. The fan-out of D6 and D7 calls `on_view` with other operations. Thus each per-repository phase gets the same pipeline, the same working rule, and the same corrupt-slot retry. No caller copies them.
 
-With `committed_only: true`, `on_view` does not read `WORKING.jsonl`, and `view.working` gets the value that `add-community-detection` D6 defines. This change has no caller with `committed_only: true`; it only gives the switch.
+With `committed_only: true`, `on_view` does not read `WORKING.jsonl`, and `view.working` gets the value that `add-community-detection` D6 defines. `add-community-detection` lands first and has the caller with `committed_only: true` (`communities`, `get_community`, `bridges`).
+
+**The gate step of `committed_only`** (`add-community-detection` D6 and D7, `design_gate.cfg`). When `committed_only` is true, `on_view` runs these steps for each attempt:
+
+1. `self.base()` gives `base`. The memo key is `base.graph_rev`, captured once for the attempt.
+2. When the memo holds the key, the attempt takes no gate.
+3. Else the attempt takes an owned guard with `gate.clone().lock_owned()`, then reads the memo again. A hit drops the guard.
+4. Then `read_at`. The gate step comes before `read_at`, so an attempt that waits for the gate holds no reader connection.
+
+The corrupt-slot retry runs all four steps again, because the first `op` call can consume the guard. Without this step, a move of the route into `on_view` brings back the duplicate `detect` (`NoDuplicateCompute`) or the pool pressure of a gate after `read_at`.
+
+**The guard argument.** The signature of `op` with the guard is:
+
+```rust
+op: impl AsyncFn(&mut Overlay<'_, Txn>, &ViewCtx<'_>, Option<OwnedMutexGuard<()>>)
+    -> Result<T, ToolError>,
+```
+
+`on_view` passes the guard by value for each attempt, because `op` moves it into `spawn_blocking`. The guard is `None` when `committed_only` is false and on a memo hit. `ViewCtx::base` gives the op the key that `read_at` pinned, so the op does not call `self.base()` again (`design_keybug.cfg`).
 
 `op` is `AsyncFn`, not `AsyncFnOnce`, because the corrupt-slot retry runs it a second time. The workspace edition is 2024 with `rust-version` 1.99, so async closures are available.
 

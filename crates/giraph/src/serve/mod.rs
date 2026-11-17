@@ -26,8 +26,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Map, Value, json};
 
 use crate::findings::{self, Finding, Outcome};
+use crate::graph::analysis::Projection;
 use crate::graph::build::fingerprint;
 use crate::graph::cache::FoldCache;
+use crate::graph::community::{self, Communities};
 use crate::graph::model::{NodeId, Records, hex16};
 use crate::query::overlay::Overlay;
 use crate::read::{Error as ReadError, GraphRead};
@@ -86,10 +88,31 @@ pub struct Server {
     apart: Arc<Mutex<FoldCache>>,
     /// Serializes the slot advance in this process (D15).
     advance: tokio::sync::Mutex<()>,
+    /// The communities of one graph commit (add-community-detection D7).
+    /// add-orientation-report adds its page.
+    memo: Arc<Mutex<Option<Memo>>>,
+    /// The compute gate: at most one `detect` per server at a time (D7).
+    gate: Arc<tokio::sync::Mutex<()>>,
+    /// Test seam: the count of `detect` runs (add-community-detection test plan).
+    #[cfg(feature = "test-seams")]
+    detects: Arc<std::sync::atomic::AtomicU64>,
     /// The tool `semantic_search`, when a vector URL resolves
     /// (add-embedding-store D12).
     #[cfg(feature = "embed")]
     semantic: Option<semantic::Tool>,
+}
+
+/// One memo entry: the graph commit that `read_at` pinned, and its value.
+struct Memo {
+    key: String,
+    communities: Arc<Communities>,
+}
+
+/// The memo step of a committed-only call (add-community-detection D7
+/// steps 2 and 3): a hit, or a miss that holds the compute gate.
+enum Known {
+    Hit(Arc<Communities>),
+    Miss(tokio::sync::OwnedMutexGuard<()>),
 }
 
 /// Sets its flag when the future of a tool call drops: at the deadline, at a
@@ -295,6 +318,10 @@ impl Server {
             folds: Arc::default(),
             apart: Arc::default(),
             advance: tokio::sync::Mutex::new(()),
+            memo: Arc::default(),
+            gate: Arc::default(),
+            #[cfg(feature = "test-seams")]
+            detects: Arc::default(),
             #[cfg(feature = "embed")]
             semantic,
         };
@@ -358,6 +385,51 @@ impl Server {
         })
         .await
         .unwrap_or_else(|e| Err(Skip::ProbeError(e.to_string())))
+    }
+
+    /// The memo value of graph commit `key`.
+    fn memo_get(&self, key: &str) -> Option<Arc<Communities>> {
+        let m = self.memo.lock().unwrap_or_else(PoisonError::into_inner);
+        m.as_ref().filter(|m| m.key == key).map(|m| m.communities.clone())
+    }
+
+    /// D7 steps 2 and 3: a hit takes no gate; a miss takes the gate, then
+    /// reads the memo again, so a call that waited reads the hit.
+    async fn memo_or_gate(&self, key: &str) -> Known {
+        if let Some(c) = self.memo_get(key) {
+            return Known::Hit(c);
+        }
+        let gate = self.gate.clone().lock_owned().await;
+        match self.memo_get(key) {
+            Some(c) => Known::Hit(c),
+            None => Known::Miss(gate),
+        }
+    }
+
+    /// The miss path (D7 step 6). The guard moves into the blocking task, so
+    /// a deadline during `detect` does not open the gate, and the task still
+    /// writes the memo under `key`. The task returns the guard with the value.
+    async fn communities(
+        &self,
+        key: &str,
+        proj: Arc<Projection>,
+        gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<(Arc<Communities>, tokio::sync::OwnedMutexGuard<()>), ToolError> {
+        let (memo, key) = (self.memo.clone(), key.to_owned());
+        #[cfg(feature = "test-seams")]
+        let runs = self.detects.clone();
+        tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "test-seams")]
+            runs.fetch_add(1, Ordering::Relaxed);
+            let c = Arc::new(community::detect(&proj));
+            *memo.lock().unwrap_or_else(PoisonError::into_inner) = Some(Memo {
+                key,
+                communities: c.clone(),
+            });
+            (c, gate)
+        })
+        .await
+        .map_err(blocking_err)
     }
 
     /// The `view` block: every field for `graph_status`, else the compact
@@ -565,7 +637,16 @@ impl Server {
         if let Some(ms) = std::env::var("GIRAPH_MCP_BLOCK_MS").ok().and_then(|v| v.parse().ok()) {
             let _ = tokio::task::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
         }
+        // add-community-detection D6, D7: a committed-only tool gets no
+        // working overlay. The key is the graph commit that `read_at` pins,
+        // taken once; the gate comes before `read_at`, so a call that waits
+        // holds no reader connection.
+        let committed = tools::COMMITTED_ONLY.contains(&name);
         let base = self.base().await?;
+        let known = match committed {
+            true => Some(self.memo_or_gate(&base.graph_rev).await),
+            false => None,
+        };
         let mut txn = advance::read_at(
             &self.store,
             &self.slot,
@@ -580,14 +661,17 @@ impl Server {
             e => ToolError(e.to_string()),
         })?;
         let fold_fp = txn.rev().map(|r| r.fingerprint);
-        let (w, mut working) = match self.working(&base).await {
-            Ok(records) => ((*records).clone(), "applied".to_owned()),
-            Err(skip) => {
-                if let Skip::ProbeError(e) | Skip::Invalid(e) = &skip {
-                    log(format_args!("WORKING.jsonl not applied ({}): {e}", skip.as_str()));
+        let (w, mut working) = match committed {
+            true => (Records::default(), "ignored".to_owned()),
+            false => match self.working(&base).await {
+                Ok(records) => ((*records).clone(), "applied".to_owned()),
+                Err(skip) => {
+                    if let Skip::ProbeError(e) | Skip::Invalid(e) = &skip {
+                        log(format_args!("WORKING.jsonl not applied ({}): {e}", skip.as_str()));
+                    }
+                    (Records::default(), skip.as_str().to_owned())
                 }
-                (Records::default(), skip.as_str().to_owned())
-            }
+            },
         };
         // The working delta of `semantic_search` (add-embedding-store D11
         // step 5), also for the meaning seeds of `query` (add-ranked-query D8).
@@ -608,6 +692,15 @@ impl Server {
         };
         let mut out = if name == tools::RECORD_FINDING {
             record_finding(&mut overlay, args, &base).await?
+        } else if let Some(known) = known {
+            let c = match known {
+                Known::Hit(c) => c,
+                Known::Miss(gate) => {
+                    let proj = Arc::new(crate::query::analysis::load(&mut overlay).await?);
+                    self.communities(&base.graph_rev, proj, gate).await?.0
+                }
+            };
+            tools::community_call(&mut overlay, &c, name, args).await?
         } else if name == tools::FINDINGS {
             self.findings(&mut overlay, args).await?
         } else if name == "graph_status" {
@@ -829,6 +922,12 @@ impl Session {
             ))
         })
         .map_err(ToolError)
+    }
+
+    /// Test seam: the count of `detect` runs of the open server.
+    #[cfg(feature = "test-seams")]
+    pub fn detect_runs(&self) -> u64 {
+        self.server.get().map_or(0, |s| s.detects.load(Ordering::Relaxed))
     }
 
     /// Closes the store of the open server; a closed session has none.

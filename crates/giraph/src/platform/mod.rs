@@ -20,6 +20,7 @@
 //!   git runner.
 //! - [`private_dir`], [`open_private`], [`check_owned_file`]: the state
 //!   directory and the index store directory (D7).
+//! - [`write_atomic`]: a file write that leaves no partial file (add-graph-exports D6).
 //! - [`file_id`], [`file_id_nofollow`], [`rename_noreplace`], [`unlink`],
 //!   [`set_executable`], [`canonical`], and `peak_rss` (feature `embed`).
 
@@ -36,7 +37,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-use std::io;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -67,5 +68,87 @@ fn serve_stop(
                 std::thread::sleep(backoff);
             }
         }
+    }
+}
+
+/// Write `dest` through a unique `<dest>.giraph-tmp.<pid>.<n>` in the same
+/// directory, then rename it over `dest`. The temporary file is created with
+/// `create_new` (O_EXCL), so a planted symlink is never followed and two runs
+/// never share an inode. A failed write removes the temporary file and leaves
+/// `dest` as it was (add-graph-exports D6; shared with add-agent-install D6).
+pub fn write_atomic(dest: &std::path::Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let (tmp, file) = loop {
+        let mut name = dest.as_os_str().to_owned();
+        name.push(format!(
+            ".giraph-tmp.{}.{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = std::path::PathBuf::from(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let res = (|| {
+        let mut f = std::io::BufWriter::new(file);
+        fill(&mut f)?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(&tmp, dest)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+#[cfg(test)]
+mod write_atomic_tests {
+    use super::*;
+
+    #[test]
+    fn replaces_whole_or_not_at_all() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("out.txt");
+        write_atomic(&f, |w| w.write_all(b"one")).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"one");
+        let err = write_atomic(&f, |w| {
+            w.write_all(b"par")?;
+            Err(io::Error::other("boom"))
+        });
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"one");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "no temporary file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planted_symlink_at_a_temp_name_is_not_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let victim = d.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        let f = d.path().join("out.txt");
+        // The old fixed name; a unique name must not collide with it.
+        std::os::unix::fs::symlink(&victim, d.path().join("out.txt.giraph-tmp")).unwrap();
+        write_atomic(&f, |w| w.write_all(b"new")).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+    }
+
+    #[test]
+    fn two_fills_to_one_dest_leave_one_whole_output() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("out.txt");
+        let (a, b) = (vec![b'a'; 1 << 20], vec![b'b'; 1 << 20]);
+        std::thread::scope(|s| {
+            s.spawn(|| write_atomic(&f, |w| w.write_all(&a)).unwrap());
+            s.spawn(|| write_atomic(&f, |w| w.write_all(&b)).unwrap());
+        });
+        let got = std::fs::read(&f).unwrap();
+        assert!(got == a || got == b, "mixed output");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "no temporary file");
     }
 }

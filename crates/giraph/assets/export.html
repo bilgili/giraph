@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>giraph graph</title>
+<style>
+:root{--bg:#fff;--fg:#1b1f24;--mut:#6a737d;--line:#d0d7de;--acc:#0969da;--node:#4c8bf5;--sel:#d1242f}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#8b949e;--line:#30363d;--acc:#58a6ff;--node:#4c8bf5;--sel:#ff7b72}}
+*{box-sizing:border-box}
+body{margin:0;display:flex;height:100vh;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
+#side{width:340px;max-width:45vw;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px;gap:8px;overflow:hidden}
+#main{flex:1;position:relative;min-width:0}
+canvas{width:100%;height:100%;display:block}
+input,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:4px 8px}
+button{cursor:pointer}
+#hits{max-height:30%;overflow:auto;display:flex;flex-direction:column;gap:2px}
+#hits button{text-align:left;border:0;padding:2px 4px}
+#panel{overflow:auto;flex:1;word-break:break-all}
+#panel dt{color:var(--mut);font-size:12px;margin-top:6px}
+#panel dd{margin:0}
+.mut{color:var(--mut);font-size:12px}
+#bar{position:absolute;top:8px;left:8px;display:flex;gap:8px;align-items:center}
+#note{background:var(--bg);padding:2px 6px;border-radius:4px}
+.edge{display:block;width:100%;text-align:left;border:0;padding:1px 0}
+</style>
+</head>
+<body>
+<div id="side">
+<strong>giraph graph</strong>
+<div class="mut" id="meta"></div>
+<input id="q" type="search" placeholder="Search name or qualified name" autocomplete="off">
+<div id="hits"></div>
+<div id="panel"><span class="mut">Click a node to see its fields and edges.</span></div>
+<div class="mut">Solid line: proven. Dashed line: unproven. Thin grey line: no strength.</div>
+</div>
+<div id="main">
+<canvas id="cv"></canvas>
+<div id="bar"><button id="back" hidden>Back to folders</button><span id="note" class="mut"></span></div>
+</div>
+<script id="giraph-data" type="application/json">__GIRAPH_DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("giraph-data").textContent);
+const $ = (id) => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d");
+const STRENGTH = ["unproven", "proven", "no strength"];
+const nodeOf = (i) => { const n = D.nodes[i]; return { id: n[0], kind: D.kinds[n[1]], name: n[2], qn: n[3], file: n[4], s: n[5], e: n[6], folder: n[7] }; };
+const adj = D.nodes.map(() => []);
+D.edges.forEach((e, k) => { adj[e[0]].push(k); if (e[1] !== e[0]) adj[e[1]].push(k); });
+let G = { n: [], e: [] }, open = -1, sel = -1, view = { x: 0, y: 0, k: 1 }, raf = 0, alpha = 0;
+
+// A seeded generator: the same page gives the same first picture.
+function rng(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+function build() {
+  const n = [], e = [], at = new Map();
+  const add = (o) => { at.set(o.key, n.length); n.push(o); };
+  if (D.view === "folders" && open < 0) {
+    D.folders.forEach((f, i) => add({ key: i, label: f[0] + " (" + f[1] + ")", r: 4 + Math.min(14, Math.sqrt(f[1])), folder: i }));
+    D.folder_edges.forEach((f) => { if (f[0] !== f[1]) e.push([at.get(f[0]), at.get(f[1]), f[2] ? 1 : f[3] ? 0 : 2]); });
+    $("note").textContent = "Folders: " + D.folders.length + ". Click one to open it.";
+  } else if (D.view === "folders") {
+    let total = 0;
+    for (let i = 0; i < D.nodes.length; i++) if (D.nodes[i][7] === open) { total++; if (n.length < D.folder_cap) add({ key: i, label: D.nodes[i][2], r: 5, node: i }); }
+    for (const x of D.edges) if (at.has(x[0]) && at.has(x[1])) e.push([at.get(x[0]), at.get(x[1]), x[3]]);
+    $("note").textContent = D.folders[open][0] + ": " + (total > n.length ? D.folder_cap.toLocaleString("en-US") + " of " + total.toLocaleString("en-US") + "; use --path" : total + " nodes");
+  } else {
+    D.nodes.forEach((x, i) => add({ key: i, label: x[2], r: 5, node: i }));
+    D.edges.forEach((x) => e.push([x[0], x[1], x[3]]));
+    $("note").textContent = D.nodes.length + " nodes";
+  }
+  $("back").hidden = !(D.view === "folders" && open >= 0);
+  const r = rng(1), W = cv.clientWidth || 800, H = cv.clientHeight || 600;
+  n.forEach((o) => { o.x = (r() - 0.5) * W * 0.8; o.y = (r() - 0.5) * H * 0.8; o.vx = 0; o.vy = 0; });
+  G = { n, e };
+  view = { x: W / 2, y: H / 2, k: 1 };
+  alpha = 1; kick();
+}
+
+function step() {
+  const n = G.n, cell = 60, grid = new Map();
+  n.forEach((o, i) => { const c = Math.floor(o.x / cell) + "," + Math.floor(o.y / cell); (grid.get(c) || grid.set(c, []).get(c)).push(i); });
+  n.forEach((o, i) => {
+    const cx = Math.floor(o.x / cell), cy = Math.floor(o.y / cell);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const j of grid.get((cx + a) + "," + (cy + b)) || []) {
+      if (j <= i) continue;
+      const p = n[j]; let dx = o.x - p.x, dy = o.y - p.y, d2 = dx * dx + dy * dy || 0.01;
+      if (d2 > cell * cell) continue;
+      const f = 900 / d2, d = Math.sqrt(d2); dx = dx / d * f; dy = dy / d * f;
+      o.vx += dx; o.vy += dy; p.vx -= dx; p.vy -= dy;
+    }
+    o.vx -= o.x * 0.002; o.vy -= o.y * 0.002;
+  });
+  for (const [a, b] of G.e) {
+    const p = n[a], q = n[b]; if (!p || !q) continue;
+    const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy) || 0.01, f = (d - 50) * 0.02;
+    p.vx += dx / d * f; p.vy += dy / d * f; q.vx -= dx / d * f; q.vy -= dy / d * f;
+  }
+  for (const o of n) { o.x += o.vx * alpha; o.y += o.vy * alpha; o.vx *= 0.6; o.vy *= 0.6; }
+  alpha *= 0.985;
+}
+
+function kick() { if (!raf) raf = requestAnimationFrame(tick); }
+function tick() { raf = 0; if (alpha > 0.02) { step(); } draw(); if (alpha > 0.02) kick(); }
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  const css = getComputedStyle(document.documentElement), col = (v) => css.getPropertyValue(v).trim();
+  ctx.save(); ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
+  for (const [a, b, s] of G.e) {
+    const p = G.n[a], q = G.n[b]; if (!p || !q) continue;
+    ctx.setLineDash(s === 0 ? [4 / view.k, 3 / view.k] : []);
+    ctx.strokeStyle = s === 2 ? col("--line") : col("--fg"); ctx.globalAlpha = s === 2 ? 0.5 : 0.8; ctx.lineWidth = (s === 2 ? 0.6 : 1.2) / view.k;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+  }
+  ctx.setLineDash([]); ctx.globalAlpha = 1;
+  for (const o of G.n) {
+    ctx.fillStyle = o.node === sel ? col("--sel") : col("--node");
+    ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, 6.2832); ctx.fill();
+  }
+  if (view.k > 0.6 || G.n.length < 200) {
+    ctx.fillStyle = col("--fg"); ctx.font = (11 / view.k) + "px system-ui,sans-serif";
+    for (const o of G.n) ctx.fillText(o.label, o.x + o.r + 2, o.y + 3);
+  }
+  ctx.restore();
+}
+
+function pick(px, py) {
+  const x = (px - view.x) / view.k, y = (py - view.y) / view.k; let best = null, bd = Infinity;
+  for (const o of G.n) { const d = Math.hypot(o.x - x, o.y - y); if (d < Math.max(o.r, 6 / view.k) && d < bd) { best = o; bd = d; } }
+  return best;
+}
+
+function field(dl, k, v) { const dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; dl.append(dt, dd); }
+function select(i) {
+  sel = i; const p = $("panel"); p.textContent = ""; if (i < 0) return;
+  const n = nodeOf(i), dl = document.createElement("dl");
+  for (const [k, v] of [["id", n.id], ["kind", n.kind], ["name", n.name], ["qn", n.qn], ["file", n.file], ["span", n.s + "-" + n.e]]) field(dl, k, v);
+  p.append(dl);
+  for (const [title, side] of [["Outgoing", 0], ["Incoming", 1]]) {
+    const h = document.createElement("dt"); h.textContent = title; p.append(h);
+    for (const k of adj[i]) {
+      const e = D.edges[k]; if (e[side] !== i) continue;
+      const o = side === 0 ? e[1] : e[0], b = document.createElement("button");
+      b.className = "edge"; b.textContent = D.edge_kinds[e[2]] + " (" + STRENGTH[e[3]] + ") " + D.nodes[o][3];
+      b.onclick = () => focus(o); p.append(b);
+    }
+  }
+  draw();
+}
+function focus(i) {
+  if (D.view === "folders" && open !== D.nodes[i][7]) { open = D.nodes[i][7]; build(); }
+  select(i);
+}
+
+$("q").addEventListener("input", (ev) => {
+  const t = ev.target.value.toLowerCase(), box = $("hits"); box.textContent = ""; if (!t) return;
+  let c = 0;
+  for (let i = 0; i < D.nodes.length && c < 50; i++) {
+    const n = D.nodes[i]; if (!n[2].toLowerCase().includes(t) && !n[3].toLowerCase().includes(t)) continue;
+    const b = document.createElement("button"); b.textContent = n[3] + " [" + D.kinds[n[1]] + "]"; b.onclick = () => focus(i); box.append(b); c++;
+  }
+});
+$("back").onclick = () => { open = -1; select(-1); build(); };
+let drag = null, moved = false;
+cv.addEventListener("mousedown", (ev) => { drag = [ev.clientX, ev.clientY, view.x, view.y]; moved = false; });
+window.addEventListener("mouseup", () => { drag = null; });
+window.addEventListener("mousemove", (ev) => { if (!drag) return; if (Math.abs(ev.clientX - drag[0]) + Math.abs(ev.clientY - drag[1]) > 3) moved = true; view.x = drag[2] + ev.clientX - drag[0]; view.y = drag[3] + ev.clientY - drag[1]; draw(); });
+cv.addEventListener("wheel", (ev) => { ev.preventDefault(); const r = cv.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top, k = view.k * (ev.deltaY < 0 ? 1.15 : 1 / 1.15); view.x = px - (px - view.x) * k / view.k; view.y = py - (py - view.y) * k / view.k; view.k = k; draw(); }, { passive: false });
+cv.addEventListener("click", (ev) => {
+  if (moved) return; const r = cv.getBoundingClientRect(), o = pick(ev.clientX - r.left, ev.clientY - r.top); if (!o) return;
+  if (o.folder !== undefined) { open = o.folder; select(-1); build(); } else select(o.node);
+});
+window.addEventListener("resize", draw);
+$("meta").textContent = "source " + D.source.slice(0, 12) + ", " + D.nodes.length + " nodes, " + D.edges.length + " edges";
+build();
+</script>
+</body>
+</html>

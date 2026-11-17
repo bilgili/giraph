@@ -97,7 +97,14 @@ impl Strength {
         match kind {
             EdgeKind::Calls | EdgeKind::Reads => Some(Strength::Proven),
             EdgeKind::Usage => Some(Strength::Unproven),
-            _ => None,
+            // No `_` arm (add-graph-exports D3): a new kind must choose here.
+            EdgeKind::Contains
+            | EdgeKind::Defines
+            | EdgeKind::Implements
+            | EdgeKind::Imports
+            | EdgeKind::Inherits
+            | EdgeKind::RenamedFrom
+            | EdgeKind::TypeRef => None,
         }
     }
 }

@@ -271,7 +271,21 @@ fn same_answer_on_both_transports() {
         "{}",
         local[0]
     );
-    assert_eq!(s.rpc("tools/list", json!({}))["result"], local[1]["result"]);
+    // The same tools, except that an HTTP session lists no tool that writes
+    // (D4, add-work-memory D8).
+    let mut want = local[1]["result"].clone();
+    want["tools"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|t| t["name"] != json!("record_finding"));
+    assert_ne!(want, local[1]["result"], "stdio lists record_finding");
+    assert_eq!(s.rpc("tools/list", json!({}))["result"], want);
+    let write = s.rpc(
+        "tools/call",
+        json!({"name": "record_finding", "arguments": {"question": "q", "node_ids": ["0".repeat(32)], "outcome": "useful"}}),
+    );
+    assert_eq!(write["result"]["isError"], json!(true), "{write}");
+    assert!(write.to_string().contains("unknown tool record_finding"), "{write}");
     let remote = s.rpc("tools/call", search);
     assert_eq!(remote["result"]["isError"], json!(false), "{remote}");
     // The text content is the serialized result: byte for byte.

@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
 
-use super::Session;
 use super::tools::{self, ToolError};
+use super::{Session, Writes};
 
 /// The number of resident sessions (D5).
 pub const CAP: usize = 8;
@@ -117,10 +117,15 @@ impl Registry {
         let (path, flag) = (path.clone(), flag.clone());
         // In its own task, as `Session::open`: a deadline or a cancel of this
         // call leaves the open running, and the task holds the lease.
+        // D5 step 3: an HTTP session never writes (add-work-memory D8).
         let session = tokio::spawn(async move {
-            cell.get_or_try_init(|| async { Session::start(&path, flag.as_deref(), None, None).await.map(Arc::new) })
-                .await
-                .cloned()
+            cell.get_or_try_init(|| async {
+                Session::start(&path, flag.as_deref(), None, None, Writes::No)
+                    .await
+                    .map(Arc::new)
+            })
+            .await
+            .cloned()
         })
         .await
         .unwrap_or_else(|e| {

@@ -16,7 +16,7 @@ An MCP (Model Context Protocol) server gives programs and agents queries over th
 - **More than 150 languages.** Tree-sitter grammars parse them. `docs/port-status.md` lists each language.
 - **Calls that an import or a definition proves.** This works for Python, TypeScript, and JavaScript only. A call with no proof is a separate edge kind, so you can tell facts from guesses.
 - **Deterministic output.** The same source commit and the same giraph version give the same bytes. The fold of all deltas equals a full index.
-- **An MCP server with nine tools.** They give search, callers, callees, impact, the graph of one file, the changes of one commit, and the history of one symbol. A build with the feature `embed` adds the tool `semantic_search`.
+- **An MCP server with ten tools.** They give search, callers, callees, impact, the shortest path between two nodes, the graph of one file, the changes of one commit, and the history of one symbol. A build with the feature `embed` adds the tool `semantic_search`.
 - **Search by meaning.** An optional embedding store finds the nodes nearest to a text. It uses SQLite or Postgres. The release packages have default features only, so they lack the commands `embed` and `search`. Build from source with the feature `embed` to get them.
 - **Sharing.** `giraph push` and `giraph fetch` move a graph between clones. Each fetched tag passes a check first.
 - **Hooks and linked worktrees.** Four git hooks keep the graph current. Each linked worktree has its own state.
@@ -308,6 +308,7 @@ The server has these tools:
 | `callers` | The nodes that call a node. `shape: "names"` gives `{kind, id, name, file}` per caller. |
 | `callees` | The nodes that a node calls. `shape: "names"` gives `{kind, id, name, file}` or `{kind, to_name}` per callee. |
 | `impact` | The nodes that reach a node through reverse edges, with their depth. `kinds: ["TYPE_REF"]` with `include_unproven: true` lists the symbols that take, return, or hold a type. `kinds: ["READS"]` with `depth: 1` lists the readers of a Python module-level variable. `shape: "files"` gives one `{file, depth, count}` per affected file; `shape: "names"` gives `{id, name, kind, file, depth}` per node. |
+| `path` | The shortest path between two nodes, by node id: the nodes, the hops with their strength (`proven` or `unproven`), and `weakest`. `include_unproven: true` also steps over `USAGE` edges; `directed: false` also follows edges backward. |
 | `file_graph` | The nodes of a file, their edges, and the edges from other files. `shape: outline` gives the member names by kind with their first lines; `shape: names` gives the members with their ids; `shape: edges` gives the edges with the file at the other end, without the nodes; `edge_kinds` keeps only some edge kinds. |
 | `commit_changes` | What one commit added, changed, and removed, by name and grouped by file. A function that only moved lines is a count, not a change. |
 | `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file, with the subject and the date of each commit. |

@@ -137,6 +137,13 @@ Unit tests in `query/path.rs`, over `&Graph`:
 `path` makes the name rule of `callers` crate-visible. It adds no other shared part. `giraph q path from=<id> to=<id>` works with no extra code (`add-cli-queries`).
 
 
+## Implementation notes
+
+- A path with no hop (`from` equals `to`) has no `weakest`: no hop is proven, so the field stays absent.
+- A tie key also compares the `to_name` of an unproven step, so two `USAGE` steps between the same nodes give the same path on every call.
+- `assets/tools.md` does not exist in the base, so this change adds no line there.
+- The name read of D4 stops at the first spent budget. After that the search makes no unproven step at all, also from the name reads that it cached.
+
 ## Risks / Trade-offs
 
 - [The forward unproven step does one name read per distinct name] → `PATH_NAME_READS` bounds the reads. The store has a name key, so each read is an index lookup.

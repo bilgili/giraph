@@ -8,6 +8,7 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add the MCP tool `path`. It gives the shortest path from the node `from` to the node `to` (node ids): the nodes in path order and the hops with their `strength`, `reverse`, and `to_name`. `weakest` is the weakest strength on the path. The search is breadth first over `CALLS`, `INHERITS`, `IMPLEMENTS`, and `IMPORTS` edges (`kinds` changes that). Among the shortest paths, it picks the one with the fewest unproven hops, and then the lowest node ids, so the same graph gives the same path. `directed: false` also follows edges backward. `include_unproven` also steps over `USAGE` edges by the name rule of `callers`. `max_hops` is 6 by default and 8 at most. The search admits at most 10,000 nodes. When a limit cuts the search, `truncated` is true.
 - Add the Windows target `x86_64-pc-windows-msvc`. The release now has a package `giraph-<version>-x86_64-pc-windows-msvc.tar.gz` with `giraph.exe`. The package needs Windows 10 version 1803 or newer, and Git for Windows 2.31 or newer. The feature `embed` is not available on Windows.
 - Build the Windows package on Linux with `cargo-xwin`. The continuous integration (CI) pipeline runs the unit tests of the `giraph` library under Wine. The smoke test checks the header and the imports of `giraph.exe`, and runs `giraph.exe --version` under Wine.
 - Add `watch.pid` in the state directory. The watcher writes its process id (pid) there after it takes `watch.lock`.

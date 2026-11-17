@@ -276,6 +276,41 @@ fn file_graph_shapes() {
     });
 }
 
+/// `path` over the server (add-shortest-path-tool D10): the hop, the
+/// `view` block, a path that is not there, and the error of an unknown id.
+#[test]
+fn path_tool() {
+    let e = Env::new();
+    let (src, _graph) = source(&e);
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let (m, f) = (id_of(&s, "m").await.unwrap(), id_of(&s, "f").await.unwrap());
+        let v = call(&s, "path", json!({"from": m, "to": f})).await;
+        assert_eq!(
+            (v["found"].clone(), v["length"].clone()),
+            (json!(true), json!(1)),
+            "{v}"
+        );
+        assert_eq!(v["weakest"], json!("proven"));
+        assert_eq!(v["hops"][0]["strength"], json!("proven"));
+        assert_eq!(v["nodes"][0]["name"], json!("m"));
+        assert_eq!(v["nodes"][1]["name"], json!("f"));
+        assert_eq!(v["view"]["exact"], json!(true));
+        let none = call(&s, "path", json!({"from": f, "to": m})).await;
+        assert_eq!((none["found"].clone(), none["hops"].clone()), (json!(false), json!([])));
+        let back = call(&s, "path", json!({"from": f, "to": m, "directed": false})).await;
+        assert_eq!(back["hops"][0]["reverse"], json!(true), "{back}");
+        let err = s
+            .call("path", &obj(json!({"from": m, "to": "ee".repeat(16)})))
+            .await
+            .unwrap_err();
+        assert!(err.0.contains("unknown node"), "{}", err.0);
+        let err = s.call("path", &obj(json!({"from": "zz", "to": f}))).await.unwrap_err();
+        assert!(err.0.contains("from must be 32 lowercase hex"), "{}", err.0);
+        s.close().await;
+    });
+}
+
 /// Spec scenarios "Impact names shape", "Impact default unchanged", and
 /// "Bad impact shape" (`impact-shapes` D2, D3, D6, D7).
 #[test]

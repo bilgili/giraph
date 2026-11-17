@@ -6,6 +6,7 @@
 //! limit cut it: a read asks for `limit + 1` rows and keeps `limit`.
 
 pub mod overlay;
+pub mod path;
 pub mod semantic;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,6 +100,13 @@ impl Strength {
             _ => None,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Strength::Proven => "proven",
+            Strength::Unproven => "unproven",
+        }
+    }
 }
 
 /// One edge with the node at its other end (`None`: a name target or a
@@ -139,7 +147,7 @@ async fn with_nodes<R: GraphRead>(
 
 /// Whether the name target `to` matches the node name `name` (D13): equal,
 /// or ends with `.` + `name`.
-fn name_hit(to: &Target, name: &str) -> bool {
+pub(crate) fn name_hit(to: &Target, name: &str) -> bool {
     matches!(to, Target::Name(n) if n == name || n.strip_suffix(name).is_some_and(|p| p.ends_with('.')))
 }
 
@@ -159,7 +167,7 @@ fn last_name(n: &Node, cross_language: bool) -> LastName {
 /// them by [`last_segment`] and applies the family before the limit; a name
 /// with a `.` has no such segment, so then the read is unlimited and the
 /// rule filters.
-async fn unproven_to<R: GraphRead>(
+pub(crate) async fn unproven_to<R: GraphRead>(
     r: &mut R,
     n: &Node,
     cross_language: bool,

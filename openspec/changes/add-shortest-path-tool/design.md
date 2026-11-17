@@ -66,9 +66,9 @@ The spec said only "neighbours in node id order". That order alone can pick an u
 With `include_unproven`, the search also steps over `USAGE` edges by the name rule of `callers`, in the default family scope (no `cross_language`):
 
 - Forward, from a frontier node `u`: read `edges_from(frontier, [USAGE], PATH_EDGES + 1)`. `name_hit(to_name, v.name)` holds when `v.name` is a dot-suffix of `to_name`: `to_name` itself, or a part of it after a `.`. For each distinct dot-suffix of a `to_name`, read `find_nodes` with `field` `Name`, `mode` `Exact`, and `limit` 101. Thus a node name with a `.` is found too. A read that returns 101 rows sets `truncated`. A node `v` is a step target when `name_hit(to_name, v.name)` holds and the family of `v` admits the language of `u`. This is the rule by which `callers` of `v` lists the edge.
-- Backward, when `directed` is false: for a frontier node `v`, the sources of `unproven_to(r, v, false, [USAGE], limit)` are step targets.
+- Backward, when `directed` is false: one batched read for the whole frontier, `query::unproven_into`. `impact` uses the same function. The read has a budget of `PATH_NAME_EDGES` edges (`IMPACT_NAME_EDGES`, 8,000) for the whole search. A cut sets `truncated`.
 
-One call does at most `PATH_NAME_READS` (1,000) name reads. Each dot-suffix read counts as one read. Past that, the search makes no more unproven steps and sets `truncated`.
+A forward call does at most `PATH_NAME_READS` (1,000) name reads. Each dot-suffix read counts as one read. Past that, the search makes no more forward unproven steps and sets `truncated`. The backward steps have their own edge budget, so a backward read cannot stop the forward steps. A name read is keyed by the name and by the family of `u`, and it excludes the other families in the store, as `same_name` does.
 
 An unproven hop carries `to_name`, the name of its `USAGE` edge.
 
@@ -137,6 +137,13 @@ Unit tests in `query/path.rs`, over `&Graph`:
 `path` makes the name rule of `callers` crate-visible. It adds no other shared part. `giraph q path from=<id> to=<id>` works with no extra code (`add-cli-queries`).
 
 
+## Implementation notes
+
+- A path with no hop (`from` equals `to`) has no `weakest`: no hop is proven, so the field stays absent.
+- A tie key also compares the `to_name` of an unproven step, so two `USAGE` steps between the same nodes give the same path on every call.
+- `assets/tools.md` does not exist in the base, so this change adds no line there.
+- The name read of D4 stops at the first spent budget. After that the search makes no unproven step at all, also from the name reads that it cached.
+
 ## Risks / Trade-offs
 
 - [The forward unproven step does one name read per distinct name] → `PATH_NAME_READS` bounds the reads. The store has a name key, so each read is an index lookup.
@@ -163,3 +170,14 @@ Cross-change outcomes:
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 3.1 adds the `path` line there.
 - Merge order: no change must merge before this change.
 
+
+## Pre-merge review
+
+| Finding | Outcome |
+|---|---|
+| A node-target edge end can name a node that the view does not hold | Fixed. One `nodes` read for each level drops the absent candidates before the search admits them. The search keeps the admitted nodes in a map, so the final path build reads no node and the `UnknownNode(to)` fallback is gone. Test: `dangling_edge_end_is_no_hop`. |
+| The backward unproven step makes one read for each frontier node and has no edge budget | Fixed. `query::unproven_into` is one batched read for a frontier, with an edge budget. `impact` and `path` both call it. `path` has its own edge budget (`PATH_NAME_EDGES`), so backward reads cannot set `spent` for the forward steps. D4 records this. |
+| `dot_suffixes` and the family test live outside the owner of `name_hit` | Fixed. `dot_suffixes`, `family_admits`, and `exclude_langs` are `pub(crate)` in `query/mod.rs`. Test: `dot_suffixes_invert_name_hit`. |
+| The forward name read cuts at 101 rows before the family filter | Fixed. The read excludes the other families in the store, and its cache key has the family of the source node. Test: `name_cut_counts_only_the_family`. |
+| Test gaps | Fixed. New unit tests cover the `PATH_EDGES` cut, the `PATH_NAME_READS` budget, and the 101-row cut. `tests/serve.rs::path_tool` checks a bad `kinds` item, `kinds: []`, and `max_hops: 99`. `path_is_equal_on_both_stores` compares the `memory:` and sqlite answers. |
+| `Hop::strength` has a second source besides `Strength::of` | Fixed. `strength()` returns `Strength::of(self.kind)`. |

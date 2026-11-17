@@ -105,6 +105,16 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
             ),
         ),
         (
+            "path",
+            "The shortest path from node from to node to (ids, as from search_nodes or get_node): a breadth-first search, so fewest hops. Result: found, length, nodes [{id, name, kind, file, line}] in path order, hops [{from, to, kind, strength?, reverse?, to_name?}], weakest, truncated. kinds absent: CALLS, INHERITS, IMPLEMENTS, IMPORTS; kinds []: every kind. directed (default true) follows edges forward only; false also follows them backward (the hop then has reverse true). A hop has strength proven (CALLS, READS) or unproven (USAGE), and no strength for another kind. weakest: unproven when one hop is unproven, proven when every hop is, else absent. include_unproven also steps over USAGE edges whose name matches a node, by the rule and the language family of callers; the hop has unproven strength and to_name. Among shortest paths, the one with the fewest unproven hops wins; then, walking back from to, each node takes the parent with the fewest unproven hops, then the lowest id. max_hops: default 6, at most 8. No path within the limits: found false, no error. The search admits at most 10,000 nodes and reads at most 50,000 edges per read and 1,000 names; then truncated is true, found false means no path was found within the limits, and a found path is not proven shortest.",
+            obj(
+                json!({"from": id, "to": id, "kinds": edge_kinds, "directed": {"type": "boolean", "default": true},
+                       "include_unproven": {"type": "boolean", "default": false},
+                       "max_hops": {"type": "integer", "minimum": 1, "maximum": query::path::HOPS_MAX, "default": query::path::HOPS_DEFAULT}}),
+                &["from", "to"],
+            ),
+        ),
+        (
             "file_graph",
             "The nodes of a file partition (\"<dir>/\" for a folder), their outgoing edges, the incoming edges from other partitions, and the deps. shape \"full\" (default) gives every node field and every edge. shape \"names\" gives each node as {id, kind, name, qn, span} and out_edges and in_edges as {count, truncated}. shape \"edges\": nodes as {count, truncated}, edges in full, plus to_file on an out edge to a node and from_file on an in edge; with edge_kinds [\"IMPORTS\"] it lists what a file imports (to_file: a proven import, to_name: an unproven one). deps: in full only in shape \"full\", else {count}. shape \"outline\": nodes as {outline, truncated}, outline as {kind: {name inside the file: first line}} (Group.adopt for a method), a list of two or more lines when a kind and name repeat, no File, Folder, or file Module node, no ids; edges as in \"names\". Use it to list the members of a file. edge_kinds keeps only those kinds in out_edges and in_edges, before the 500-item limit; it does not filter deps. edge_kinds [\"TYPE_REF\"] lists the type names that the signature of each node of the file names. edge_kinds [\"READS\"] lists the module-level variables that the nodes of the file read. edge_kinds [\"DEPENDS_ON\"] lists the dependencies of the package of a manifest file; edge_kinds [\"REFERENCES\"] lists the foreign keys of the tables of a SQL file.",
             obj(
@@ -384,10 +394,41 @@ pub fn edge_json(e: &Edge) -> Value {
         Target::Node(id) => v["to"] = json!(id.to_string()),
         Target::Name(n) => v["to_name"] = json!(n),
     }
-    match Strength::of(e.kind) {
-        Some(Strength::Proven) => v["strength"] = json!("proven"),
-        Some(Strength::Unproven) => v["strength"] = json!("unproven"),
-        None => {}
+    if let Some(s) = Strength::of(e.kind) {
+        v["strength"] = json!(s.as_str());
+    }
+    v
+}
+
+/// The result of `path` (add-shortest-path-tool D6). `nodes` and `hops` are
+/// plain arrays: a path has at most 9 nodes, so `cap` never cuts them.
+fn path_json(p: &query::path::Path) -> Value {
+    let nodes: Vec<Value> = p
+        .nodes
+        .iter()
+        .map(|n| json!({"id": n.id.to_string(), "name": n.name, "kind": n.kind.as_str(), "file": n.file, "line": n.span[0]}))
+        .collect();
+    let hops: Vec<Value> = p
+        .hops
+        .iter()
+        .map(|h| {
+            let mut v = json!({"from": h.from.to_string(), "to": h.to.to_string(), "kind": h.kind.as_str()});
+            if let Some(s) = h.strength() {
+                v["strength"] = json!(s.as_str());
+            }
+            if h.reverse {
+                v["reverse"] = json!(true);
+            }
+            if let Some(n) = &h.to_name {
+                v["to_name"] = json!(n);
+            }
+            v
+        })
+        .collect();
+    let mut v =
+        json!({"found": p.found, "length": p.hops.len(), "nodes": nodes, "hops": hops, "truncated": p.truncated});
+    if let Some(w) = p.weakest() {
+        v["weakest"] = json!(w.as_str());
     }
     v
 }
@@ -876,6 +917,21 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
                 add_same_name(r, &id, &mut v).await?;
             }
             Ok(v)
+        }
+        "path" => {
+            let end = |k: &str| {
+                let s = need(args, k)?;
+                NodeId::parse(&s).ok_or_else(|| ToolError(format!("{k} must be 32 lowercase hex: {s}")))
+            };
+            let q = query::path::PathQuery {
+                from: end("from")?,
+                to: end("to")?,
+                kinds: list_arg(args, "kinds", EdgeKind::parse)?.unwrap_or_else(|| query::IMPACT_KINDS.to_vec()),
+                directed: bool_arg(args, "directed", true)?,
+                include_unproven: bool_arg(args, "include_unproven", false)?,
+                max_hops: query::path::clamp_hops(usize_arg(args, "max_hops")?),
+            };
+            Ok(path_json(&query::path::shortest(r, &q).await?))
         }
         "file_graph" => {
             let shape = match str_arg(args, "shape")?.as_deref() {

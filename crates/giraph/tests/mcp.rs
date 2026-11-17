@@ -156,6 +156,7 @@ fn handshake_tools_and_line_rules() {
             "callers",
             "callees",
             "impact",
+            "path",
             "file_graph",
             "hubs",
             "cycles",

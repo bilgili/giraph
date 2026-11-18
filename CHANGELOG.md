@@ -6,6 +6,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-18
+
 ### Added
 
 - Add the command `giraph report [--rev <rev>] [-o <file>]` and the MCP tool `graph_report` (OpenSpec change `add-orientation-report`). Both give one Markdown page that maps the repository: the source commit, the node and edge counts for each kind, the `CALLS` share of `CALLS` and `USAGE` edges, the languages, the top 10 hubs, the first 5 import cycles, the first 10 communities, the first 5 bridges, and up to 7 suggested questions that each name the tool to call. The page has at most 16,000 bytes, and the same graph commit gives the same page. The tool reads the committed graph only (`view.working` is `ignored`) and keeps the page in the memo of the communities. The server lists the resources `giraph://report` and `giraph://report/<name>`. The helper `sync::graph_of_rev` is now the one owner of the revision steps of `export`, `report`, and `history`.
@@ -330,7 +332,8 @@ This is the first release.
 - Publish packages for Linux x86_64 and macOS Apple silicon. They have the default features only.
 - Add the README, `docs/mcp-server.md`, `docs/embedding-store.md`, and `docs/release.md`.
 
-[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v1.0.1...main
+[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v2.0.0...main
+[2.0.0]: https://gitlab.example.com/root/giraph/-/tags/v2.0.0
 [1.0.1]: https://gitlab.example.com/root/giraph/-/tags/v1.0.1
 [1.0.0]: https://gitlab.example.com/root/giraph/-/tags/v1.0.0
 

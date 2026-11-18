@@ -82,7 +82,7 @@ giraph runs on Linux (x86_64), on macOS (Apple silicon), and on Windows 10 or ne
 
 ### With uv
 
-uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for Linux x86_64, one wheel for macOS on Apple silicon, and one wheel for Windows x86_64. The wheels hold the same binary as the archives, and they have the same system minimums. The first release with wheels is 1.0.1. The first release with a Windows wheel is the first release after 1.0.1.
+uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for Linux x86_64, one wheel for macOS on Apple silicon, and one wheel for Windows x86_64. The wheels hold the same binary as the archives, and they have the same system minimums. The first release with wheels is 1.0.1. The first release with a Windows wheel is 2.0.0.
 
 ```bash
 UV_INDEX_GIRAPH_USERNAME=<user> UV_INDEX_GIRAPH_PASSWORD=<token> \

@@ -298,6 +298,19 @@ fn a_hook_worker_in_flight_writes_nothing_after_the_run() {
     assert_eq!(e.tag(&e.root().join("src-graph"), &sha), None, "no tag after the run");
 }
 
+/// Whether the read-only directory `dir` refuses a new entry. A root user
+/// (the Linux CI container) ignores the mode, so a test that needs a failed
+/// delete has no way to make one and skips.
+fn refuses_writes(dir: &Path) -> bool {
+    let probe = dir.join("probe");
+    if fs::write(&probe, "x").is_err() {
+        return true;
+    }
+    fs::remove_file(&probe).unwrap();
+    eprintln!("skipped: {} accepts writes despite mode 0o555 (root?)", dir.display());
+    false
+}
+
 #[test]
 fn a_failed_delete_is_finished_by_the_next_run() {
     let e = Env::new();
@@ -307,6 +320,9 @@ fn a_failed_delete_is_finished_by_the_next_run() {
     fs::create_dir(&stuck).unwrap();
     fs::write(stuck.join("f"), "x").unwrap();
     fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+    if !refuses_writes(&stuck) {
+        return;
+    }
 
     let out = uninstall(&e, &src, &["--delete-graph"]);
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
@@ -474,6 +490,9 @@ fn a_path_made_again_after_the_rename_is_kept() {
     fs::create_dir(&stuck).unwrap();
     fs::write(stuck.join("f"), "x").unwrap();
     fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+    if !refuses_writes(&stuck) {
+        return;
+    }
     assert_eq!(uninstall(&e, &src, &["--delete-graph"]).status.code(), Some(1));
     let tomb = e.root().join("src-graph.giraph-deleting");
     assert!(tomb.exists() && !graph.exists());

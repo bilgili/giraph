@@ -315,6 +315,7 @@ pub(crate) mod tests {
     /// the same paths as [`Exclude::matches`] (BOM, braces as literals, an
     /// dangling escape and trailing spaces included).
     #[test]
+    #[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
     fn same_answer_as_git() {
         let patterns: &[u8] = b"\xEF\xBB\xBF# c\n\nvendor/\ngen/\n!gen/api.py\nout/*\n!out/keep.py\n/build\ndeep   \n**/fixtures/**\n*.gen.py\n*.{js,ts}\n{a\nq\\\n";
         let dir = tempfile::tempdir().unwrap();

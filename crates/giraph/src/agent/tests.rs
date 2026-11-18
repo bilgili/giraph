@@ -49,6 +49,7 @@ fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn claude_project_writes_the_three_parts_and_a_second_run_changes_nothing() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();
@@ -93,6 +94,7 @@ fn claude_project_writes_the_three_parts_and_a_second_run_changes_nothing() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn uninstall_restores_user_files_byte_for_byte() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();
@@ -115,6 +117,7 @@ fn uninstall_restores_user_files_byte_for_byte() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn a_user_line_after_the_block_survives_uninstall() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();
@@ -128,6 +131,7 @@ fn a_user_line_after_the_block_survives_uninstall() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn a_refusal_changes_no_file() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();
@@ -150,6 +154,7 @@ fn a_refusal_changes_no_file() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn codex_and_agents_share_the_project_targets() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();
@@ -162,6 +167,7 @@ fn codex_and_agents_share_the_project_targets() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn codex_user_block_goes_before_the_first_table() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();
@@ -179,6 +185,7 @@ fn codex_user_block_goes_before_the_first_table() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn cursor_writes_its_rule_file_and_selection_follows_the_files() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();
@@ -196,6 +203,7 @@ fn cursor_writes_its_rule_file_and_selection_follows_the_files() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn user_scope_has_its_own_block_and_paths() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();
@@ -212,6 +220,7 @@ fn user_scope_has_its_own_block_and_paths() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn usage_errors() {
     for a in [
         "install --scope user --platform agents",
@@ -236,6 +245,7 @@ fn usage_errors() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn outside_a_worktree_project_scope_stops() {
     let t = tempfile::TempDir::new().unwrap();
     let e = go(t.path(), t.path(), "install").unwrap_err();
@@ -277,6 +287,7 @@ fn mcp_servers_outside_the_markers_is_found_at_top_level_only() {
 }
 
 #[test]
+#[cfg_attr(wine, ignore = "Wine has no Git for Windows")]
 fn codex_user_config_with_a_bare_array_item_stays_valid_toml() {
     let r = repo();
     let home = tempfile::TempDir::new().unwrap();

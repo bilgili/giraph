@@ -248,7 +248,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(wine, ignore = "Wine does not make a FILE_APPEND_DATA write atomic")]
+    #[cfg_attr(
+        wine,
+        ignore = "Wine does not make a FILE_APPEND_DATA write atomic; docs/release.md has the manual Windows check"
+    )]
     fn concurrent_appends_keep_every_line() {
         let t = top();
         let path = t.path().to_path_buf();

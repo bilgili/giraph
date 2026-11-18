@@ -58,6 +58,8 @@ Wine is a compatibility layer for Windows programs, and it is not Windows. These
 - Wine cannot test the enforcement of a discretionary access control list (DACL). It also cannot test console events, elevation, file ids on ReFS (Resilient File System), cloud placeholders, or the rename and delete of an open file.
 - A test that fails only because of a Wine defect has `#[cfg_attr(wine, ignore)]` and a reason. The job `test-windows` sets `--cfg wine`.
 
+The job `test-linux` runs as root. Root ignores the mode of a read-only directory, so two tests in `crates/giraph/tests/uninstall.rs` cannot make a delete fail. These tests skip on Linux. The job `test-macos` runs them.
+
 A native Windows runner can close this gap in a later change. Until then, do the manual check below before the first release with the Windows target.
 
 ### Manual check on Windows
@@ -70,6 +72,7 @@ A native Windows runner can close this gap in a later change. Until then, do the
 6. Start the Model Context Protocol (MCP) server. Replace `WORKING.jsonl` while the server reads it.
 7. Corrupt one slot of the index store. A slot is one SQLite database file. Check that giraph rebuilds the slot.
 8. Check that no console window shows for each watcher cycle.
+9. Run two `giraph q record_finding` loops on one worktree at the same time, 1,000 calls each. Check that `findings.jsonl` holds 2,000 lines. The test `concurrent_appends_keep_every_line` does not run under Wine, because Wine does not make an append atomic.
 
 ## Wheels
 

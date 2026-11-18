@@ -118,3 +118,14 @@ At the start of each tool call other than `commit_changes` and `history`, the se
 #### Scenario: Unknown node
 - **WHEN** a client calls `callers` with an id that no node of the view has
 - **THEN** the result has `isError` true and names the id
+
+### Requirement: MCP resources
+The server SHALL list the resources `giraph://status` and `giraph://tools`. With registered projects, the server SHALL also list `giraph://status/<name>` for each project, in registration order. When the tool `graph_report` exists, the server SHALL also list `giraph://report`, and `giraph://report/<name>` for each registered project. `giraph://status` SHALL hold the `graph_status` result of the view of the first project, and `giraph://status/<name>` SHALL hold that result for project `<name>`. With a workspace, the server SHALL also list `giraph://report/<repo>` for each repository of the workspace, in name order. `giraph://report/<repo>` SHALL hold the `text` of the `graph_report` result with `repo` `<repo>`, and `giraph://report` SHALL hold that text for the default repository. A read of an unknown URI SHALL give the JSON-RPC error `-32002`. `giraph://tools` SHALL hold a short Markdown guide that names each tool and when to use it.
+
+#### Scenario: Read status
+- **WHEN** a client reads `giraph://status`
+- **THEN** the content equals the result of `graph_status` at the same view
+
+#### Scenario: Report of one repository of a workspace
+- **WHEN** the server runs with a workspace of `app` and `core`, and a client reads `giraph://report/core`
+- **THEN** the content equals the `text` of `graph_report` with `repo` `core`

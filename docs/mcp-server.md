@@ -120,9 +120,10 @@ The server lists MCP resources on both transports:
 |---|---|---|
 | `giraph://status` | `application/json` | The `graph_status` result. With projects: of the first project. With `--workspace`: with `repo: "*"`. |
 | `giraph://tools` | `text/markdown` | A short guide: one line for each tool and the question that it answers. |
-| `giraph://report` | `text/markdown` | The `text` of the `graph_report` result. With projects: of the first project. |
+| `giraph://report` | `text/markdown` | The `text` of the `graph_report` result. With projects: of the first project. With `--workspace`: of the default repository. |
 | `giraph://status/<name>` | `application/json` | The `graph_status` result of project `<name>`. Only with `--project`. |
 | `giraph://report/<name>` | `text/markdown` | The `text` of the `graph_report` result of project `<name>`. Only with `--project`. |
+| `giraph://report/<repo>` | `text/markdown` | The `text` of the `graph_report` result with `repo: "<repo>"`. Only with `--workspace`. |
 
 A read of an unknown URI gives the JSON-RPC error `-32002`.
 

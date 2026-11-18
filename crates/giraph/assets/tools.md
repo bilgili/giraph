@@ -2,13 +2,15 @@
 
 Ask the graph before you read files or run Grep. Each line names a tool and the question it answers.
 
-- `graph_status`: is the graph ready, and which commit does it describe?
-- `search_nodes`: which symbols have this name or part of a name?
+With `giraph mcp --workspace`, each tool takes `repo`: the name of a repository of the workspace. Without `repo`, a tool reads the repository of the working directory.
+
+- `graph_status`: is the graph ready, and which commit does it describe? (`repo: "*"`: every repository.)
+- `search_nodes`: which symbols have this name or part of a name? (`repo: "*"`: every repository.)
 - `get_node`: what is this symbol, and how many edges of each kind does it have?
 - `get_text`: what is the source text of this node, a heading section, or a rationale note?
-- `callers`: who calls X?
+- `callers`: who calls X? (`dependents: true` with `include_unproven: true`: also the repositories that depend on `repo`.)
 - `callees`: what does X call?
-- `impact`: what breaks if I change X?
+- `impact`: what breaks if I change X? (`dependents: true` with `include_unproven: true`: also the repositories that depend on `repo`.)
 - `path`: how does X reach Y, and how strong is each hop?
 - `file_graph`: what does this file or folder define, and what links to it?
 - `hubs`: which symbols do most others depend on?

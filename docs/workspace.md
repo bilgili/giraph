@@ -115,6 +115,8 @@ Each part comes from one read transaction of one repository. The server does not
 
 The resource `giraph://status` gives the `graph_status` result with `repo: "*"`.
 
+The resource `giraph://report/<repo>` gives the `graph_report` page of repository `<repo>`. The resource `giraph://report` gives the page of the default repository. Without a default repository, a read of `giraph://report` fails.
+
 ## Links between repositories
 
 A link goes from an edge of repository `a` to a node of repository `b` when all of these conditions are true:

@@ -311,6 +311,46 @@ fn parts_equal_single_repository_answers() {
     });
 }
 
+/// `graph_report` and `giraph://report/<repo>` (add-orientation-report on
+/// a workspace): `repo` selects the repository, through `on_view`, and the
+/// page equals the single-repository page.
+#[test]
+fn graph_report_takes_repo() {
+    let e = Env::new();
+    repo(&e, "core", &[("core/parser.py", "def parse(x):\n    return x\n")]);
+    repo(&e, "app", &[("app/main.py", "def run(y):\n    return y\n")]);
+    let file = ws(
+        &e,
+        "[[repo]]\nname = \"app\"\npath = \"../app\"\n\n[[repo]]\nname = \"core\"\npath = \"../core\"\n",
+    );
+    rt().block_on(async {
+        let s = open(&file, &e.root()).await;
+        let schema = s.tools().into_iter().find(|t| t.0 == "graph_report").unwrap().2;
+        assert_eq!(schema["properties"]["repo"]["enum"], json!(["app", "core"]), "{schema}");
+        let core = call(&s, "graph_report", json!({"repo": "core"})).await;
+        assert_eq!(keys(&core["view"]), ["core"], "{core}");
+        assert_eq!(core["view"]["core"]["working"], json!("ignored"), "{core}");
+        let single = serve::open(&e.root().join("core"), Some("memory:")).await.unwrap();
+        let one = call(&single, "graph_report", json!({})).await;
+        assert_eq!(core["text"], one["text"]);
+        let app = call(&s, "graph_report", json!({"repo": "app"})).await;
+        assert_ne!(app["text"], core["text"]);
+        let e1 = fail(&s, "graph_report", json!({})).await;
+        assert!(e1.contains("valid: app, core"), "{e1}");
+        assert!(fail(&s, "graph_report", json!({"repo": "*"})).await.contains("repo \"*\""));
+        let reg = Registry::single(s);
+        let uris: Vec<String> = reg.resources().into_iter().map(|r| r.0).collect();
+        assert!(uris.contains(&"giraph://report/app".to_owned()), "{uris:?}");
+        assert!(uris.contains(&"giraph://report/core".to_owned()), "{uris:?}");
+        let (mime, body) = reg.read("giraph://report/core").await.unwrap().unwrap();
+        assert_eq!((mime, body.as_str()), ("text/markdown", one["text"].as_str().unwrap()));
+        // No default repository: the bare URI fails as the tool does.
+        assert!(reg.read("giraph://report").await.unwrap().is_err());
+        assert!(reg.read("giraph://report/nope").await.is_none());
+        assert!(reg.read("giraph://status/core").await.is_none());
+    });
+}
+
 /// Spec scenario "Linked worktree as default" (test 4).
 #[test]
 fn linked_worktree_is_the_default_repository() {

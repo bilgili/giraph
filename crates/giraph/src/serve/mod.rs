@@ -93,14 +93,17 @@ pub struct Server {
     text_tree: Arc<Mutex<Option<(String, GitTree)>>>,
     /// Serializes the slot advance in this process (D15).
     advance: tokio::sync::Mutex<()>,
-    /// The communities of one graph commit (add-community-detection D7).
-    /// add-orientation-report adds its page.
+    /// The communities of one graph commit (add-community-detection D7) and
+    /// the report page of that commit (add-orientation-report D7).
     memo: Arc<Mutex<Option<Memo>>>,
     /// The compute gate: at most one `detect` per server at a time (D7).
     gate: Arc<tokio::sync::Mutex<()>>,
     /// Test seam: the count of `detect` runs (add-community-detection test plan).
     #[cfg(feature = "test-seams")]
     detects: Arc<std::sync::atomic::AtomicU64>,
+    /// Test seam: the count of report loads (add-orientation-report test plan).
+    #[cfg(feature = "test-seams")]
+    report_loads: Arc<std::sync::atomic::AtomicU64>,
     /// The document tools (add-document-ingest D9): always present.
     docs: Arc<docs::Tool>,
     /// The tool `semantic_search`, when a vector URL resolves
@@ -113,6 +116,9 @@ pub struct Server {
 struct Memo {
     key: String,
     communities: Arc<Communities>,
+    /// The page of `graph_report` (add-orientation-report D7): a pure
+    /// function of the graph commit and the binary.
+    page: Option<Arc<str>>,
 }
 
 /// The memo step of a committed-only call (add-community-detection D7
@@ -331,6 +337,8 @@ impl Server {
             gate: Arc::default(),
             #[cfg(feature = "test-seams")]
             detects: Arc::default(),
+            #[cfg(feature = "test-seams")]
+            report_loads: Arc::default(),
             docs: Arc::new(docs::Tool::new(&docs_dir)),
             #[cfg(feature = "embed")]
             semantic,
@@ -403,6 +411,48 @@ impl Server {
         m.as_ref().filter(|m| m.key == key).map(|m| m.communities.clone())
     }
 
+    /// The memo page of graph commit `key`.
+    fn memo_page(&self, key: &str) -> Option<Arc<str>> {
+        let m = self.memo.lock().unwrap_or_else(PoisonError::into_inner);
+        m.as_ref().filter(|m| m.key == key).and_then(|m| m.page.clone())
+    }
+
+    /// Stores `page` when the memo entry is still the one of `key`.
+    fn memo_set_page(&self, key: &str, page: &Arc<str>) {
+        let mut m = self.memo.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(m) = m.as_mut().filter(|m| m.key == key) {
+            m.page = Some(page.clone());
+        }
+    }
+
+    /// `graph_report` (add-orientation-report D7 steps 2 to 5): the memo
+    /// page, else the inputs, the communities (memo or compute), and the
+    /// page. A page hit runs no load and no `count_edges`.
+    async fn report<R: GraphRead>(&self, r: &mut R, known: Known, base: &Base) -> Result<String, ToolError> {
+        if let Some(p) = self.memo_page(&base.graph_rev) {
+            return Ok(p.to_string());
+        }
+        #[cfg(feature = "test-seams")]
+        self.report_loads.fetch_add(1, Ordering::Relaxed);
+        let x = crate::report::inputs(r).await?;
+        let (c, guard) = match known {
+            Known::Hit(c) => (c, None),
+            Known::Miss(gate) => {
+                let (c, gate) = self.communities(&base.graph_rev, x.projection.clone(), gate).await?;
+                (c, Some(gate))
+            }
+        };
+        let head = crate::report::Head {
+            source: base.graph_source.clone(),
+            graph: base.graph_rev.clone(),
+            engine: crate::graph::build::engine(),
+        };
+        let page: Arc<str> = crate::report::page(&head, &x, &c).into();
+        self.memo_set_page(&base.graph_rev, &page);
+        drop(guard);
+        Ok(page.to_string())
+    }
+
     /// D7 steps 2 and 3: a hit takes no gate; a miss takes the gate, then
     /// reads the memo again, so a call that waited reads the hit.
     async fn memo_or_gate(&self, key: &str) -> Known {
@@ -435,6 +485,7 @@ impl Server {
             *memo.lock().unwrap_or_else(PoisonError::into_inner) = Some(Memo {
                 key,
                 communities: c.clone(),
+                page: None,
             });
             (c, gate)
         })
@@ -800,14 +851,18 @@ impl Server {
         } else if name == tools::RECORD_FINDING {
             record_finding(&mut overlay, args, &base).await?
         } else if let Some(known) = known {
-            let c = match known {
-                Known::Hit(c) => c,
-                Known::Miss(gate) => {
-                    let proj = Arc::new(crate::query::analysis::load(&mut overlay).await?);
-                    self.communities(&base.graph_rev, proj, gate).await?.0
-                }
-            };
-            tools::community_call(&mut overlay, &c, name, args).await?
+            if name == tools::GRAPH_REPORT {
+                json!({"text": self.report(&mut overlay, known, &base).await?})
+            } else {
+                let c = match known {
+                    Known::Hit(c) => c,
+                    Known::Miss(gate) => {
+                        let proj = Arc::new(crate::query::analysis::load(&mut overlay).await?);
+                        self.communities(&base.graph_rev, proj, gate).await?.0
+                    }
+                };
+                tools::community_call(&mut overlay, &c, name, args).await?
+            }
         } else if name == tools::FINDINGS {
             self.findings(&mut overlay, args).await?
         } else if name == tools::GET_TEXT {
@@ -1037,6 +1092,12 @@ impl Session {
     #[cfg(feature = "test-seams")]
     pub fn detect_runs(&self) -> u64 {
         self.server.get().map_or(0, |s| s.detects.load(Ordering::Relaxed))
+    }
+
+    /// Test seam: the count of `graph_report` loads of the open server.
+    #[cfg(feature = "test-seams")]
+    pub fn report_loads(&self) -> u64 {
+        self.server.get().map_or(0, |s| s.report_loads.load(Ordering::Relaxed))
     }
 
     /// Closes the store of the open server; a closed session has none.

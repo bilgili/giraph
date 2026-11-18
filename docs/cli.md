@@ -25,6 +25,7 @@ For an overview, read `README.md`. For the MCP (Model Context Protocol) server, 
   - [docs](#docs)
   - [search](#search)
   - [export](#export)
+  - [report](#report)
   - [--version and -V](#--version-and--v)
   - [Internal commands](#internal-commands)
 - [Environment variables](#environment-variables)
@@ -62,6 +63,7 @@ giraph search <text> [--rev <rev>] [--k <n>] [--model <name>] [--vectors <url>]
              [--max-tokens <n>] [--precision fp32|fp16|int8]
 giraph export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>]
              [--kinds <list>] [--node <id>]
+giraph report [--rev <rev>] [-o <file>]
 ```
 
 The commands `embed` and `search` exist only in a build with the feature `embed`. See [Build features](#build-features).
@@ -919,6 +921,40 @@ giraph export <format> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <lis
 8. The command reads the graph repository and never writes it. It writes `-o` through a temporary file in the same directory, so a failed write leaves no partial file. It refuses an `-o` path inside the graph repository or its graph worktrees.
 
 **Exit status.** 0 on success. 2 for a wrong command line, an unknown format, or an unknown kind. 1 for an unknown revision, a revision with no accepted tag (run `giraph backfill`), an unknown `--node`, or a write error.
+
+### report
+
+Writes one Markdown page that maps the repository, for one commit.
+
+```
+giraph report [--rev <rev>] [-o <file>]
+```
+
+| Option | Meaning |
+|---|---|
+| `--rev <rev>` | The source commit. The default is `HEAD`. The commit needs an accepted tag. |
+| `-o <file>` | Writes the file. The default is standard output. |
+
+The page starts with a head line. The head line names the source commit, the graph commit, and the giraph version. The page then has these sections, in this order:
+
+1. **Summary.** The node and edge counts for each kind. The `CALLS` share of all `CALLS` and `USAGE` edges. The languages with their file counts. The `CALLS` share is not a call proof rate, because `USAGE` also holds plain references.
+2. **Hubs.** The top 10 symbols by the number of proven edges that target them (the tool `hubs`, direction `in`).
+3. **Cycles.** The first 5 import cycles of files (the tool `cycles`, level `file`).
+4. **Communities.** The first 10 communities with label, size, cohesion, and id (the tool `communities`).
+5. **Bridges.** The first 5 edges between two communities (the tool `bridges`).
+6. **Suggested questions.** At most 7 questions from fixed templates. Each question names the tool to call and its arguments.
+
+A section with no data holds the line `None.`
+
+**Behavior.**
+
+1. The command folds the accepted tag of `<rev>`, runs the same analyses as the tools, and writes the page.
+2. The same fold and the same giraph version give the same bytes.
+3. The page has at most 16,000 bytes (about 4,000 tokens), whatever the size of the graph. A name or path of more than 80 bytes is cut with `…`.
+4. The command reads the graph repository and never writes it. It writes `-o` through a temporary file in the same directory. It refuses an `-o` path inside the graph repository or its graph worktrees.
+5. The command accepts only the accepted tag of `<rev>`. The tool `graph_report` (also `giraph q graph_report`) uses the view of `HEAD` with the fallback to the nearest tagged ancestor. When `HEAD` has no tag, the tool answers for the ancestor, and the command exits with status 1. When the view is exact, both give the same page.
+
+**Exit status.** 0 on success. 2 for a wrong command line. 1 for an unknown revision, a revision with no accepted tag (run `giraph backfill`), no graph repository, or a write error.
 
 ### --version and -V
 

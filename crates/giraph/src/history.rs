@@ -50,10 +50,7 @@ pub struct Resolved {
 /// D2 steps 1 to 5. Errors: an unknown `rev`, no accepted tag, and git
 /// parents without an accepted tag on the first-parent chain.
 pub fn resolve(repo: &GraphRepo, rev: &str) -> Result<Resolved> {
-    let sha = crate::repo::resolve_commit(&repo.source, rev).map_err(|e| format!("unknown revision {rev}: {e}"))?;
-    let tags = repo.tags()?;
-    let graph =
-        accepted_tag(repo, &tags, &sha).ok_or_else(|| format!("no graph commit for {sha}; run giraph backfill"))?;
+    let (sha, graph, tags) = crate::sync::graph_of_rev_tags(repo, rev)?;
     let parents = parents(&repo.source, &sha)?;
     let base = if parents.is_empty() {
         None

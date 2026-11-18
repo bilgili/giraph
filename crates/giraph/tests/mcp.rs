@@ -164,6 +164,7 @@ fn handshake_tools_and_line_rules() {
             "communities",
             "get_community",
             "bridges",
+            "graph_report",
             "commit_changes",
             "history",
             "query",

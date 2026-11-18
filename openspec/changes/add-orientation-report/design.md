@@ -18,7 +18,7 @@ This change composes them into one page. It adds no rule of analysis.
 
 **Non-Goals:**
 - Questions from an LLM (large language model).
-- The resource `giraph://report`. See D8.
+- The resource `giraph://report` is in scope. See D8.
 - Sections for a partial build. See D2.
 
 ## Decisions
@@ -172,7 +172,7 @@ A call that has `Communities` but no page loads with no gate. Two such calls can
 
 ### D8. The resource `giraph://report`
 
-This change adds no MCP resource, and `giraph://report` is a non-goal of the proposal. The stdio server of today lists no resources. `add-http-mcp-transport` owns the resources, and its list (`giraph://status`, `giraph://tools`) is closed. A later change can add the row `giraph://report` (`text/markdown`, the `text` of `Registry::call("graph_report", {})`) to that list, with no new rule.
+This change lists two MCP resources. `Registry::resources` lists `giraph://report` after `giraph://tools`, and `giraph://report/<name>` after the status URIs. A read runs `Registry::call("graph_report", {})` and returns the `text`, with the type `text/markdown`. The list of `add-http-mcp-transport` says that the report URIs exist when the tool `graph_report` exists, so the rule needs no new owner.
 
 Whichever of this change and `add-http-mcp-transport` lands second adds `graph_report` to `crates/giraph/assets/tools.md`. Whichever of this change and `add-agent-install` lands second adds the SKILL.md row "map of an unknown repository" to `graph_report`.
 
@@ -241,3 +241,28 @@ The design review ran on 2026-11-17.
 **Findings dismissed:** none.
 
 **Cross-change items.** D6 names the shared helper for `resolve_commit`, `accepted_tag`, and `fold_at` (with `add-graph-exports` and `history::resolve`). D6 also names the difference between `giraph q graph_report` and `giraph report` for `docs/cli.md`. This change archives after `add-community-detection`, because it depends on the `working` value `ignored`.
+
+## Implementation notes
+
+The implementation follows the design above. These points differ from it or add to it.
+
+- **Deviation: the resource `giraph://report` is now listed.** `add-http-mcp-transport` has landed, and `graph_report` now exists. So `Registry::resources` lists `giraph://report` after `giraph://tools`, and `giraph://report/<name>` after the status URIs. A read runs `Registry::call("graph_report", {})` and returns the `text`, with the type `text/markdown`. This replaces D8 and the non-goal of the proposal.
+- **Deviation: the question verb is the bare form.** Template 5 reads "Why does `f3` call `g0`?". D3 gives the verbs `calls`, `inherits from`, `implements`, and `reads` for the Bridges lines. The question uses `call`, `inherit from`, `implement`, and `read`, so the sentence is correct English.
+- **The shared helper `sync::graph_of_rev`.** `add-graph-exports` had landed, so task 2.5 applies. `graph_of_rev(repo, rev)` returns the source sha and the accepted tag. `export::load`, `history::resolve`, and `report::run` call it. The error texts are unchanged.
+- **The `-o` check.** `report::main` reuses `export::refuse_graph_path`, so the command never writes inside the graph repository, as `giraph export` does.
+- **Test seam.** `Session::report_loads` counts the loads of `graph_report`, under the feature `test-seams`. The memo test uses it to show that a page hit runs no load.
+- **Shared items reused.** `Projection`, `hubs`, `cycles`, `file_edges`, `HUB_DEFAULT_KINDS`, `Communities`, the memo, the gate, `COMMITTED_ONLY`, the working value `ignored`, `platform::write_atomic`, and `assets/tools.md`. This change adds no second owner of these.
+
+## Pre-merge review
+
+**Fixed:**
+- The parity test used a fixture with no cycle and no unresolved call. It now uses `cyclic_groups` (beta also imports alpha, and `b3` calls an undefined name). It asserts the Cycles line, question template 3, and the `USAGE` count on both stores and against `giraph report`.
+- D8 and the proposal contradicted the implementation note. Both now say that the change lists `giraph://report` and `giraph://report/<name>`.
+- `report::run` hid a git error when it read the commit subject. It now reports the error, as `view::resolve` does.
+- `history::resolve` listed the tags twice. `sync::graph_of_rev_tags` returns the tag map, and `graph_of_rev` wraps it. There is still one owner of the rev steps.
+- `verb` and `bare` mapped unknown kinds to "reads". One function `words` now returns both forms, and an unknown kind panics with `unreachable!`.
+- No test covered the caps of D3. The new test `caps_hold` checks 10 hubs, 5 cycles, `and 2 more` for members, 10 communities, 5 bridges, `and <k> more` for languages, and the `other` language.
+- `docs/cli.md` put the head line facts inside Summary. They now describe the head line.
+
+**Dismissed:**
+- The commit trailer (a58eb45). The Sonnet line names the model that wrote the code. The user decides whether to amend it. This commit uses the trailer that the workflow asked for.

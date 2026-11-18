@@ -217,6 +217,7 @@ This section is a short overview. `docs/cli.md` describes every command, option,
 | `giraph docs --queue` | Extracts the documents of `HEAD` when the hooks queued a trigger. The watcher runs it. |
 | `giraph search <text> [--rev <rev>] [--k <n>]` | Prints the nodes nearest in meaning to `<text>`. Needs the feature `embed`. |
 | `giraph export <format> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]` | Writes the graph of a commit as `json`, `graphml`, `cypher`, `mermaid`, or an offline `html` page. See `docs/cli.md`. |
+| `giraph report [--rev <rev>] [-o <file>]` | Writes one Markdown page that maps the repository: hubs, cycles, communities, bridges, and suggested questions. See `docs/cli.md`. |
 | `giraph hook <name>` | Runs one hook. Git calls it. You do not run it. |
 
 ## The graph repository
@@ -327,6 +328,7 @@ The server has these tools:
 | `communities` | The parts of the code: groups of symbols that call, inherit, implement, or read each other more inside the group than outside. Each item is `{id, label, size, cohesion}`, largest first. The same graph commit always gives the same communities. Uncommitted edits do not count. |
 | `get_community` | One community by `id`: its members as `{id, name, kind, file}` and its internal edges. |
 | `bridges` | The edges between two communities, with both community ids. A single edge between two large communities comes first. |
+| `graph_report` | One Markdown page that maps the repository: counts, hubs, import cycles, communities, bridges, and up to 7 suggested questions that each name the tool to call. Start here in an unknown repository. |
 | `commit_changes` | What one commit added, changed, and removed, by name and grouped by file. A function that only moved lines is a count, not a change. |
 | `history` | The commits that added, changed, moved, or removed a symbol, or that changed or renamed a file, with the subject and the date of each commit. |
 | `query` | A small subgraph for a question in plain words, such as "how does the watcher stop". It finds the best matching functions, methods, classes, and variables by the words of the question, walks their proven edges, and stops at a token `budget` (default 2,000). No exact name is necessary, and the feature `embed` is not necessary. |

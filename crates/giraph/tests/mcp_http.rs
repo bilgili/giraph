@@ -300,7 +300,7 @@ fn same_answer_on_both_transports() {
         .iter()
         .map(|r| r["uri"].as_str().unwrap())
         .collect();
-    assert_eq!(uris, ["giraph://status", "giraph://tools"]);
+    assert_eq!(uris, ["giraph://status", "giraph://tools", "giraph://report"]);
 
     let status = s.call("graph_status", json!({}));
     let read = s.rpc("resources/read", json!({"uri": "giraph://status"}));
@@ -316,6 +316,13 @@ fn same_answer_on_both_transports() {
             .unwrap()
             .contains("`impact`")
     );
+    // add-orientation-report D8: the report resource holds the `text` of the tool.
+    let report = s.call("graph_report", json!({}));
+    let page = report["result"]["structuredContent"]["text"].as_str().unwrap();
+    assert!(page.starts_with("# giraph report\n"), "{report}");
+    let read = s.rpc("resources/read", json!({"uri": "giraph://report"}));
+    assert_eq!(read["result"]["contents"][0]["text"].as_str().unwrap(), page);
+    assert_eq!(read["result"]["contents"][0]["mimeType"], json!("text/markdown"));
     let unknown = s.rpc("resources/read", json!({"uri": "giraph://nope"}));
     assert_eq!(unknown["error"]["code"], json!(-32002), "{unknown}");
 }
@@ -355,6 +362,12 @@ fn projects_and_their_resources() {
             st["result"]["structuredContent"]
         );
     }
+    let rep = s.rpc("resources/read", json!({"uri": "giraph://report/b"}));
+    let via_tool = s.call("graph_report", json!({"project": "b"}));
+    assert_eq!(
+        rep["result"]["contents"][0]["text"], via_tool["result"]["structuredContent"]["text"],
+        "{rep}"
+    );
     let uris: Vec<String> = s.rpc("resources/list", json!({}))["result"]["resources"]
         .as_array()
         .unwrap()
@@ -366,8 +379,11 @@ fn projects_and_their_resources() {
         [
             "giraph://status",
             "giraph://tools",
+            "giraph://report",
             "giraph://status/a",
-            "giraph://status/b"
+            "giraph://status/b",
+            "giraph://report/a",
+            "giraph://report/b"
         ]
     );
 

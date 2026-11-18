@@ -11,7 +11,7 @@ use giraph::graph::{build, codec, model::Delta};
 use giraph::repo::resolve_commit;
 use giraph::repo::tree::GitTree;
 
-const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | uninstall [--delete-graph] [--delete-notes] [--force] | agent install [--platform <name>]... [--scope project|user] [--nudge] | agent uninstall [--platform <name>]... [--scope project|user] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | docs [--rev <rev>] | docs --queue | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>]>";
+const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | uninstall [--delete-graph] [--delete-notes] [--force] | agent install [--platform <name>]... [--scope project|user] [--nudge] | agent uninstall [--platform <name>]... [--scope project|user] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | docs [--rev <rev>] | docs --queue | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>] | report [--rev <rev>] [-o <file>]>";
 
 fn index(args: &[String]) -> Result<(), String> {
     let (mut path, mut rev, mut out): (Option<PathBuf>, String, Option<PathBuf>) = (None, "HEAD".into(), None);
@@ -302,6 +302,11 @@ fn export(cwd: &Path, args: &[String]) -> Result<(), String> {
     giraph::export::run(&open_repo(cwd)?, &o)
 }
 
+/// `giraph report` (add-orientation-report D6): reads the graph repository only.
+fn report(cwd: &Path, args: &[String]) -> Result<(), String> {
+    giraph::report::main(|| open_repo(cwd), args)
+}
+
 /// D3: a string schema keeps the text; else JSON when it parses, else text.
 fn q_value(schema: &Value, key: &str, text: &str) -> Value {
     let prop = &schema["properties"][key];
@@ -541,6 +546,7 @@ fn main() -> ExitCode {
         Some("push") => share(&cwd, true, &args[1..]),
         Some("mcp") => mcp(&cwd, &args[1..]),
         Some("export") => export(&cwd, &args[1..]),
+        Some("report") => report(&cwd, &args[1..]),
         Some("q") => return q(&cwd, &args[1..]),
         // Always exit 0 (D10).
         Some("hook") if args.get(1).is_some_and(|a| a == "--worker") => {

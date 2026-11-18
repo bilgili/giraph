@@ -16,6 +16,7 @@ Ask the graph before you read files or run Grep. Each line names a tool and the 
 - `communities`: what are the parts of the code?
 - `get_community`: which symbols make up this part, and how do they link?
 - `bridges`: which edges join two parts of the code?
+- `graph_report`: what is the map of an unknown repository: the hubs, the cycles, the parts, and the first questions to ask?
 - `commit_changes`: what did commit Z change, by symbol name?
 - `history`: which commits changed X, and when did it first appear?
 - `query`: which small subgraph answers this question in plain words?

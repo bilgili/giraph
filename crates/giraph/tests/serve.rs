@@ -2287,6 +2287,103 @@ fn parallel_cold_calls_detect_once() {
     });
 }
 
+/// add-orientation-report spec scenarios "Same page as the command" and
+/// "Working edits do not change the page", and the memo test: a second call
+/// runs no load. The same bytes on `memory:` and `sqlite:`.
+#[test]
+fn report_tool_matches_the_command() {
+    use giraph::graph::model::{Edge, EdgeKind, NodeId, Records, Target};
+    let e = Env::new();
+    let (src, graph) = two_groups(&e);
+    let cmd = e.giraph(&src, &["report"], &[]);
+    assert!(cmd.status.success(), "{}", String::from_utf8_lossy(&cmd.stderr));
+    let cmd = String::from_utf8(cmd.stdout).unwrap();
+    assert!(cmd.starts_with("# giraph report\n"), "{cmd}");
+    for url in stores(&e) {
+        rt().block_on(async {
+            let s = serve::open(&src, Some(&url)).await.unwrap();
+            let r = call(&s, "graph_report", json!({})).await;
+            assert_eq!(
+                (&r["view"]["exact"], &r["view"]["working"]),
+                (&json!(true), &json!("ignored")),
+                "{r}"
+            );
+            assert_eq!(r["text"].as_str().unwrap(), cmd, "{url}");
+            assert_eq!((s.report_loads(), s.detect_runs()), (1, 1));
+            let again = call(&s, "graph_report", json!({})).await;
+            assert_eq!(again["text"], r["text"]);
+            assert_eq!(s.report_loads(), 1, "a page hit runs no load");
+            // `communities` shares the memo: no second detect.
+            call(&s, "communities", json!({})).await;
+            assert_eq!(s.detect_runs(), 1);
+            s.close().await;
+        });
+    }
+    // A cold `communities` first: the report then loads, but runs no detect.
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        call(&s, "communities", json!({})).await;
+        let r = call(&s, "graph_report", json!({})).await;
+        assert_eq!(r["text"].as_str().unwrap(), cmd);
+        assert_eq!((s.report_loads(), s.detect_runs()), (1, 1));
+        s.close().await;
+    });
+
+    // A working delta that adds b1 -> a1 does not change the page.
+    let head = e.git(&src, &["rev-parse", "HEAD"]);
+    let g = e.tag(&graph, &head).unwrap();
+    let _w = FakeWatcher::start(&src);
+    let path = graph.join("deltas/WORKING.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let id = |n: &'static str| {
+            let s = &s;
+            async move { NodeId::parse(&id_of(s, n).await.unwrap()).unwrap() }
+        };
+        let mut r = Records::default();
+        r.add_edges.insert(Edge {
+            kind: EdgeKind::Calls,
+            from: id("b1").await,
+            to: Target::Node(id("a1").await),
+        });
+        s.close().await;
+        std::fs::write(&path, working_delta(&head, &g, r)).unwrap();
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let hubs = call(&s, "hubs", json!({})).await;
+        assert_eq!(hubs["view"]["working"], json!("applied"), "{hubs}");
+        let got = call(&s, "graph_report", json!({})).await;
+        assert_eq!(got["view"]["working"], json!("ignored"), "{got}");
+        assert_eq!(got["text"].as_str().unwrap(), cmd);
+        s.close().await;
+    });
+}
+
+/// add-orientation-report spec scenario "Untagged source HEAD": the view is
+/// not exact, the head line names the ancestor graph commit, and the command
+/// refuses the same revision.
+#[test]
+fn report_on_an_untagged_head() {
+    let e = Env::new();
+    let (src, graph) = two_groups(&e);
+    let one = e.git(&src, &["rev-parse", "HEAD"]);
+    let g1 = e.tag(&graph, &one).unwrap();
+    write(&src, "c.py", "def c0():\n    pass\n");
+    let two = e.commit_nohook(&src, "two");
+    assert!(e.tag(&graph, &two).is_none());
+    rt().block_on(async {
+        let s = serve::open(&src, Some("memory:")).await.unwrap();
+        let r = call(&s, "graph_report", json!({})).await;
+        assert_eq!(r["view"]["exact"], json!(false), "{r}");
+        let line = format!("Source `{one}`, graph `{g1}`,");
+        assert!(r["text"].as_str().unwrap().contains(&line), "{r}");
+        s.close().await;
+    });
+    let cmd = e.giraph(&src, &["report"], &[]);
+    assert_eq!(cmd.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&cmd.stderr).contains("giraph backfill"));
+}
+
 /// The File node and one Function node of `path` as the watcher would give
 /// them for `bytes` (`add-rationale-and-section-nodes` D6 tests).
 fn working_file(path: &str, bytes: &[u8], fn_qn: &str, span: [u32; 2]) -> giraph::graph::model::Records {

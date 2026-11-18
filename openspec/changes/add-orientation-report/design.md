@@ -241,3 +241,14 @@ The design review ran on 2026-11-17.
 **Findings dismissed:** none.
 
 **Cross-change items.** D6 names the shared helper for `resolve_commit`, `accepted_tag`, and `fold_at` (with `add-graph-exports` and `history::resolve`). D6 also names the difference between `giraph q graph_report` and `giraph report` for `docs/cli.md`. This change archives after `add-community-detection`, because it depends on the `working` value `ignored`.
+
+## Implementation notes
+
+The implementation follows the design above. These points differ from it or add to it.
+
+- **Deviation: the resource `giraph://report` is now listed.** `add-http-mcp-transport` has landed, and `graph_report` now exists. So `Registry::resources` lists `giraph://report` after `giraph://tools`, and `giraph://report/<name>` after the status URIs. A read runs `Registry::call("graph_report", {})` and returns the `text`, with the type `text/markdown`. This replaces D8 and the non-goal of the proposal.
+- **Deviation: the question verb is the bare form.** Template 5 reads "Why does `f3` call `g0`?". D3 gives the verbs `calls`, `inherits from`, `implements`, and `reads` for the Bridges lines. The question uses `call`, `inherit from`, `implement`, and `read`, so the sentence is correct English.
+- **The shared helper `sync::graph_of_rev`.** `add-graph-exports` had landed, so task 2.5 applies. `graph_of_rev(repo, rev)` returns the source sha and the accepted tag. `export::load`, `history::resolve`, and `report::run` call it. The error texts are unchanged.
+- **The `-o` check.** `report::main` reuses `export::refuse_graph_path`, so the command never writes inside the graph repository, as `giraph export` does.
+- **Test seam.** `Session::report_loads` counts the loads of `graph_report`, under the feature `test-seams`. The memo test uses it to show that a page hit runs no load.
+- **Shared items reused.** `Projection`, `hubs`, `cycles`, `file_edges`, `HUB_DEFAULT_KINDS`, `Communities`, the memo, the gate, `COMMITTED_ONLY`, the working value `ignored`, `platform::write_atomic`, and `assets/tools.md`. This change adds no second owner of these.

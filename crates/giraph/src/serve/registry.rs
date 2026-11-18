@@ -137,41 +137,63 @@ impl Registry {
         session.call(name, &args).await
     }
 
-    /// The resources in list order (D7): `(uri, MIME type)`.
+    /// The resources in list order (add-http-mcp-transport D7): `(uri, MIME
+    /// type)`. The report URIs come with the tool `graph_report`
+    /// (add-orientation-report D8).
     pub fn resources(&self) -> Vec<(String, &'static str)> {
         let mut v = vec![
             ("giraph://status".to_owned(), "application/json"),
             ("giraph://tools".to_owned(), "text/markdown"),
+            ("giraph://report".to_owned(), "text/markdown"),
         ];
-        // `giraph://report` and `giraph://report/<name>` come with the tool
-        // `graph_report` (add-orientation-report D8).
         v.extend(
             self.names()
                 .iter()
                 .map(|n| (format!("giraph://status/{n}"), "application/json")),
         );
+        v.extend(
+            self.names()
+                .iter()
+                .map(|n| (format!("giraph://report/{n}"), "text/markdown")),
+        );
         v
     }
 
     /// The content of resource `uri`, or `None` for an unknown URI. A status
-    /// URI runs `graph_status`, so the content equals the tool result.
+    /// URI runs `graph_status`, so the content equals the tool result. A
+    /// report URI runs `graph_report` and gives its `text`.
     pub async fn read(&self, uri: &str) -> Option<Result<(&'static str, String), ToolError>> {
         if uri == "giraph://tools" {
             return Some(Ok(("text/markdown", TOOLS_MD.to_owned())));
         }
+        let (tool, name) = match uri {
+            "giraph://status" => ("graph_status", None),
+            "giraph://report" => ("graph_report", None),
+            _ => match (
+                uri.strip_prefix("giraph://status/"),
+                uri.strip_prefix("giraph://report/"),
+            ) {
+                (Some(n), _) => ("graph_status", Some(n)),
+                (_, Some(n)) => ("graph_report", Some(n)),
+                _ => return None,
+            },
+        };
         let mut args = Map::new();
-        if uri != "giraph://status" {
-            let name = uri.strip_prefix("giraph://status/")?;
-            self.names().contains(&name).then_some(())?;
-            args.insert("project".into(), json!(name));
-        } else if let Some(first) = self.names().first() {
-            args.insert("project".into(), json!(first));
+        match name {
+            Some(n) => {
+                self.names().contains(&n).then_some(())?;
+                args.insert("project".into(), json!(n));
+            }
+            None => {
+                if let Some(first) = self.names().first() {
+                    args.insert("project".into(), json!(first));
+                }
+            }
         }
-        Some(
-            self.call("graph_status", args)
-                .await
-                .map(|v| ("application/json", v.to_string())),
-        )
+        Some(self.call(tool, args).await.map(|v| match tool {
+            "graph_report" => ("text/markdown", v["text"].as_str().unwrap_or_default().to_owned()),
+            _ => ("application/json", v.to_string()),
+        }))
     }
 
     /// Closes the store of each resident session. An evicted session that a
@@ -398,11 +420,15 @@ mod tests {
             [
                 "giraph://status",
                 "giraph://tools",
+                "giraph://report",
                 "giraph://status/p0",
-                "giraph://status/p1"
+                "giraph://status/p1",
+                "giraph://report/p0",
+                "giraph://report/p1"
             ]
         );
         assert!(rt.block_on(r.read("giraph://status/other")).is_none());
+        assert!(rt.block_on(r.read("giraph://report/other")).is_none());
         assert!(rt.block_on(r.read("giraph://nope")).is_none());
         let (mime, text) = rt.block_on(r.read("giraph://tools")).unwrap().unwrap();
         assert_eq!((mime, text.as_str()), ("text/markdown", TOOLS_MD));

@@ -168,6 +168,11 @@ pub fn list() -> Vec<(&'static str, &'static str, Value)> {
             obj(json!({"limit": limit}), &[]),
         ),
         (
+            GRAPH_REPORT,
+            "One Markdown page that maps the repository: the source commit and counts (nodes and edges per kind, the CALLS share of CALLS and USAGE, the languages), the top 10 hubs, the file import cycles, the communities, the bridges between them, and up to 7 suggested questions that each name the tool to call. No argument. The same graph commit and the same giraph version give the same page, at most 16,000 bytes. A section with no data holds None. Result: {text}. From the committed graph only: view.working is ignored. Use it first in an unknown repository; then hubs, communities, and callers for the details.",
+            obj(json!({}), &[]),
+        ),
+        (
             COMMIT_CHANGES,
             "What one commit changed, by name, grouped by file: the change from its base (the nearest first-parent ancestor with a graph commit; for a merge, the first parent) to the commit. Each file entry has added, changed, and removed lists of {name, kind, qn?, sig?} (qn: the name inside the file, only when it differs from name; sig: only to tell overloads apart), moved (the count of nodes whose only change is their line span), and status added or removed for a new or deleted file. rev: any revision, such as a short sha. path: only files whose path starts with it. limit: the number of file entries. No view block: history does not depend on HEAD.",
             obj(
@@ -276,10 +281,12 @@ pub const BRANCH_IMPACT: &str = "branch_impact";
 pub const COMMUNITIES: &str = "communities";
 pub const GET_COMMUNITY: &str = "get_community";
 pub const BRIDGES: &str = "bridges";
+/// The orientation page (add-orientation-report D7). `Server::call_once`
+/// answers it from the memo; `tools::call` never sees it.
+pub const GRAPH_REPORT: &str = "graph_report";
 /// The tools that answer from the committed graph only, with `view.working`
-/// `ignored` (add-community-detection D6). add-orientation-report adds
-/// `graph_report`.
-pub const COMMITTED_ONLY: [&str; 3] = [COMMUNITIES, GET_COMMUNITY, BRIDGES];
+/// `ignored` (add-community-detection D6, add-orientation-report D7).
+pub const COMMITTED_ONLY: [&str; 4] = [COMMUNITIES, GET_COMMUNITY, BRIDGES, GRAPH_REPORT];
 
 /// `communities`, `get_community`, and `bridges` (add-community-detection
 /// D8) over the memo value `c`; `r` gives the node rows of the page.

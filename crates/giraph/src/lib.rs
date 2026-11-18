@@ -55,6 +55,7 @@ pub mod query;
 pub mod queue;
 pub mod read;
 pub mod repo;
+pub mod report;
 pub mod serve;
 pub mod state;
 pub mod store;

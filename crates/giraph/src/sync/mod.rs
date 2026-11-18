@@ -59,6 +59,17 @@ pub fn fold_at<'c>(repo: &GraphRepo, cache: &'c mut FoldCache, commit: &str) -> 
     })
 }
 
+/// The one owner of the rev steps of `export`, `report`, and `history`
+/// (add-orientation-report D6): resolve `rev` to a source sha, then find its
+/// accepted tag. Returns `(source sha, graph commit)`.
+pub fn graph_of_rev(repo: &GraphRepo, rev: &str) -> std::result::Result<(String, String), String> {
+    let sha = repo::resolve_commit(&repo.source, rev).map_err(|e| format!("unknown revision {rev}: {e}"))?;
+    let tags = repo.tags().map_err(|e| e.to_string())?;
+    let commit =
+        accepted_tag(repo, &tags, &sha).ok_or_else(|| format!("no graph commit for {sha}; run giraph backfill"))?;
+    Ok((sha, commit))
+}
+
 /// Why graph commit `commit` cannot be the target of `refs/tags/src/<sha>`,
 /// if it cannot (D8 acceptance rule). Its subject must be `src <sha>`, or
 /// `src <b>` with `b` an ancestor of `sha` (empty-delta alias, AC-11).

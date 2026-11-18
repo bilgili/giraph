@@ -16,7 +16,7 @@ use crate::graph::cache::FoldCache;
 use crate::graph::model::{EdgeKind, Graph, NodeId, Target, hex16};
 use crate::query::Strength;
 use crate::repo::GraphRepo;
-use crate::sync::{accepted_tag, fold_at};
+use crate::sync::fold_at;
 
 pub mod cypher;
 pub mod graphml;
@@ -249,11 +249,7 @@ pub fn folder_of(n: &XNode) -> String {
 /// selects without `--path`: its seeds use the prefix and the callees stay
 /// outside it.
 pub fn load(repo: &GraphRepo, o: &Options) -> Result<(Export, Meta), String> {
-    let sha =
-        crate::repo::resolve_commit(&repo.source, &o.rev).map_err(|e| format!("unknown revision {}: {e}", o.rev))?;
-    let tags = repo.tags().map_err(|e| e.to_string())?;
-    let commit =
-        accepted_tag(repo, &tags, &sha).ok_or_else(|| format!("no graph commit for {sha}; run giraph backfill"))?;
+    let (sha, commit) = crate::sync::graph_of_rev(repo, &o.rev)?;
     let mut cache = FoldCache::default();
     let folded = fold_at(repo, &mut cache, &commit).map_err(|e| e.to_string())?;
     let filter = Filter {
@@ -305,7 +301,7 @@ pub fn run(repo: &GraphRepo, o: &Options) -> Result<(), String> {
 /// D6: the canonical parent of `file` must be outside the graph repository
 /// and outside `<graph>.worktrees/`. `platform::write_atomic` follows a link
 /// at `file` (add-agent-install D6), so the check uses its write target.
-fn refuse_graph_path(repo: &GraphRepo, file: &Path) -> Result<(), String> {
+pub(crate) fn refuse_graph_path(repo: &GraphRepo, file: &Path) -> Result<(), String> {
     let target = crate::platform::write_target(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let parent = match target.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,

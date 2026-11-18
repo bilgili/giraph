@@ -935,9 +935,9 @@ giraph report [--rev <rev>] [-o <file>]
 | `--rev <rev>` | The source commit. The default is `HEAD`. The commit needs an accepted tag. |
 | `-o <file>` | Writes the file. The default is standard output. |
 
-The page has these sections, in this order:
+The page starts with a head line. The head line names the source commit, the graph commit, and the giraph version. The page then has these sections, in this order:
 
-1. **Summary.** The source commit, the graph commit, and the giraph version. The node and edge counts for each kind. The `CALLS` share of all `CALLS` and `USAGE` edges. The languages with their file counts. The `CALLS` share is not a call proof rate, because `USAGE` also holds plain references.
+1. **Summary.** The node and edge counts for each kind. The `CALLS` share of all `CALLS` and `USAGE` edges. The languages with their file counts. The `CALLS` share is not a call proof rate, because `USAGE` also holds plain references.
 2. **Hubs.** The top 10 symbols by the number of proven edges that target them (the tool `hubs`, direction `in`).
 3. **Cycles.** The first 5 import cycles of files (the tool `cycles`, level `file`).
 4. **Communities.** The first 10 communities with label, size, cohesion, and id (the tool `communities`).

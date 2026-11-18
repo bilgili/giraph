@@ -45,4 +45,4 @@ None.
 ## Non-goals
 
 - Questions from an LLM (large language model).
-- The MCP resource `giraph://report`. `add-http-mcp-transport` has a closed resource list. A later change can add the row (`design.md` D8).
+- (Removed) The change now lists the MCP resources `giraph://report` and `giraph://report/<name>` (`design.md` D8).

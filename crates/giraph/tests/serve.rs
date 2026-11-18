@@ -2160,6 +2160,25 @@ fn two_groups(e: &Env) -> (PathBuf, PathBuf) {
     )
 }
 
+/// `two_groups` plus a second import (`beta` imports `alpha`: one file
+/// cycle) and one call of an undefined name (a `USAGE` edge), so the page
+/// has a Cycles line, question template 3, and a `USAGE` count.
+fn cyclic_groups(e: &Env) -> (PathBuf, PathBuf) {
+    repo_with(
+        e,
+        &[
+            (
+                "alpha.py",
+                "from beta import b0\n\ndef a0():\n    a1()\n    a2()\n\ndef a1():\n    a2()\n    a3()\n\ndef a2():\n    a3()\n    a0()\n\ndef a3():\n    a0()\n    b0()\n",
+            ),
+            (
+                "beta.py",
+                "from alpha import a0\n\ndef b0():\n    b1()\n    b2()\n\ndef b1():\n    b2()\n    b3()\n\ndef b2():\n    b3()\n    b0()\n\ndef b3():\n    b0()\n    undefined_name()\n",
+            ),
+        ],
+    )
+}
+
 /// add-community-detection spec scenarios "List communities", "Bridge
 /// edge", "Unknown community", and "Committed-only tool"; the same bytes
 /// on `memory:` and `sqlite:`.
@@ -2294,11 +2313,14 @@ fn parallel_cold_calls_detect_once() {
 fn report_tool_matches_the_command() {
     use giraph::graph::model::{Edge, EdgeKind, NodeId, Records, Target};
     let e = Env::new();
-    let (src, graph) = two_groups(&e);
+    let (src, graph) = cyclic_groups(&e);
     let cmd = e.giraph(&src, &["report"], &[]);
     assert!(cmd.status.success(), "{}", String::from_utf8_lossy(&cmd.stderr));
     let cmd = String::from_utf8(cmd.stdout).unwrap();
     assert!(cmd.starts_with("# giraph report\n"), "{cmd}");
+    assert!(cmd.contains("- 2 files: "), "a file cycle is listed: {cmd}");
+    assert!(cmd.contains("Why does `"), "question template 3 runs: {cmd}");
+    assert!(cmd.contains("USAGE 1"), "the unresolved call is counted: {cmd}");
     for url in stores(&e) {
         rt().block_on(async {
             let s = serve::open(&src, Some(&url)).await.unwrap();

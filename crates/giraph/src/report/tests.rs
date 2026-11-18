@@ -265,3 +265,81 @@ fn guard_cuts_at_a_line_end() {
     let short = "ok\n".to_owned();
     assert_eq!(guard(short.clone()), short);
 }
+
+/// The text of the section `## <name>`, up to the next section.
+fn section<'a>(page: &'a str, name: &str) -> &'a str {
+    let at = page.find(&format!("## {name}\n")).unwrap();
+    let rest = &page[at + 3..];
+    rest.find("\n## ").map_or(rest, |e| &rest[..e])
+}
+
+/// The caps of D3: 10 hubs, 5 cycles, 8 members, 10 communities, 5 bridges,
+/// and 10 languages, each followed by `and <k> more` where the list has one.
+#[test]
+fn caps_hold() {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    // 12 hubs: each has a caller, so each has a score of 1.
+    for i in 0..12 {
+        let (a, b) = (
+            node(Kind::Function, "h.py", &format!("h.a{i}")),
+            node(Kind::Function, "h.py", &format!("h.b{i}")),
+        );
+        edges.push(edge(EdgeKind::Calls, &a, &b));
+        nodes.extend([a, b]);
+    }
+    // 6 two-file cycles and one cycle of 10 files.
+    let ring = |tag: &str, n: usize, nodes: &mut Vec<Node>, edges: &mut Vec<Edge>| {
+        let ms: Vec<Node> = (0..n)
+            .map(|i| {
+                let f = format!("{tag}{i}.py");
+                nodes.push(node(Kind::File, &f, &f));
+                node(Kind::Module, &f, &format!("{tag}{i}"))
+            })
+            .collect();
+        for i in 0..n {
+            edges.push(edge(EdgeKind::Imports, &ms[i], &ms[(i + 1) % n]));
+        }
+        nodes.extend(ms);
+    };
+    for c in 0..6 {
+        ring(&format!("c{c}_"), 2, &mut nodes, &mut edges);
+    }
+    ring("big_", 10, &mut nodes, &mut edges);
+    // 12 cliques of 4, chained by one call: 12 communities, 11 bridges.
+    let mut prev: Option<Node> = None;
+    for k in 0..12 {
+        let fs: Vec<Node> = (0..4)
+            .map(|i| node(Kind::Function, &format!("k{k}.py"), &format!("k{k}.f{i}")))
+            .collect();
+        for i in 0..4 {
+            for j in i + 1..4 {
+                edges.push(edge(EdgeKind::Calls, &fs[i], &fs[j]));
+            }
+        }
+        if let Some(p) = &prev {
+            edges.push(edge(EdgeKind::Calls, p, &fs[0]));
+        }
+        prev = Some(fs[3].clone());
+        nodes.extend(fs);
+    }
+    // 12 file extensions, and one file with no language.
+    for ext in [
+        "py", "rs", "js", "ts", "go", "java", "c", "cpp", "rb", "cs", "php", "swift", "kt", "scala", "lua",
+    ] {
+        let f = format!("lang.{ext}");
+        nodes.push(node(Kind::File, &f, &f));
+    }
+    nodes.push(node(Kind::File, "x.zzzunknown", "x.zzzunknown"));
+    let page = build(&graph(&nodes, edges));
+    let rows = |s: &str| s.lines().filter(|l| l.starts_with("| `")).count();
+    let lines = |s: &str, p: &str| s.lines().filter(|l| l.starts_with(p)).count();
+    assert_eq!(rows(section(&page, "Hubs")), 10, "{page}");
+    assert_eq!(rows(section(&page, "Communities")), 10, "{page}");
+    assert_eq!(lines(section(&page, "Cycles"), "- "), 5, "{page}");
+    assert_eq!(lines(section(&page, "Bridges"), "- "), 5, "{page}");
+    assert!(section(&page, "Cycles").contains("and 2 more"), "{page}");
+    assert!(page.contains("other 1"), "{page}");
+    let langs = page.lines().find(|l| l.starts_with("- Languages:")).unwrap();
+    assert!(langs.contains(" more"), "{langs}");
+}

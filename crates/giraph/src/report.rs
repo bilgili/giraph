@@ -184,11 +184,18 @@ fn node_row(n: &Node) -> (String, String) {
 /// The verb of a bridge line (D3), and its bare form for a question (D4: "Why
 /// does X call Y?").
 fn verb(k: EdgeKind) -> &'static str {
+    words(k).0
+}
+
+/// The (verb, bare verb) of a community edge kind. A new community kind
+/// must be named here.
+fn words(k: EdgeKind) -> (&'static str, &'static str) {
     match k {
-        EdgeKind::Calls => "calls",
-        EdgeKind::Inherits => "inherits from",
-        EdgeKind::Implements => "implements",
-        _ => "reads",
+        EdgeKind::Calls => ("calls", "call"),
+        EdgeKind::Inherits => ("inherits from", "inherit from"),
+        EdgeKind::Implements => ("implements", "implement"),
+        EdgeKind::Reads => ("reads", "read"),
+        other => unreachable!("{other:?} is not a community edge kind"),
     }
 }
 
@@ -291,12 +298,7 @@ pub fn page(head: &Head, x: &Inputs, c: &Communities) -> String {
 }
 
 fn bare(k: EdgeKind) -> &'static str {
-    match k {
-        EdgeKind::Calls => "call",
-        EdgeKind::Inherits => "inherit from",
-        EdgeKind::Implements => "implement",
-        _ => "read",
-    }
+    words(k).1
 }
 
 /// The templates of D4, in order. A template whose data does not exist is
@@ -385,7 +387,10 @@ pub fn run(repo: &GraphRepo, rev: &str) -> std::result::Result<String, String> {
     let (sha, commit) = crate::sync::graph_of_rev(repo, rev)?;
     let mut cache = FoldCache::default();
     let folded = crate::sync::fold_at(repo, &mut cache, &commit).map_err(|e| e.to_string())?;
-    let source = repo.graph_commit_source(&commit).ok().flatten().unwrap_or(sha);
+    let source = repo
+        .graph_commit_source(&commit)
+        .map_err(|e| e.to_string())?
+        .unwrap_or(sha);
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .map_err(|e| e.to_string())?;

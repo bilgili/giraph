@@ -50,8 +50,7 @@ pub struct Resolved {
 /// D2 steps 1 to 5. Errors: an unknown `rev`, no accepted tag, and git
 /// parents without an accepted tag on the first-parent chain.
 pub fn resolve(repo: &GraphRepo, rev: &str) -> Result<Resolved> {
-    let (sha, graph) = crate::sync::graph_of_rev(repo, rev)?;
-    let tags = repo.tags()?;
+    let (sha, graph, tags) = crate::sync::graph_of_rev_tags(repo, rev)?;
     let parents = parents(&repo.source, &sha)?;
     let base = if parents.is_empty() {
         None

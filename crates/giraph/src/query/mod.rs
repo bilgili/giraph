@@ -718,41 +718,59 @@ pub async fn impact<R: GraphRead>(
     cross_language: bool,
     depth: Option<usize>,
 ) -> Result<Impact> {
+    let seeds = impact_starts(r, id).await?.into_iter().map(|n| (n.id, 0)).collect();
+    impact_seeded(r, seeds, kinds, include_unproven, cross_language, depth).await
+}
+
+/// The start set of [`impact`]: the node `id`, or every node of its
+/// partition for a File or Module node.
+pub async fn impact_starts<R: GraphRead>(r: &mut R, id: &NodeId) -> Result<Vec<Node>> {
     let start = node(r, id).await?;
-    let starts: Vec<Node> = if matches!(start.kind, Kind::File | Kind::Module) {
+    Ok(if matches!(start.kind, Kind::File | Kind::Module) {
         r.nodes_in_files(&[start.partition_key()]).await?
     } else {
         vec![start]
-    };
-    impact_seeded(r, starts, kinds, include_unproven, cross_language, depth).await
+    })
 }
 
-/// The walk of [`impact`] from a whole start set (add-branch-impact-tool
-/// D1, D5): each reached node with its smallest depth over all starts. The
-/// starts are seen from the start, so no start is a hit. No partition
-/// expansion: the caller gives the starts it means.
+/// The walk of [`impact`] from seeds with depths (add-branch-impact-tool
+/// D1, D5; add-multi-repo-graph D7): each reached node with its smallest
+/// depth over all seeds. The bucketed rule: level 0 is the seeds at depth
+/// 0; level `d` is the seeds at depth `d` plus the reverse neighbours of
+/// level `d - 1`, less each node of an earlier level. A seed at depth 0 is a
+/// start and never a hit; a seed at depth 1 or more is a hit and counts
+/// toward [`IMPACT_MAX`]. No partition expansion: the caller gives the
+/// seeds it means. Seeds deeper than `depth` are left out.
 pub async fn impact_seeded<R: GraphRead>(
     r: &mut R,
-    starts: Vec<Node>,
+    seeds: BTreeMap<NodeId, usize>,
     kinds: &[EdgeKind],
     include_unproven: bool,
     cross_language: bool,
     depth: Option<usize>,
 ) -> Result<Impact> {
-    let depth = clamp_depth(depth);
-    let mut frontier = starts;
-    let mut seen: BTreeSet<NodeId> = frontier.iter().map(|n| n.id).collect();
-    let mut found: Vec<(NodeId, usize)> = Vec::new();
-    let mut truncated = false;
-    // Name-targeted edges under `include_unproven`: the USAGE, INHERITS,
-    // IMPLEMENTS, TYPE_REF, and REFERENCES that the request names (an
-    // unresolved callee or base, a Rust trait impl, a type name, a foreign
-    // key: `rust-qualified-calls-and-impls` D4, `signature-type-edges` D7,
-    // `add-schema-and-package-nodes` D7), and USAGE for CALLS. An empty
-    // `kinds` reads every kind, as `edges_to` does. DEPENDS_ON has its own
-    // read and rule ([`depends_hit`]).
+    walk(
+        r,
+        seeds,
+        kinds,
+        include_unproven,
+        cross_language,
+        depth,
+        IMPACT_NAME_EDGES,
+        false,
+    )
+    .await
+}
+
+/// The name kinds that [`impact`] reads under `include_unproven` for the
+/// edge kinds `kinds`: the USAGE, INHERITS, IMPLEMENTS, TYPE_REF, and
+/// REFERENCES that the request names (an unresolved callee or base, a Rust
+/// trait impl, a type name, a foreign key: `rust-qualified-calls-and-impls`
+/// D4, `signature-type-edges` D7, `add-schema-and-package-nodes` D7), and
+/// USAGE for CALLS. An empty `kinds` names every kind, as `edges_to` does.
+fn name_kinds(kinds: &[EdgeKind]) -> Vec<EdgeKind> {
     let wanted = |k: EdgeKind| kinds.is_empty() || kinds.contains(&k);
-    let by_name: Vec<EdgeKind> = [
+    [
         EdgeKind::Implements,
         EdgeKind::Inherits,
         EdgeKind::References,
@@ -761,22 +779,138 @@ pub async fn impact_seeded<R: GraphRead>(
     ]
     .into_iter()
     .filter(|k| wanted(*k) || (*k == EdgeKind::Usage && kinds.contains(&EdgeKind::Calls)))
-    .collect();
-    let by_package = wanted(EdgeKind::DependsOn);
+    .collect()
+}
+
+/// The links into the dependent repository `r` (add-multi-repo-graph D7):
+/// the name edges of `kinds` whose name matches a node of `targets` (nodes
+/// of a dependency, with their depths) by the rule of `callers`, from the
+/// language family of that node unless `cross_language`. Each source node
+/// gets 1 + the smallest depth of a target that it matches. It is the name
+/// step of [`impact`] ([`unproven_into`]), so the two rules cannot drift.
+/// The read spends `budget`; `true` when the budget cut it.
+pub async fn links_to<R: GraphRead>(
+    r: &mut R,
+    targets: &[(Node, usize)],
+    kinds: &[EdgeKind],
+    cross_language: bool,
+    budget: &mut usize,
+) -> Result<(BTreeMap<NodeId, usize>, bool)> {
+    let mut depth_of: BTreeMap<NodeId, usize> = BTreeMap::new();
+    for (n, d) in targets {
+        let e = depth_of.entry(n.id).or_insert(*d);
+        *e = (*e).min(*d);
+    }
+    let nodes: Vec<Node> = targets.iter().map(|(n, _)| n.clone()).collect();
+    let (hits, cut) = unproven_into(r, &nodes, kinds, cross_language, budget, |_| false).await?;
+    let mut out: BTreeMap<NodeId, usize> = BTreeMap::new();
+    for (e, ids) in hits {
+        let Some(d) = ids.iter().filter_map(|id| depth_of.get(id)).min() else {
+            continue;
+        };
+        let at = out.entry(e.from).or_insert(d + 1);
+        *at = (*at).min(d + 1);
+    }
+    Ok((out, cut))
+}
+
+/// `impact` in a dependent repository (add-multi-repo-graph D7 steps 3 and
+/// 4): the [`links_to`] hits of the reached nodes `targets` of its
+/// dependencies are the seeds of the bucketed walk. Only targets above
+/// the depth limit seed. The links read the name budget of `r`. The link
+/// kinds are the name kinds of `kinds`, and IMPORTS when `kinds` is empty
+/// or names it.
+pub async fn impact_linked<R: GraphRead>(
+    r: &mut R,
+    targets: &[(Node, usize)],
+    kinds: &[EdgeKind],
+    cross_language: bool,
+    depth: Option<usize>,
+) -> Result<Impact> {
+    let limit = clamp_depth(depth);
+    let mut link_kinds = name_kinds(kinds);
+    if kinds.is_empty() || kinds.contains(&EdgeKind::Imports) {
+        link_kinds.push(EdgeKind::Imports);
+    }
+    let near: Vec<(Node, usize)> = targets.iter().filter(|(_, d)| *d < limit).cloned().collect();
     let mut budget = IMPACT_NAME_EDGES;
+    let (seeds, cut) = links_to(r, &near, &link_kinds, cross_language, &mut budget).await?;
+    walk(r, seeds, kinds, true, cross_language, depth, budget, cut).await
+}
+
+/// `callers` links into the dependent repository `r` (add-multi-repo-graph
+/// D7): the USAGE edges whose name matches the node `n` of the home
+/// repository by the rule of [`callers`], each with its source node. Edge
+/// order as in `callers`.
+pub async fn callers_links<R: GraphRead>(
+    r: &mut R,
+    n: &Node,
+    cross_language: bool,
+    limit: Option<usize>,
+) -> Result<Page<Hit>> {
+    let limit = clamp_limit(limit);
+    let mut edges = unproven_to(r, n, cross_language, &[EdgeKind::Usage], limit + 1).await?;
+    edges.sort();
+    edges.truncate(limit + 1);
+    let hits = with_nodes(r, edges, |e| Some(e.from)).await?;
+    Ok(Page::of(hits, limit))
+}
+
+/// The bucketed walk of [`impact_seeded`] with the name budget `budget` and
+/// the start state `truncated` (a link read before it can spend both).
+#[allow(clippy::too_many_arguments)]
+async fn walk<R: GraphRead>(
+    r: &mut R,
+    seeds: BTreeMap<NodeId, usize>,
+    kinds: &[EdgeKind],
+    include_unproven: bool,
+    cross_language: bool,
+    depth: Option<usize>,
+    budget: usize,
+    truncated: bool,
+) -> Result<Impact> {
+    let depth = clamp_depth(depth);
+    // The seeds of each level after level 0, by depth.
+    let mut pending: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+    let mut level0 = Vec::new();
+    for (id, d) in seeds {
+        match d {
+            0 => level0.push(id),
+            d if d <= depth => pending.entry(d).or_default().push(id),
+            _ => {}
+        }
+    }
+    let mut frontier = r.nodes(&level0).await?;
+    let mut seen: BTreeSet<NodeId> = level0.into_iter().collect();
+    let mut found: Vec<(NodeId, usize)> = Vec::new();
+    let mut truncated = truncated;
+    // DEPENDS_ON has its own read and rule ([`depends_hit`]).
+    let wanted = |k: EdgeKind| kinds.is_empty() || kinds.contains(&k);
+    let by_name = name_kinds(kinds);
+    let by_package = wanted(EdgeKind::DependsOn);
+    let mut budget = budget;
     let mut stop = false;
     // The DEPENDS_ON name edges of every Python Package and their sources,
     // read at the first level with a Python frontier (D7).
     let mut py_deps: Option<(Vec<Edge>, BTreeMap<NodeId, Node>)> = None;
     for d in 1..=depth {
-        if stop || frontier.is_empty() || found.len() >= IMPACT_MAX {
+        if stop || found.len() >= IMPACT_MAX || (frontier.is_empty() && pending.is_empty()) {
             break;
         }
-        let cap = IMPACT_MAX - found.len() + 1;
-        let targets: Vec<Target> = frontier.iter().map(|n| Target::Node(n.id)).collect();
-        let edges = r.edges_to(&targets, kinds, Some(cap)).await?;
-        truncated |= edges.len() >= cap;
-        let mut next: BTreeSet<NodeId> = edges.iter().map(|e| e.from).filter(|f| !seen.contains(f)).collect();
+        // The seeds of this level join the reverse neighbours of the last one.
+        let mut next: BTreeSet<NodeId> = pending
+            .remove(&d)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| !seen.contains(f))
+            .collect();
+        if !frontier.is_empty() {
+            let cap = IMPACT_MAX - found.len() + 1;
+            let targets: Vec<Target> = frontier.iter().map(|n| Target::Node(n.id)).collect();
+            let edges = r.edges_to(&targets, kinds, Some(cap)).await?;
+            truncated |= edges.len() >= cap;
+            next.extend(edges.iter().map(|e| e.from).filter(|f| !seen.contains(f)));
+        }
         if include_unproven {
             let (hits, cut) = unproven_into(r, &frontier, &by_name, cross_language, &mut budget, |f| {
                 seen.contains(f) || next.contains(f)
@@ -1053,7 +1187,8 @@ mod tests {
         }
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let seeded = |starts: Vec<Node>| {
-            rt.block_on(impact_seeded(&mut &g, starts, &IMPACT_KINDS, false, false, None))
+            let seeds = starts.into_iter().map(|n| (n.id, 0)).collect();
+            rt.block_on(impact_seeded(&mut &g, seeds, &IMPACT_KINDS, false, false, None))
                 .unwrap()
         };
         let i = seeded(vec![a.clone(), b.clone()]);
@@ -1066,5 +1201,42 @@ mod tests {
         assert_eq!(one, seeded(vec![a.clone()]));
         let d: Vec<(&str, usize)> = one.hits.iter().map(|(n, d)| (n.name.as_str(), *d)).collect();
         assert!(d.contains(&("b", 1)) && d.contains(&("y", 2)), "{d:?}");
+    }
+
+    /// add-multi-repo-graph D7, the counterexample of `walk-naive.cfg` in one
+    /// repository: seeds `{a1: 1, a2: 3}` and `a2 -> a1` give `a2` at depth
+    /// 2; a seed at depth 1 or more is a hit, a seed at depth 0 never is,
+    /// and two seeds of one node keep the smaller depth.
+    #[test]
+    fn bucketed_walk_keeps_the_smallest_depth() {
+        let (a0, a1, a2, b) = (f("a0"), f("a1"), f("a2"), f("b"));
+        let mut g = Graph::default();
+        for n in [&a0, &a1, &a2, &b] {
+            g.nodes.insert(n.id, n.clone());
+        }
+        for (from, to) in [(&a2, &a1), (&b, &a0)] {
+            g.edges.insert(Edge {
+                kind: EdgeKind::Calls,
+                from: from.id,
+                to: Target::Node(to.id),
+            });
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let run = |seeds: &[(&Node, usize)], depth| {
+            let seeds = seeds.iter().map(|(n, d)| (n.id, *d)).collect();
+            let i = rt
+                .block_on(impact_seeded(&mut &g, seeds, &IMPACT_KINDS, false, false, Some(depth)))
+                .unwrap();
+            i.hits.into_iter().map(|(n, d)| (n.name, d)).collect::<Vec<_>>()
+        };
+        let pair = |n: &str, d: usize| (n.to_owned(), d);
+        assert_eq!(run(&[(&a1, 1), (&a2, 3)], 3), [pair("a1", 1), pair("a2", 2)]);
+        // A seed at depth 0 is a start, not a hit; its caller is.
+        assert_eq!(
+            run(&[(&a0, 0), (&a1, 2)], 3),
+            [pair("b", 1), pair("a1", 2), pair("a2", 3)]
+        );
+        // Seeds past the depth limit, and levels past it, are left out.
+        assert_eq!(run(&[(&a1, 2), (&a0, 4)], 2), [pair("a1", 2)]);
     }
 }

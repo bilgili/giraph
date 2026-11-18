@@ -11,7 +11,7 @@ use giraph::graph::{build, codec, model::Delta};
 use giraph::repo::resolve_commit;
 use giraph::repo::tree::GitTree;
 
-const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | uninstall [--delete-graph] [--delete-notes] [--force] | agent install [--platform <name>]... [--scope project|user] [--nudge] | agent uninstall [--platform <name>]... [--scope project|user] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | docs [--rev <rev>] | docs --queue | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>] | report [--rev <rev>] [-o <file>]>";
+const USAGE: &str = "usage: giraph <--version | -V | index <path> [--rev <rev>] [-o <file>] | init [--graph-repo <path>] | install [--force] | uninstall [--delete-graph] [--delete-notes] [--force] | agent install [--platform <name>]... [--scope project|user] [--nudge] | agent uninstall [--platform <name>]... [--scope project|user] | backfill [--since <rev> | --all] | watch [-d | --stop] | fetch [<remote>] | push [<remote>] | mcp [--store <url>] [--vectors <url>] [--model <name>] [--workspace <file>] [--http <ip:port> [--token-file <path>] [--allowed-host <name>]... [--project <name>=<path>]...] | embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>] [--max-tokens <n>] [--precision fp32|fp16|int8] | embed --queue | docs [--rev <rev>] | docs --queue | q <tool> [<key>=<value>]... [--json <object>] [--format json|text] | q --list | search <text> [--rev <rev>] [--k <n>] [--max-tokens <n>] [--precision fp32|fp16|int8] | export <json|graphml|cypher|mermaid|html> [--rev <rev>] [-o <file>] [--path <prefix>] [--kinds <list>] [--node <id>] | report [--rev <rev>] [-o <file>]>";
 
 fn index(args: &[String]) -> Result<(), String> {
     let (mut path, mut rev, mut out): (Option<PathBuf>, String, Option<PathBuf>) = (None, "HEAD".into(), None);
@@ -134,6 +134,7 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
     use giraph::serve::{Session, Writes, http, protocol, registry};
     let (mut flag, mut vectors, mut model) = (None, None, None);
     let (mut addr, mut token_file, mut hosts, mut projects) = (None, None, Vec::new(), Vec::new());
+    let mut workspace = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let v = it.next().ok_or(USAGE)?.as_str();
@@ -146,8 +147,13 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
             "--token-file" => token_file = Some(Path::new(v)),
             "--allowed-host" => hosts.push(v.to_owned()),
             "--project" => projects.push(v.to_owned()),
+            // add-multi-repo-graph D1.
+            "--workspace" => workspace = Some(Path::new(v)),
             _ => return Err(USAGE.into()),
         }
+    }
+    if workspace.is_some() && !projects.is_empty() {
+        return Err("usage: --workspace does not work with --project".into());
     }
     // D3: read once, then gone, so no git child inherits the token.
     let env_token = std::env::var(http::TOKEN_ENV).ok();
@@ -185,13 +191,16 @@ fn mcp(cwd: &Path, args: &[String]) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let res = rt.block_on(async {
-        let registry = if projects.is_empty() {
+        // add-work-memory D8: standard input and output is the transport of
+        // the local user, so it may append findings; an HTTP session never
+        // writes (add-http-mcp-transport D4).
+        let writes = if http.is_some() { Writes::No } else { Writes::Local };
+        let registry = if let Some(file) = workspace {
+            // add-multi-repo-graph D3: each broken rule ends the start.
+            registry::Registry::single(Session::workspace(file, cwd, flag, vectors, model, writes).await?)
+        } else if projects.is_empty() {
             // mcp-serve-without-graph D1: a bad option ends the start; a missing
             // graph repository gives a closed session.
-            // add-work-memory D8: standard input and output is the transport of
-            // the local user, so it may append findings; an HTTP session never
-            // writes (add-http-mcp-transport D4).
-            let writes = if http.is_some() { Writes::No } else { Writes::Local };
             registry::Registry::single(Session::start(cwd, flag, vectors, model, writes).await?)
         } else {
             registry::Registry::many(projects, flag.map(str::to_owned))

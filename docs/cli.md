@@ -51,7 +51,7 @@ giraph backfill [--since <rev> | --all]
 giraph watch [-d | --stop]
 giraph fetch [<remote>]
 giraph push [<remote>]
-giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
+giraph mcp [--store <url>] [--vectors <url>] [--model <name>] [--workspace <file>]
            [--http <ip:port> [--token-file <path>] [--allowed-host <name>]...
             [--project <name>=<path>]...]
 giraph embed [--rev <rev>] [--model <name>] [--vectors <url>] [--max-memory <size>]
@@ -590,7 +590,7 @@ pushed 3 notes to origin
 Runs the MCP (Model Context Protocol) server on standard input and standard output. With `--http`, the server uses Streamable HTTP (Hypertext Transfer Protocol) at the path `/mcp`.
 
 ```
-giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
+giraph mcp [--store <url>] [--vectors <url>] [--model <name>] [--workspace <file>]
            [--http <ip:port> [--token-file <path>] [--allowed-host <name>]...
             [--project <name>=<path>]...]
 ```
@@ -604,8 +604,9 @@ giraph mcp [--store <url>] [--vectors <url>] [--model <name>]
 | `--token-file <path>` | path | none | The file that holds the bearer token. Only with `--http`. |
 | `--allowed-host <name>` | host name | none | One more `Host` value that the server accepts. Repeatable. Only with `--http`. |
 | `--project <name>=<path>` | name and path | none | Register a source worktree under a name. Repeatable. Only with `--http`. The name matches `[A-Za-z0-9_.-]{1,64}`. |
+| `--workspace <file>` | path | none | Serve the repositories of a workspace file. Each tool then takes `repo`. See `docs/workspace.md`. |
 
-Each option needs a value. An option without a value is a usage error. `--token-file`, `--allowed-host`, and `--project` without `--http` are usage errors. Each usage error text starts with `usage: `. See `docs/mcp-server.md`, section "HTTP transport".
+Each option needs a value. An option without a value is a usage error. `--token-file`, `--allowed-host`, and `--project` without `--http` are usage errors. `--workspace` with `--project` is a usage error. Each usage error text starts with `usage: `. See `docs/mcp-server.md`, section "HTTP transport".
 
 **Reads.**
 

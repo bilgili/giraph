@@ -254,7 +254,7 @@ Design review: no TLA+ model. `query` is a pure function of one read snapshot in
 Cross-change outcomes:
 
 - New node kinds (add-schema-and-package-nodes, add-rationale-and-section-nodes): the seed kinds stay `Function`, `Method`, `Class`, and `Variable` (D4). The later change decides about its kinds and names `query` in its Impact section.
-- add-multi-repo-graph D5: `query` becomes an `on_view` closure, and the `applied` gate moves with it (D8). The change that lands second does the merge.
+- add-multi-repo-graph D5: `query` becomes an `on_view` closure, and the `applied` gate moves with it (D8). The change that lands second does the merge. Merged by add-multi-repo-graph: `query` runs in the `op` of `on_view`, and reads the applied records from `ViewCtx`.
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 5.1 adds the `query` line there.
 - Merge order: no change must merge before this change.
 

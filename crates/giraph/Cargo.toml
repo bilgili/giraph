@@ -44,6 +44,9 @@ hyper = { version = "1.12", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 http-body-util = "0.1.5"
 bytes = "1.12"
+# The workspace file of `giraph mcp --workspace` (add-multi-repo-graph D2):
+# the parser only. Cargo.lock held it already through proc-macro-crate.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # SQLite index store (add-mcp-query-server D9); default, so `sqlite:` is the default store.
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"], optional = true }
 

@@ -57,6 +57,10 @@ At the start, the server writes one of these lines to standard error:
 
 For each successful open, also the open at the start, it writes `giraph mcp: opened <graph repository>`. A failed write to standard error, for example a closed pipe, does not stop the open.
 
+## Workspace
+
+`giraph mcp --workspace <file>` serves many source repositories from one server. A TOML file lists the repositories and their dependencies. Each tool then takes the argument `repo`. `graph_status` and `search_nodes` take `repo: "*"` for every repository. `callers` and `impact` take `dependents: true` with `include_unproven: true` for the unproven uses in the repositories that depend on `repo`. Without `--workspace`, the tools and results do not change. See `docs/workspace.md`.
+
 ## HTTP transport
 
 `giraph mcp --http <ip:port>` serves the same tools over Streamable HTTP at the path `/mcp`. The results are the same bytes as on standard input and output. The design is `openspec/changes/add-http-mcp-transport/design.md`.
@@ -114,7 +118,7 @@ The server lists MCP resources on both transports:
 
 | URI | MIME type | Content |
 |---|---|---|
-| `giraph://status` | `application/json` | The `graph_status` result. With projects: of the first project. |
+| `giraph://status` | `application/json` | The `graph_status` result. With projects: of the first project. With `--workspace`: with `repo: "*"`. |
 | `giraph://tools` | `text/markdown` | A short guide: one line for each tool and the question that it answers. |
 | `giraph://report` | `text/markdown` | The `text` of the `graph_report` result. With projects: of the first project. |
 | `giraph://status/<name>` | `application/json` | The `graph_status` result of project `<name>`. Only with `--project`. |

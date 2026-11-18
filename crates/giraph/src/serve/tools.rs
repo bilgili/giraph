@@ -727,7 +727,7 @@ fn need(args: &Map<String, Value>, k: &str) -> Result<String> {
     str_arg(args, k)?.ok_or_else(|| ToolError(format!("missing argument {k}")))
 }
 
-fn bool_arg(args: &Map<String, Value>, k: &str, default: bool) -> Result<bool> {
+pub(crate) fn bool_arg(args: &Map<String, Value>, k: &str, default: bool) -> Result<bool> {
     match arg(args, k) {
         None => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
@@ -1206,6 +1206,118 @@ fn cap_brief(v: &mut Value, max: usize) {
     }
 }
 
+/// `callers` and `callees` hits in `shape`.
+async fn hits_json<R: GraphRead>(r: &mut R, p: &Page<Hit>, shape: HitShape, callees: bool) -> Result<Value> {
+    Ok(match shape {
+        HitShape::Full => page(p, hit_json),
+        HitShape::Names => page(p, |h| hit_names_json(h, !callees)),
+        HitShape::Brief => hits_brief(r, p, callees).await?,
+    })
+}
+
+/// `callers` (the home part of add-multi-repo-graph D7): the result and the
+/// node that the reference names.
+pub async fn callers_home<R: GraphRead>(r: &mut R, args: &Map<String, Value>) -> Result<(Value, Node)> {
+    let shape = hit_shape(args)?;
+    let id = query::node_ref(r, ref_arg(args)?).await?;
+    let unproven = bool_arg(args, "include_unproven", false)?;
+    let limit = usize_arg(args, "limit")?;
+    let p = query::callers(r, &id, unproven, bool_arg(args, "cross_language", false)?, limit).await?;
+    let mut v = hits_json(r, &p, shape, false).await?;
+    if unproven {
+        add_same_name(r, &id, &mut v).await?;
+    }
+    let n = r
+        .nodes(&[id])
+        .await?
+        .pop()
+        .ok_or_else(|| ToolError(format!("unknown node {id}")))?;
+    Ok((v, n))
+}
+
+/// The part of a dependent repository of `callers` with `dependents`
+/// (add-multi-repo-graph D7): the links to `n` in the shape of the request.
+/// No `same_name`: it counts the nodes of the home view.
+pub async fn callers_links<R: GraphRead>(r: &mut R, n: &Node, args: &Map<String, Value>) -> Result<Value> {
+    let shape = hit_shape(args)?;
+    let p = query::callers_links(
+        r,
+        n,
+        bool_arg(args, "cross_language", false)?,
+        usize_arg(args, "limit")?,
+    )
+    .await?;
+    hits_json(r, &p, shape, false).await
+}
+
+/// The arguments of `impact` that a walk reads.
+pub struct ImpactAsk {
+    shape: ImpactShape,
+    pub kinds: Vec<EdgeKind>,
+    pub unproven: bool,
+    pub cross_language: bool,
+    pub depth: Option<usize>,
+}
+
+/// `shape` and `kinds` of `impact`: the arguments that single-repository
+/// `impact` read before the node reference.
+fn impact_front(args: &Map<String, Value>) -> Result<(ImpactShape, Vec<EdgeKind>)> {
+    let shape = match str_arg(args, "shape")?.as_deref() {
+        None | Some("full") => ImpactShape::Full,
+        Some("names") => ImpactShape::Names,
+        Some("files") => ImpactShape::Files,
+        Some("brief") => ImpactShape::Brief,
+        Some(v) => return Err(ToolError(format!("shape must be full, names, files, or brief: {v}"))),
+    };
+    let kinds = list_arg(args, "kinds", EdgeKind::parse)?.unwrap_or_else(|| query::IMPACT_KINDS.to_vec());
+    Ok((shape, kinds))
+}
+
+pub fn impact_ask(args: &Map<String, Value>) -> Result<ImpactAsk> {
+    let (shape, kinds) = impact_front(args)?;
+    Ok(ImpactAsk {
+        shape,
+        kinds,
+        unproven: bool_arg(args, "include_unproven", false)?,
+        cross_language: bool_arg(args, "cross_language", false)?,
+        depth: usize_arg(args, "depth")?,
+    })
+}
+
+/// `impact` (the home part of add-multi-repo-graph D7): the result, and
+/// the reached nodes with their depths: the start set at depth 0, then the
+/// hits.
+pub async fn impact_home<R: GraphRead>(r: &mut R, args: &Map<String, Value>) -> Result<(Value, Vec<(Node, usize)>)> {
+    // add-multi-repo-graph D13: the error order of single-repository
+    // `impact`: shape and kinds, the node, then the other arguments.
+    impact_front(args)?;
+    let id = query::node_ref(r, ref_arg(args)?).await?;
+    let ask = impact_ask(args)?;
+    let starts = query::impact_starts(r, &id).await?;
+    let seeds = starts.iter().map(|n| (n.id, 0)).collect();
+    let i = query::impact_seeded(r, seeds, &ask.kinds, ask.unproven, ask.cross_language, ask.depth).await?;
+    let mut v = impact_json(r, &i, ask.shape).await?;
+    if ask.unproven {
+        add_same_name(r, &id, &mut v).await?;
+    }
+    let reached = starts.into_iter().map(|n| (n, 0)).chain(i.hits).collect();
+    Ok((v, reached))
+}
+
+/// The part of a dependent repository of `impact` with `dependents`
+/// (add-multi-repo-graph D7): the walk from the links to `targets`, the
+/// reached nodes of its dependencies. The result and the hits.
+pub async fn impact_links<R: GraphRead>(
+    r: &mut R,
+    targets: &[(Node, usize)],
+    args: &Map<String, Value>,
+) -> Result<(Value, Vec<(Node, usize)>)> {
+    let ask = impact_ask(args)?;
+    let i = query::impact_linked(r, targets, &ask.kinds, ask.cross_language, ask.depth).await?;
+    let v = impact_json(r, &i, ask.shape).await?;
+    Ok((v, i.hits))
+}
+
 /// Runs the query tool `name` (every tool but `graph_status`, which needs
 /// the view) over `r`.
 pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>) -> Result<Value> {
@@ -1261,52 +1373,15 @@ pub async fn call<R: GraphRead>(r: &mut R, name: &str, args: &Map<String, Value>
             };
             Ok(page(&query::get_node(r, lookup).await?, info_json))
         }
-        "callers" | "callees" => {
-            let callees = name == "callees";
+        "callers" => Ok(callers_home(r, args).await?.0),
+        "callees" => {
             let shape = hit_shape(args)?;
             let id = query::node_ref(r, ref_arg(args)?).await?;
-            let unproven = bool_arg(args, "include_unproven", callees)?;
-            let limit = usize_arg(args, "limit")?;
-            let p = match callees {
-                true => query::callees(r, &id, unproven, limit).await?,
-                false => query::callers(r, &id, unproven, bool_arg(args, "cross_language", false)?, limit).await?,
-            };
-            let mut v = match shape {
-                HitShape::Full => page(&p, hit_json),
-                HitShape::Names => page(&p, |h| hit_names_json(h, !callees)),
-                HitShape::Brief => hits_brief(r, &p, callees).await?,
-            };
-            if !callees && unproven {
-                add_same_name(r, &id, &mut v).await?;
-            }
-            Ok(v)
+            let unproven = bool_arg(args, "include_unproven", true)?;
+            let p = query::callees(r, &id, unproven, usize_arg(args, "limit")?).await?;
+            hits_json(r, &p, shape, true).await
         }
-        "impact" => {
-            let shape = match str_arg(args, "shape")?.as_deref() {
-                None | Some("full") => ImpactShape::Full,
-                Some("names") => ImpactShape::Names,
-                Some("files") => ImpactShape::Files,
-                Some("brief") => ImpactShape::Brief,
-                Some(v) => return Err(ToolError(format!("shape must be full, names, files, or brief: {v}"))),
-            };
-            let kinds = list_arg(args, "kinds", EdgeKind::parse)?.unwrap_or_else(|| query::IMPACT_KINDS.to_vec());
-            let id = query::node_ref(r, ref_arg(args)?).await?;
-            let unproven = bool_arg(args, "include_unproven", false)?;
-            let i = query::impact(
-                r,
-                &id,
-                &kinds,
-                unproven,
-                bool_arg(args, "cross_language", false)?,
-                usize_arg(args, "depth")?,
-            )
-            .await?;
-            let mut v = impact_json(r, &i, shape).await?;
-            if unproven {
-                add_same_name(r, &id, &mut v).await?;
-            }
-            Ok(v)
-        }
+        "impact" => Ok(impact_home(r, args).await?.0),
         "path" => {
             let end = |k: &str| {
                 let s = need(args, k)?;

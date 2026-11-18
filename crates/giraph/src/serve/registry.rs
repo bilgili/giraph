@@ -156,12 +156,22 @@ impl Registry {
                 .iter()
                 .map(|n| (format!("giraph://report/{n}"), "text/markdown")),
         );
+        // add-multi-repo-graph: one report per repository of a workspace.
+        if let Mode::Single(s) = &self.mode {
+            v.extend(
+                s.repos()
+                    .iter()
+                    .map(|r| (format!("giraph://report/{r}"), "text/markdown")),
+            );
+        }
         v
     }
 
     /// The content of resource `uri`, or `None` for an unknown URI. A status
     /// URI runs `graph_status`, so the content equals the tool result. A
-    /// report URI runs `graph_report` and gives its `text`.
+    /// report URI runs `graph_report` and gives its `text`. In a workspace,
+    /// `giraph://report/<repo>` passes `repo`, and `giraph://report` reads the
+    /// default repository.
     pub async fn read(&self, uri: &str) -> Option<Result<(&'static str, String), ToolError>> {
         if uri == "giraph://tools" {
             return Some(Ok(("text/markdown", TOOLS_MD.to_owned())));
@@ -178,13 +188,22 @@ impl Registry {
                 _ => return None,
             },
         };
-        let mut args = Map::new();
-        match name {
-            Some(n) => {
+        // add-multi-repo-graph: the workspace status reads every repository;
+        // a workspace report reads one repository, by `repo`.
+        let mut args = match (&self.mode, tool) {
+            (Mode::Single(s), "graph_status") => s.status_args(),
+            _ => Map::new(),
+        };
+        match (&self.mode, name) {
+            (Mode::Single(s), Some(n)) => {
+                (tool == "graph_report" && s.repos().contains(&n)).then_some(())?;
+                args.insert("repo".into(), json!(n));
+            }
+            (Mode::Many { .. }, Some(n)) => {
                 self.names().contains(&n).then_some(())?;
                 args.insert("project".into(), json!(n));
             }
-            None => {
+            (_, None) => {
                 if let Some(first) = self.names().first() {
                     args.insert("project".into(), json!(first));
                 }

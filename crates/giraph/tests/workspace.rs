@@ -9,6 +9,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{Daemon, Env, WAIT, wait_until, write};
+use giraph::serve::registry::Registry;
 use giraph::serve::{self, Session, Writes};
 use serde_json::{Map, Value, json};
 
@@ -213,6 +214,13 @@ fn links_follow_declared_dependencies() {
         assert_eq!(unknown, "unknown repo nope; valid: app, cli, core");
         let dep = fail(&s, "callees", json!({"qn": "run", "repo": "app", "dependents": true})).await;
         assert!(dep.starts_with("unknown argument dependents"), "{dep}");
+        let typed = fail(&s, "impact", json!({"qn": "parse", "repo": "core", "include_unproven": "true", "dependents": true})).await;
+        assert_eq!(typed, "include_unproven must be a boolean");
+        // A failure of the home repository is a tool error, not a part.
+        for tool in ["callers", "impact"] {
+            let home = json!({"qn": "nope", "repo": "core", "include_unproven": true, "dependents": true});
+            fail(&s, tool, home).await;
+        }
         // No default repository: the server starts outside each repository.
         let none = fail(&s, "search_nodes", json!({"query": "parse"})).await;
         assert!(none.starts_with("repo is required: ") && none.ends_with("valid: app, cli, core"), "{none}");
@@ -274,9 +282,32 @@ fn parts_equal_single_repository_answers() {
             .unwrap_err();
         assert!(e2.0.starts_with("unknown argument repo; valid arguments: "), "{}", e2.0);
         assert!(single.tools().iter().all(|t| t.2["properties"].get("repo").is_none()));
+        // D13: the single-mode tool list is the list of `tools::list`.
+        let mut want = serve::tools::list();
+        want.retain(|t| t.0 != "record_finding");
+        let got: Vec<_> = single
+            .tools()
+            .into_iter()
+            .filter(|t| t.0 != "semantic_search")
+            .collect();
+        assert_eq!(got, want);
+        // D13: single-mode `impact` resolves the node before the later arguments.
+        let plain = single.call("impact", &obj(json!({"qn": "nope"}))).await.unwrap_err();
+        for bad in [
+            json!({"qn": "nope", "depth": "x"}),
+            json!({"qn": "nope", "include_unproven": 1}),
+        ] {
+            let e = single.call("impact", &obj(bad)).await.unwrap_err();
+            assert_eq!(e.0, plain.0);
+        }
         // The status resource reads every repository.
         assert_eq!(s.status_args(), obj(json!({"repo": "*"})));
         assert!(single.status_args().is_empty());
+        let reg = Registry::single(s);
+        let (_, body) = reg.read("giraph://status").await.unwrap().unwrap();
+        let status: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(keys(&status["repos"]), ["app", "core"], "{status}");
+        assert_eq!(keys(&status["view"]), ["app", "core"], "{status}");
     });
 }
 
@@ -306,8 +337,9 @@ fn linked_worktree_is_the_default_repository() {
     });
 }
 
-/// Spec scenarios "Commit in one repository" and "Watcher in one
-/// repository", and a part that fails (tests 8, 13, 14).
+/// Spec scenarios "Commit in one repository", "Watcher in one
+/// repository", and "Failed repository in the walk", and a part that fails
+/// (tests 8, 13, 14). The walk is `core -> bad -> app`.
 #[test]
 fn repositories_stay_apart() {
     let e = Env::new();
@@ -320,7 +352,7 @@ fn repositories_stay_apart() {
     e.commit_nohook(&bad, "lone");
     let file = ws(
         &e,
-        "[[repo]]\nname = \"app\"\npath = \"../app\"\n\n[[repo]]\nname = \"bad\"\npath = \"../bad\"\n\n[[repo]]\nname = \"core\"\npath = \"../core\"\n",
+        "[[repo]]\nname = \"app\"\npath = \"../app\"\ndepends_on = [\"bad\"]\n\n[[repo]]\nname = \"bad\"\npath = \"../bad\"\ndepends_on = [\"core\"]\n\n[[repo]]\nname = \"core\"\npath = \"../core\"\n",
     );
     let d = Daemon::start(&e, &core, &[]);
     write(
@@ -339,6 +371,18 @@ fn repositories_stay_apart() {
         assert!(st["repos"]["bad"]["error"].is_string(), "{st}");
         assert_eq!(st["view"]["core"]["working"], json!("applied"), "{st}");
         assert_eq!(st["view"]["app"]["working"], json!("absent"), "{st}");
+        // The overlay edit of the watcher is in the core part.
+        let added = call(&s, "search_nodes", json!({"query": "added", "repo": "*"})).await;
+        assert!(added["repos"]["core"]["items"].as_array().is_some_and(|v| !v.is_empty()), "{added}");
+        // A dependent that fails is an error part; the part after it in the
+        // walk got no targets from it, so it is a lower bound.
+        let a = json!({"qn": "parse", "file": "core/parser.py", "repo": "core", "include_unproven": true, "dependents": true});
+        let cal = call(&s, "callers", a.clone()).await;
+        assert!(cal["repos"]["bad"]["error"].is_string(), "{cal}");
+        let imp = call(&s, "impact", a).await;
+        assert!(imp["repos"]["bad"]["error"].is_string(), "{imp}");
+        assert_eq!(imp["repos"]["app"]["truncated"], json!(true), "{imp}");
+        assert_eq!(imp["repos"]["core"]["truncated"], json!(false), "{imp}");
         let core_rev = st["view"]["core"]["graph_rev"].clone();
         let slot = e.root().join("core-graph/.git/giraph/index/main.sqlite");
         let before = std::fs::read(&slot).unwrap();

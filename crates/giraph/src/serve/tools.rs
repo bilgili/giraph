@@ -720,7 +720,7 @@ fn need(args: &Map<String, Value>, k: &str) -> Result<String> {
     str_arg(args, k)?.ok_or_else(|| ToolError(format!("missing argument {k}")))
 }
 
-fn bool_arg(args: &Map<String, Value>, k: &str, default: bool) -> Result<bool> {
+pub(crate) fn bool_arg(args: &Map<String, Value>, k: &str, default: bool) -> Result<bool> {
     match arg(args, k) {
         None => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
@@ -1252,7 +1252,9 @@ pub struct ImpactAsk {
     pub depth: Option<usize>,
 }
 
-pub fn impact_ask(args: &Map<String, Value>) -> Result<ImpactAsk> {
+/// `shape` and `kinds` of `impact`: the arguments that single-repository
+/// `impact` read before the node reference.
+fn impact_front(args: &Map<String, Value>) -> Result<(ImpactShape, Vec<EdgeKind>)> {
     let shape = match str_arg(args, "shape")?.as_deref() {
         None | Some("full") => ImpactShape::Full,
         Some("names") => ImpactShape::Names,
@@ -1260,9 +1262,15 @@ pub fn impact_ask(args: &Map<String, Value>) -> Result<ImpactAsk> {
         Some("brief") => ImpactShape::Brief,
         Some(v) => return Err(ToolError(format!("shape must be full, names, files, or brief: {v}"))),
     };
+    let kinds = list_arg(args, "kinds", EdgeKind::parse)?.unwrap_or_else(|| query::IMPACT_KINDS.to_vec());
+    Ok((shape, kinds))
+}
+
+pub fn impact_ask(args: &Map<String, Value>) -> Result<ImpactAsk> {
+    let (shape, kinds) = impact_front(args)?;
     Ok(ImpactAsk {
         shape,
-        kinds: list_arg(args, "kinds", EdgeKind::parse)?.unwrap_or_else(|| query::IMPACT_KINDS.to_vec()),
+        kinds,
         unproven: bool_arg(args, "include_unproven", false)?,
         cross_language: bool_arg(args, "cross_language", false)?,
         depth: usize_arg(args, "depth")?,
@@ -1273,8 +1281,11 @@ pub fn impact_ask(args: &Map<String, Value>) -> Result<ImpactAsk> {
 /// the reached nodes with their depths: the start set at depth 0, then the
 /// hits.
 pub async fn impact_home<R: GraphRead>(r: &mut R, args: &Map<String, Value>) -> Result<(Value, Vec<(Node, usize)>)> {
-    let ask = impact_ask(args)?;
+    // add-multi-repo-graph D13: the error order of single-repository
+    // `impact`: shape and kinds, the node, then the other arguments.
+    impact_front(args)?;
     let id = query::node_ref(r, ref_arg(args)?).await?;
+    let ask = impact_ask(args)?;
     let starts = query::impact_starts(r, &id).await?;
     let seeds = starts.iter().map(|n| (n.id, 0)).collect();
     let i = query::impact_seeded(r, seeds, &ask.kinds, ask.unproven, ask.cross_language, ask.depth).await?;

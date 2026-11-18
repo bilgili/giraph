@@ -40,7 +40,10 @@ impl Workspace {
     }
 
     /// `name` and every repository that depends on it, directly or through
-    /// other repositories, in the order of [`order`] (D7 step 1).
+    /// other repositories, in the order of [`order`] (D7 step 1). `name` is
+    /// first: every other repository of the set lists one of the set, and
+    /// the dependencies have no cycle, so `name` alone has no dependency in
+    /// the set.
     pub fn walk_order(&self, name: &str) -> Vec<String> {
         let mut set: BTreeSet<&str> = BTreeSet::from([name]);
         loop {

@@ -8,7 +8,7 @@
 
 - [x] 2.1 Add the workspace file parse with path and dependency checks.
 - [x] 2.2 Add `giraph mcp --workspace <file>`. Make `--workspace` with `--project` a usage error.
-- [x] 2.3 Add `toml_edit` with the `parse` feature. Add its four crates to `THIRD_PARTY_LICENSES.md`.
+- [x] 2.3 Add `toml_edit` with the `parse` feature. Confirm that its four crates are on the accepted list of `about.toml`.
 
 ## 3. Query
 

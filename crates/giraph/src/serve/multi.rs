@@ -13,15 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use tokio::sync::OwnedMutexGuard;
 
 use super::tools::{self, ToolError};
-use super::{Server, ViewCtx, ViewOp, ViewOpts, Writes, check_args, log, log_opened};
+use super::{Known, Server, ViewCtx, ViewOp, ViewOpts, Writes, check_args, log, log_opened};
 use crate::graph::model::Node;
 use crate::query::overlay::Overlay;
 use crate::repo::GraphRepo;
 use crate::store::any::AnyRead;
-use crate::view::Base;
 use crate::workspace::{self, Workspace};
 
 /// The tools that take `repo: "*"` (D6). Every other tool is routed by
@@ -107,11 +105,8 @@ impl Multi {
             Some(Value::String(s)) => s,
             Some(v) => return Err(ToolError(format!("unknown repo {v}; valid: {}", self.valid()))),
         };
-        let dependents = match args.remove("dependents") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => b,
-            Some(v) => return Err(ToolError(format!("dependents must be true or false: {v}"))),
-        };
+        let dependents = tools::bool_arg(&args, "dependents", false)?;
+        args.remove("dependents");
         if repo == "*" {
             if !FAN_OUT.contains(&name) {
                 return Err(ToolError(
@@ -125,7 +120,7 @@ impl Multi {
             return Err(ToolError(format!("unknown repo {repo}; valid: {}", self.valid())));
         };
         if dependents {
-            if args.get("include_unproven") != Some(&Value::Bool(true)) {
+            if !tools::bool_arg(&args, "include_unproven", false)? {
                 return Err(ToolError(
                     "dependents needs include_unproven: links between repositories are unproven".into(),
                 ));
@@ -175,18 +170,32 @@ impl Multi {
 
     /// `impact` with `dependents` (D7 steps 1 to 5): the repositories of the
     /// walk in topological order, each seeded by the links to the reached
-    /// nodes of the repositories that it lists.
+    /// nodes of the repositories that it lists. A repository that lists a
+    /// repository of the walk whose part failed or was cut gets
+    /// `truncated: true`: its targets are a lower bound (D7 "Budgets").
     async fn impact_dependents(&self, home: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
         let order = self.ws.walk_order(home);
+        debug_assert_eq!(order.first().map(String::as_str), Some(home));
         let ((v, start), view) = self.servers[home]
             .on_view(ViewOpts::default(), &ImpactHome { args })
             .await?;
+        // The repositories whose reached nodes are a lower bound.
+        let mut partial: Vec<&str> = Vec::new();
+        if v["truncated"] == json!(true) {
+            partial.push(home);
+        }
         let mut reached: BTreeMap<&str, Vec<(Node, usize)>> = BTreeMap::from([(home, start)]);
         let mut parts = Parts::default();
         parts.add(home, Ok((v, view)));
         let deps = self.ws.deps();
-        for a in order.iter().skip(1) {
-            let targets: Vec<(Node, usize)> = deps[a.as_str()]
+        for a in order.iter().filter(|a| *a != home) {
+            let inside: Vec<&str> = deps[a.as_str()]
+                .iter()
+                .copied()
+                .filter(|b| order.iter().any(|o| o == b))
+                .collect();
+            let short = inside.iter().any(|b| partial.contains(b) || !reached.contains_key(b));
+            let targets: Vec<(Node, usize)> = inside
                 .iter()
                 .filter_map(|b| reached.get(b))
                 .flatten()
@@ -201,7 +210,13 @@ impl Multi {
                     },
                 )
                 .await;
-            let got = got.map(|((v, hits), view)| {
+            let got = got.map(|((mut v, hits), view)| {
+                if short {
+                    v["truncated"] = json!(true);
+                }
+                if v["truncated"] == json!(true) {
+                    partial.push(a);
+                }
                 reached.insert(a, hits);
                 (v, view)
             });
@@ -386,15 +401,11 @@ impl ViewOp for CallersHome<'_> {
     type Prep = ();
     type Out = (Value, Node);
 
-    async fn prep(&self, _: &Base) -> Result<(), ToolError> {
-        Ok(())
-    }
-
     async fn run(
         &self,
         o: &mut Overlay<'_, AnyRead>,
         _: &ViewCtx<'_>,
-        _: Option<OwnedMutexGuard<()>>,
+        _: Option<Known>,
     ) -> Result<(Value, Node), ToolError> {
         tools::callers_home(o, self.args).await
     }
@@ -410,16 +421,7 @@ impl ViewOp for CallersLinks<'_> {
     type Prep = ();
     type Out = Value;
 
-    async fn prep(&self, _: &Base) -> Result<(), ToolError> {
-        Ok(())
-    }
-
-    async fn run(
-        &self,
-        o: &mut Overlay<'_, AnyRead>,
-        _: &ViewCtx<'_>,
-        _: Option<OwnedMutexGuard<()>>,
-    ) -> Result<Value, ToolError> {
+    async fn run(&self, o: &mut Overlay<'_, AnyRead>, _: &ViewCtx<'_>, _: Option<Known>) -> Result<Value, ToolError> {
         tools::callers_links(o, self.n, self.args).await
     }
 }
@@ -434,15 +436,11 @@ impl ViewOp for ImpactHome<'_> {
     type Prep = ();
     type Out = (Value, Vec<(Node, usize)>);
 
-    async fn prep(&self, _: &Base) -> Result<(), ToolError> {
-        Ok(())
-    }
-
     async fn run(
         &self,
         o: &mut Overlay<'_, AnyRead>,
         _: &ViewCtx<'_>,
-        _: Option<OwnedMutexGuard<()>>,
+        _: Option<Known>,
     ) -> Result<Self::Out, ToolError> {
         tools::impact_home(o, self.args).await
     }
@@ -459,15 +457,11 @@ impl ViewOp for ImpactLinks<'_> {
     type Prep = ();
     type Out = (Value, Vec<(Node, usize)>);
 
-    async fn prep(&self, _: &Base) -> Result<(), ToolError> {
-        Ok(())
-    }
-
     async fn run(
         &self,
         o: &mut Overlay<'_, AnyRead>,
         _: &ViewCtx<'_>,
-        _: Option<OwnedMutexGuard<()>>,
+        _: Option<Known>,
     ) -> Result<Self::Out, ToolError> {
         tools::impact_links(o, self.targets, self.args).await
     }

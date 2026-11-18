@@ -111,7 +111,7 @@ The cycle check finds the cycle by a depth-first walk in name order, and the mes
 
 `workspace::order(names)` gives the topological order of a set of repositories: dependencies first, ties in byte order of the name (Kahn's algorithm with a sorted ready set). D7 uses it.
 
-The parser is `toml_edit` with only its `parse` feature. `Cargo.lock` holds `toml_edit` only through `proc-macro-crate`, and no build with the default features links it (`cargo tree -i toml_edit` prints nothing). Thus the direct dependency adds four crates to the default build: `toml_edit`, `toml_parser`, `toml_datetime`, and `winnow`. Their licenses are on the accepted list. The implementer adds them to `THIRD_PARTY_LICENSES.md`.
+The parser is `toml_edit` with only its `parse` feature. `Cargo.lock` holds `toml_edit` only through `proc-macro-crate`, and no build with the default features links it (`cargo tree -i toml_edit` prints nothing). Thus the direct dependency adds four crates to the default build: `toml_edit`, `toml_parser`, `toml_datetime`, and `winnow`. Their licenses are on the accepted list. The repository has no `THIRD_PARTY_LICENSES.md`. `cargo about generate` writes their notices at release time.
 
 Discarded alternative 1: a hand parser like the one-key parser of `.giraph.toml` in `init.rs`. Arrays of tables and string escapes are not a one-line rule. Discarded alternative 2: a JSON workspace file. It uses `serde_json`, which is already linked, so it adds no crate. The proposal names a TOML file, and a person writes this file by hand, so the design keeps TOML. The proposal owner can change to JSON before implementation; only `workspace.rs` and the docs change then.
 
@@ -207,14 +207,14 @@ With `committed_only: true`, `on_view` does not read `WORKING.jsonl`, and `view.
 
 The corrupt-slot retry runs all four steps again, because the first `op` call can consume the guard. Without this step, a move of the route into `on_view` brings back the duplicate `detect` (`NoDuplicateCompute`) or the pool pressure of a gate after `read_at`.
 
-**The guard argument.** The signature of `op` with the guard is:
+**The memo argument.** The signature of `op` with the result of the gate step is:
 
 ```rust
-op: impl AsyncFn(&mut Overlay<'_, Txn>, &ViewCtx<'_>, Option<OwnedMutexGuard<()>>)
+op: impl AsyncFn(&mut Overlay<'_, Txn>, &ViewCtx<'_>, Option<Known>)
     -> Result<T, ToolError>,
 ```
 
-`on_view` passes the guard by value for each attempt, because `op` moves it into `spawn_blocking`. The guard is `None` when `committed_only` is false and on a memo hit. `ViewCtx::base` gives the op the key that `read_at` pinned, so the op does not call `self.base()` again (`design_keybug.cfg`).
+`Known` is `Hit(Arc<Communities>)` or `Miss(OwnedMutexGuard<()>)`. `on_view` passes it by value for each attempt, because `op` moves the guard into `spawn_blocking`. It is `None` when `committed_only` is false. A hit gives the value of the memo at the pinned key, so the op never reads the memo again and never takes the gate after `read_at`. A later replacement of the one-entry memo does not change that value. `ViewCtx::base` gives the op the key that `read_at` pinned, so the op does not call `self.base()` again (`design_keybug.cfg`).
 
 `op` is `AsyncFn`, not `AsyncFnOnce`, because the corrupt-slot retry runs it a second time. The workspace edition is 2024 with `rust-version` 1.99, so async closures are available.
 
@@ -282,7 +282,7 @@ The fan-out result:
 
 Each part is the result of the single-repository tool for that repository, without `view`. Every shape (`full`, `names`, `files`, `brief`) keeps its form inside the part. `Multi` inserts the keys of `repos` and `view` in name order from a `BTreeMap`. Thus the bytes are the same with either `serde_json` map type. Today `serde_json` has no `preserve_order` at run time: the build dependency of `tree-sitter` enables it, and resolver 3 keeps that feature off the runtime `serde_json`. The design does not depend on that detail.
 
-A repository other than the home repository can fail, for example with `no graph for this worktree`. Its part is then `{"error": "<text>"}`, and `view` has no entry for it. The call is not a tool error. A failure of the home repository, or of `repo` in a routed call, is a tool error.
+A repository other than the home repository can fail, for example with `no graph for this worktree`. Its part is then `{"error": "<text>"}`, and `view` has no entry for it. The call is not a tool error. A failure of the home repository, or of `repo` in a routed call, is a tool error. In the walk of `impact`, a failed part also makes each later part that lists it a lower bound (D7 "Budgets").
 
 Trade-off: parts by repository in place of one flat list with `repo` on each item. Discarded alternative: a flat merged list. It needs a merge key for each tool and each shape, and two `brief` groups of one path (`src/lib.rs` in two repositories) collide. With parts, each part has the exact bytes of a single-repository answer, and one test can compare them.
 
@@ -354,7 +354,7 @@ The walk visits each repository one time, in one `on_view` call. The depth of a 
 
 One owner of the walk: `add-branch-impact-tool` adds `query::impact_from(r, starts, ...)`, with each start at depth 0. That function is `impact_seeded` with each seed at depth 0, and `impact` is a wrapper of it. The change that lands first adds `impact_seeded` with the bucketed rule. The second change calls it and adds no second walk. The unit tests of both changes merge into one list (see "Test plan").
 
-Budgets: each repository has its own budget of 1,000 nodes (`IMPACT_MAX`) and 8,000 name edges (`IMPACT_NAME_EDGES`). The link reads count against the budget of the repository that they read. A repository that reaches its budget sets `truncated` in its part, and its cut nodes are no targets for later repositories.
+Budgets: each repository has its own budget of 1,000 nodes (`IMPACT_MAX`) and 8,000 name edges (`IMPACT_NAME_EDGES`). The link reads count against the budget of the repository that they read. A repository that reaches its budget sets `truncated` in its part, and its cut nodes are no targets for later repositories. A repository `a` of the walk that lists a repository of `R` whose part failed or has `truncated` true gets `truncated: true` in its part, because its targets are a lower bound. The rule applies again to each repository after `a`. Without it, a part after a failed repository is an empty page with `truncated: false`, and that page says the repository is not affected.
 
 Trade-off: one budget for each repository, not one budget for the call. Discarded alternative: one shared budget. The home repository is first in the order, so it would use the budget before a dependent gets a node, and the dependents are the purpose of the call.
 
@@ -374,7 +374,7 @@ One known exception exists on a network store. Each `Server` open also drops the
 
 ### D9. The watcher overlay applies to every repository
 
-This resolves the first open question. Each `Server` applies the `WORKING.jsonl` of its own graph worktree, by the rule of the requirement "Working overlay" of today. The server probes the watcher of each repository in the state directory of that repository's worktree. `view.<name>.working` reports the state for each repository. A repository without a watcher gives `no_watcher`, as today.
+This resolves the first open question. Each `Server` applies the `WORKING.jsonl` of its own graph worktree, by the rule of the requirement "Working overlay" of today. The server probes the watcher of each repository in the state directory of that repository's worktree. `view.<name>.working` reports the state for each repository. A repository without a `WORKING.jsonl` gives `absent`, and a `WORKING.jsonl` without a live watcher gives `no_watcher`, as today.
 
 No new code exists for this: `view::working` already takes the `GraphRepo` of the `Server`. Discarded alternative: the overlay only for the default repository. It needs a special case, and it hides the edits in a library while an agent changes the library and its client together.
 
@@ -469,8 +469,8 @@ Integration tests in `crates/giraph/tests/workspace.rs`, with two fixture reposi
 10. `IMPORTS` link: `from core.parser import parse` in `app` puts the `Module` node of that file in the `app` part of `impact` of `core.parser.parse` with `kinds` absent.
 11. Transitive `impact`: `cli` depends on `app`, and `app` depends on `core`. `impact` of `core.parse` gives the `app` node at depth 1 and the `cli` node at depth 2. A `cli` node that names `core.parse` and lists only `app` gets no link.
 12. Language family: a link from a file of another family is absent, and `cross_language: true` keeps it.
-13. Working overlay: a live watcher in `core` applies its edit in the `core` part, and `view.app.working` is `no_watcher`.
-14. Partial failure: a repository whose graph has no tag gives `{"error": ...}` in its part, and the call succeeds.
+13. Working overlay: a live watcher in `core` applies its edit in the `core` part, and `view.app.working` is `absent`.
+14. Partial failure: a repository whose graph has no tag gives `{"error": ...}` in its part, and the call succeeds. With `core -> bad -> app`, `callers` and `impact` with `dependents: true` give the error part for `bad`, and the `app` part of `impact` has `truncated` true. An unknown node in the home repository is a tool error.
 15. Size: a fan-out with `brief` parts over 1 MiB in total gives a result of at most 1 MiB, and each cut part has `truncated` true.
 16. Determinism: the same fan-out call twice gives the same bytes.
 
@@ -581,7 +581,6 @@ The implementation (branch `gf/add-multi-repo-graph`) has these deviations from 
 |---|---|---|
 | D5 | The `op` of `on_view` is a trait `ViewOp` (`serve/mod.rs`) with `prep` and `run` methods whose futures are `Send`. It is not an `impl AsyncFn` closure. | rustc 1.99 cannot prove `Send` for the future of a generic async closure at the rmcp handler (error E0477). The trait states `Send` in its signature. The contract does not change: `run` gives its result only as its return value, and the corrupt-slot retry runs every step again. |
 | D5 | `ViewOp::prep` runs after the gate step and before `read_at`. `ViewCtx::prep` gives its value to `run`. `ViewCtx` has no `working` field: the state is in the view block. | `doc_links` reads the document side before the read transaction (`add-document-ingest` D9). Without the step, that tool needs a second resolution of the view. |
-| D5 | With `committed_only` and no guard (a memo hit), the `run` of a community tool runs the memo step again. A miss there takes the gate after `read_at`. | The memo keeps one entry. A call at another graph commit can replace it between the gate step and `run`. That case is rare and gives a correct answer. |
 | D5, D6 | `commit_changes`, `history`, `branch_impact`, and `doc_search` stay outside `on_view`. `Multi` routes them by `repo`. | Their designs read no index transaction. `query`, `path`, `findings`, `record_finding`, and `doc_links` go through `on_view` as each tool of `tools::call` does. |
 | D6 | `Multi` gives `no <tool> for repo <name>` for a routed tool that the server of that repository does not list. | `semantic_search` is the only such tool today. The default build has no feature `embed`, so test 7b does not run in the default build. |
 | D6 | The doc tools are routed and have no fan-out. | The rule of `add-document-ingest` ("keep `repo` on each item and remove duplicates only within one repository") applies to a fan-out of `doc_search`. This change adds no such fan-out, so a routed result keeps the single-repository bytes. |
@@ -593,3 +592,17 @@ The implementation (branch `gf/add-multi-repo-graph`) has these deviations from 
 | Composition | `add-orientation-report` (`graph_report`, `giraph://report`) merges after this base. `Multi` routes every tool that is not in `FAN_OUT` by `repo`, so `graph_report` needs no code in `serve/multi.rs`. `Registry::read` has a comment where `giraph://report` must take `repo` in a workspace session. | The seam of the parallel change. |
 
 Test plan coverage (`crates/giraph/tests/workspace.rs`): tests 1 to 6, 7a, 8 to 16. Test 7b needs the feature `embed`. The peak memory of a workspace ("Resource budgets") is not measured.
+
+## Pre-merge review
+
+A Claude review of `git diff main...gf/add-multi-repo-graph` gave seven minor findings. This table records the outcome of each one.
+
+| # | Finding | Outcome |
+|---|---|---|
+| 1 | `ViewOp::run` lost the hit value of the gate step. `run_tool` read the memo again and could take the gate after `read_at`, while it held a reader connection. | Fixed. `run` takes `Option<Known>`: the hit value, or the guard of a miss. `run_tool` never reads the memo again. D5 "The memo argument" states the contract. The deviation row of the implementation notes is removed. |
+| 2 | In the `impact` walk, a part after a failed part was an empty page with `truncated: false`. | Fixed, test first. A repository that lists a failed or cut repository of the walk gets `truncated: true` (D7 "Budgets", spec scenario "Failed repository in the walk"). Test: `repositories_stay_apart` with `core -> bad -> app`. |
+| 3 | Single-mode `impact` read `include_unproven`, `cross_language`, and `depth` before the node reference. | Fixed, test first. `impact_home` reads `shape` and `kinds`, then the node, then the other arguments, as before the change. Test: `parts_equal_single_repository_answers` compares the errors. |
+| 4 | `impact_dependents` assumed that the home repository is first in `walk_order`, with no check. | Fixed. A `debug_assert_eq!` checks it, the loop filters the home repository, and the doc comment of `walk_order` states the reason. |
+| 5 | Some spec rules and error paths had no test. | Fixed for these cases: a home failure with `dependents` is a tool error; a failed dependent is an error part; `Registry::read("giraph://status")` on a workspace session; the overlay edit `added` in the `core` part; the single-mode tool list equals `tools::list`. Dismissed: a test of the budget of each repository. It needs a fixture with more than 8,000 name edges in one repository, and `query::impact_linked` owns the budget. Test 7b, HTTP with `--workspace`, and peak memory stay out of scope, as the implementation notes state. |
+| 6 | Task 2.3, D2, D9, and test plan item 13 disagreed with the code. | Fixed. The text now names `about.toml` and `absent`. |
+| 7 | `Multi` read `include_unproven` and `dependents` from raw JSON, and each `ViewOp` repeated an empty `prep`. | Fixed. `Multi` reads both with `tools::bool_arg`, so `bool_arg` owns the error text. `ViewOp::prep` has a default with `Prep: Default`. |

@@ -41,7 +41,6 @@ use crate::store::any::AnyRead;
 use crate::store::url::{ConnectOptions, StoreUrl, select};
 use crate::store::{AnyStore, IndexStore, ReadTxn, SlotKey, connect};
 use crate::view::{Base, Skip, ViewCache, WorkingCache};
-use tokio::sync::OwnedMutexGuard;
 use tools::ToolError;
 
 /// The git config key of the index store URL (D6).
@@ -120,7 +119,7 @@ struct Memo {
 
 /// The memo step of a committed-only call (add-community-detection D7
 /// steps 2 and 3): a hit, or a miss that holds the compute gate.
-enum Known {
+pub(crate) enum Known {
     Hit(Arc<Communities>),
     Miss(tokio::sync::OwnedMutexGuard<()>),
 }
@@ -730,11 +729,8 @@ impl Server {
         // taken once; the gate comes before `read_at`, so a call that waits
         // holds no reader connection.
         let base = self.base().await?;
-        let guard = match opts.committed_only {
-            true => match self.memo_or_gate(&base.graph_rev).await {
-                Known::Hit(_) => None,
-                Known::Miss(gate) => Some(gate),
-            },
+        let known = match opts.committed_only {
+            true => Some(self.memo_or_gate(&base.graph_rev).await),
             false => None,
         };
         let prepared = op.prep(&base).await?;
@@ -782,7 +778,7 @@ impl Server {
             fallback: self.fallback.as_deref(),
             prep: &prepared,
         };
-        let out = op.run(&mut overlay, &ctx, guard).await?;
+        let out = op.run(&mut overlay, &ctx, known).await?;
         drop(overlay);
         Ok((out, self.view_block(&base, &working, fold_fp, opts.full_view)))
     }
@@ -830,7 +826,7 @@ impl Server {
         &self,
         overlay: &mut Overlay<'_, AnyRead>,
         ctx: &ViewCtx<'_, Option<docs::Snapshot>>,
-        guard: Option<OwnedMutexGuard<()>>,
+        known: Option<Known>,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, ToolError> {
@@ -848,17 +844,17 @@ impl Server {
             }
             out
         } else if tools::COMMITTED_ONLY.contains(&name) {
-            // D7 step 6 with the guard of `on_view`; with no guard, the memo
-            // step again (a hit, or the gate after a memo that moved on).
-            let gate = match guard {
-                Some(g) => Some(g),
-                None => match self.memo_or_gate(&base.graph_rev).await {
-                    Known::Hit(c) => return tools::community_call(overlay, &c, name, args).await,
-                    Known::Miss(g) => Some(g),
-                },
+            // D7 step 6 with the memo step of `on_view`: the hit value, or
+            // the gate that it took before `read_at`. `part` sets
+            // `committed_only` for each of these tools, so `known` is `Some`.
+            let c = match known {
+                Some(Known::Hit(c)) => c,
+                Some(Known::Miss(gate)) => {
+                    let proj = Arc::new(crate::query::analysis::load(overlay).await?);
+                    self.communities(&base.graph_rev, proj, gate).await?.0
+                }
+                None => return Err(ToolError(format!("{name} ran without its memo step"))),
             };
-            let proj = Arc::new(crate::query::analysis::load(overlay).await?);
-            let c = self.communities(&base.graph_rev, proj, gate.expect("a gate")).await?.0;
             tools::community_call(overlay, &c, name, args).await?
         } else if name == tools::FINDINGS {
             self.findings(overlay, args).await?
@@ -968,17 +964,22 @@ pub(crate) struct ViewCtx<'a, P = ()> {
 /// captures, so the retry cannot apply a result two times.
 pub(crate) trait ViewOp: Sync {
     /// The value of the step before the read transaction.
-    type Prep: Send + Sync;
+    type Prep: Send + Sync + Default;
     type Out: Send;
-    /// The step before the read transaction, at the view `base`.
-    fn prep(&self, base: &Base) -> impl Future<Output = Result<Self::Prep, ToolError>> + Send;
-    /// The operation on the overlay of the view. `guard` is the compute
-    /// gate of a committed-only miss, else `None`.
+    /// The step before the read transaction, at the view `base`. The
+    /// default is no step.
+    fn prep(&self, _base: &Base) -> impl Future<Output = Result<Self::Prep, ToolError>> + Send {
+        async { Ok(Self::Prep::default()) }
+    }
+    /// The operation on the overlay of the view. `known` is the memo step
+    /// of a committed-only call, taken before `read_at`: the hit value, or
+    /// the compute gate of a miss. It is `None` for every other call, so
+    /// `run` never takes the gate while it holds a reader connection.
     fn run(
         &self,
         o: &mut Overlay<'_, AnyRead>,
         ctx: &ViewCtx<'_, Self::Prep>,
-        guard: Option<OwnedMutexGuard<()>>,
+        known: Option<Known>,
     ) -> impl Future<Output = Result<Self::Out, ToolError>> + Send;
 }
 
@@ -1009,9 +1010,9 @@ impl ViewOp for ToolOp<'_> {
         &self,
         o: &mut Overlay<'_, AnyRead>,
         ctx: &ViewCtx<'_, Option<docs::Snapshot>>,
-        guard: Option<OwnedMutexGuard<()>>,
+        known: Option<Known>,
     ) -> Result<Value, ToolError> {
-        self.server.run_tool(o, ctx, guard, self.name, self.args).await
+        self.server.run_tool(o, ctx, known, self.name, self.args).await
     }
 }
 

@@ -21,5 +21,5 @@
 ## 4. Verify
 
 - [x] 4.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked`.
-- [ ] 4.2 Open one HTML export in a browser and check search, the node panel, the folder view over 5,000 nodes, and the "5,000 of <n>" notice. Open item: do this before `openspec archive`.
+- [x] 4.2 Open one HTML export in a browser and check search, the node panel, the folder view over 5,000 nodes, and the "5,000 of <n>" notice. Done on 2026-11-18 before the 2.0.0 release: the export of giraph at e1d8ea8 (29,664 nodes) showed 297 folders, search found `graph_of_rev`, the node panel listed its fields and edges, and the folder `(names)` showed "5,000 of 10,599; use --path".
 - [x] 4.3 Run `openspec validate add-graph-exports --strict`.

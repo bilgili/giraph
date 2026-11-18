@@ -203,7 +203,7 @@ TLA+: `openspec/changes/add-branch-impact-tool/design.tla`. SANY: no errors.
 Cross-change outcomes:
 
 - add-http-mcp-transport: its memory ceiling must count up to 3 folds per project (D3). This design states the ceiling. That change records it.
-- add-multi-repo-graph: `branch_impact` and `commit_changes` run apart, so with `repo` they need their own resolution of the repository. The change that lands second does the merge and records it in both designs.
+- add-multi-repo-graph: `branch_impact` and `commit_changes` run apart, so with `repo` they need their own resolution of the repository. The change that lands second does the merge and records it in both designs. Merged by add-multi-repo-graph: `serve::multi` routes both tools by `repo` to the `Server` of that repository, which resolves its own repository; `impact_seeded` takes seeds with depths and the bucketed rule.
 - Engine fingerprint bumps (add-index-exclude-file, add-schema-and-package-nodes, add-rationale-and-section-nodes): D7 states that `affected` is not a branch impact only when `engine_changed` is true.
 - New node kinds: D4 names the later change as the owner of the rule for its kinds.
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 3.1 adds the `branch_impact` line there.

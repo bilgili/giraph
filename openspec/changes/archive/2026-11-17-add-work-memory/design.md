@@ -212,7 +212,7 @@ TLA+: `openspec/changes/add-work-memory/design.tla`. SANY: no errors. The model 
 Cross-change outcomes:
 
 - add-http-mcp-transport: the owner of the write rule is `Server::tools` in this change (D8). The HTTP change keeps the default `Writes::No` and lists `findings` only. That change records the rule beside its token decision.
-- add-multi-repo-graph D5: the append stays in `Server::call`, after the retry of `on_view`. The change that lands second does the merge.
+- add-multi-repo-graph D5: the append stays in `Server::call`, after the retry of `on_view`. The change that lands second does the merge. Merged by add-multi-repo-graph: `findings` and `record_finding` run in the `op` of `on_view`, and the append stays in `Server::call`.
 - add-cli-queries: `giraph q` passes `Writes::Local`. Its exit rule covers the `items` page of `findings`.
 - add-uninstall-command: it must name `<git dir>/giraph/findings.jsonl` and keep it, or delete it only behind a flag.
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 3.1 adds the lines of `findings` and `record_finding` there.

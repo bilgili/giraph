@@ -63,6 +63,7 @@ pub mod sync;
 pub mod uninstall;
 pub mod view;
 pub mod watch;
+pub mod workspace;
 
 /// One line on standard error. A failed write (a closed pipe) is ignored:
 /// a diagnostic never fails or panics the work that logs it, also under an

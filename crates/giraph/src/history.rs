@@ -244,7 +244,8 @@ fn walk_fold(g: &Graph, starts: Vec<Node>, depth: Option<usize>) -> Result<crate
     let mut kinds = crate::query::IMPACT_KINDS.to_vec();
     kinds.push(EdgeKind::Reads);
     let mut r = g;
-    let fut = std::pin::pin!(crate::query::impact_seeded(&mut r, starts, &kinds, false, false, depth));
+    let seeds = starts.into_iter().map(|n| (n.id, 0)).collect();
+    let fut = std::pin::pin!(crate::query::impact_seeded(&mut r, seeds, &kinds, false, false, depth));
     match fut.poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
         std::task::Poll::Ready(i) => Ok(i?),
         std::task::Poll::Pending => panic!("&Graph read waited"),

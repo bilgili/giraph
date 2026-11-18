@@ -159,7 +159,12 @@ impl Registry {
         if uri == "giraph://tools" {
             return Some(Ok(("text/markdown", TOOLS_MD.to_owned())));
         }
-        let mut args = Map::new();
+        // add-multi-repo-graph: a workspace session reads every repository.
+        // `giraph://report` of add-orientation-report needs a `repo` there too.
+        let mut args = match &self.mode {
+            Mode::Single(s) => s.status_args(),
+            Mode::Many { .. } => Map::new(),
+        };
         if uri != "giraph://status" {
             let name = uri.strip_prefix("giraph://status/")?;
             self.names().contains(&name).then_some(())?;

@@ -35,17 +35,21 @@ When the server runs with a workspace, each tool SHALL take an optional `repo` a
 ## MODIFIED Requirements
 
 ### Requirement: MCP server command
-The command `giraph mcp [--store <url>] [--workspace <file>]` SHALL run a Model Context Protocol (MCP) server for the source worktree of its working directory. With `--workspace <file>`, it SHALL serve the repositories of that workspace by the requirement "Workspace file" of `multi-repo-graph`, and SHALL apply `--store`, `--vectors`, and `--model` to each repository. It SHALL use JSON-RPC 2.0 on standard input and output with one message per line. It SHALL write only protocol messages to standard output and SHALL write logs to standard error. It SHALL answer `initialize`, `ping`, `tools/list`, and `tools/call`, and SHALL accept the notification `notifications/initialized`. It SHALL answer any other request with the JSON-RPC error `-32601` and SHALL ignore any other notification. It SHALL support at least the protocol versions `2025-06-18` and `2025-03-26`. It SHALL answer `initialize` with the version of the client when it supports that version, else with the newest version that its MCP library supports. It SHALL read standard input through its own line framer before the MCP library sees a line. It SHALL answer `ping` and `tools/list` while a tool call runs. It SHALL drop a running tool call when it receives `notifications/cancelled` for it, and SHALL send no response for that call. It SHALL end a tool call that runs longer than the deadline, 60 seconds by default and set by `GIRAPH_MCP_DEADLINE_SECS`, with a tool error `timed out`. It SHALL exit with status 0 when standard input closes.
+The command `giraph mcp [--store <url>] [--workspace <file>]` SHALL run a Model Context Protocol (MCP) server for the source worktree of its working directory. With `--workspace <file>`, it SHALL serve the repositories of that workspace by the requirement "Workspace file" of `multi-repo-graph`, and SHALL apply `--store`, `--vectors`, and `--model` to each repository. `--workspace` with `--project` SHALL be a usage error with exit status 2. With `--workspace`, the resource `giraph://status` SHALL give the result of `graph_status` with `repo: "*"`. It SHALL use JSON-RPC 2.0. Without `--http`, it SHALL use standard input and output with one message per line. It SHALL write only protocol messages to standard output and SHALL write logs to standard error. It SHALL answer `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`, and SHALL accept the notification `notifications/initialized`. It SHALL answer any other request with the JSON-RPC error `-32601` and SHALL ignore any other notification. It SHALL support at least the protocol versions `2025-06-18` and `2025-03-26`. It SHALL answer `initialize` with the version of the client when it supports that version, else with the newest version that its MCP library supports. On standard input and output, it SHALL read standard input through its own line framer before the MCP library sees a line. It SHALL answer `ping` and `tools/list` while a tool call runs. On standard input and output, it SHALL drop a running tool call when it receives `notifications/cancelled` for it, and SHALL send no response for that call. Over HTTP, it SHALL drop a running tool call when the client closes the request. It SHALL end a tool call that runs longer than the deadline, 60 seconds by default and set by `GIRAPH_MCP_DEADLINE_SECS`, with a tool error `timed out`. It SHALL exit with status 0 when standard input closes.
 
 #### Scenario: Handshake and tool list
 - **WHEN** a client sends `initialize` with protocol version `2025-06-18` and then `tools/list`
-- **THEN** the server answers with version `2025-06-18` and the `tools` capability
+- **THEN** the server answers with version `2025-06-18`, the `tools` capability, and the `resources` capability
 - **AND** the tool list names `graph_status`, `search_nodes`, `get_node`, `callers`, `callees`, `impact`, and `file_graph`
 
 #### Scenario: Workspace start
 - **WHEN** the server starts with `--workspace` and a file that lists `app` and `core`, and a client sends `tools/list`
 - **THEN** standard error has the line `giraph mcp: serving workspace <file>: app, core` with the default repository
 - **AND** each tool schema has the argument `repo` with the names `app` and `core`
+
+#### Scenario: Workspace with projects
+- **WHEN** the server starts with `--workspace` and `--project`
+- **THEN** it exits with status 2
 
 #### Scenario: Malformed line
 - **WHEN** a client sends a line that is not valid JSON

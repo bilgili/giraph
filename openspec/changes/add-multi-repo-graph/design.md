@@ -572,3 +572,24 @@ Cross-change findings:
 | `add-agent-install` | Recorded in "Composition"; that change owns the check that a second run keeps a user argument. |
 | `add-uninstall-command` | Recorded in D3; task 4.1 documents the effect. |
 | Fingerprint changes | Dismissed: no conflict, because `engine_match` stays in each view block. |
+
+## Implementation notes
+
+The implementation (branch `gf/add-multi-repo-graph`) has these deviations from the text above. Each one keeps the contract of its decision.
+
+| Decision | Deviation | Reason |
+|---|---|---|
+| D5 | The `op` of `on_view` is a trait `ViewOp` (`serve/mod.rs`) with `prep` and `run` methods whose futures are `Send`. It is not an `impl AsyncFn` closure. | rustc 1.99 cannot prove `Send` for the future of a generic async closure at the rmcp handler (error E0477). The trait states `Send` in its signature. The contract does not change: `run` gives its result only as its return value, and the corrupt-slot retry runs every step again. |
+| D5 | `ViewOp::prep` runs after the gate step and before `read_at`. `ViewCtx::prep` gives its value to `run`. `ViewCtx` has no `working` field: the state is in the view block. | `doc_links` reads the document side before the read transaction (`add-document-ingest` D9). Without the step, that tool needs a second resolution of the view. |
+| D5 | With `committed_only` and no guard (a memo hit), the `run` of a community tool runs the memo step again. A miss there takes the gate after `read_at`. | The memo keeps one entry. A call at another graph commit can replace it between the gate step and `run`. That case is rare and gives a correct answer. |
+| D5, D6 | `commit_changes`, `history`, `branch_impact`, and `doc_search` stay outside `on_view`. `Multi` routes them by `repo`. | Their designs read no index transaction. `query`, `path`, `findings`, `record_finding`, and `doc_links` go through `on_view` as each tool of `tools::call` does. |
+| D6 | `Multi` gives `no <tool> for repo <name>` for a routed tool that the server of that repository does not list. | `semantic_search` is the only such tool today. The default build has no feature `embed`, so test 7b does not run in the default build. |
+| D6 | The doc tools are routed and have no fan-out. | The rule of `add-document-ingest` ("keep `repo` on each item and remove duplicates only within one repository") applies to a fan-out of `doc_search`. This change adds no such fan-out, so a routed result keeps the single-repository bytes. |
+| D6 | The `impact` description of the workspace schema is a leaked `String`, one time for each start. | The tool list holds `&'static str`. |
+| D2, task 2.3 | No `THIRD_PARTY_LICENSES.md` exists. `toml_edit` (MIT OR Apache-2.0), `toml_parser` (MIT OR Apache-2.0), `toml_datetime` (MIT OR Apache-2.0), and `winnow` (MIT) are on the accepted list of `about.toml`. `cargo about generate` writes their notices at release time. | `Cargo.lock` held all four crates already: `toml_edit` was a dev-dependency of `giraph`. |
+| Spec | The scenario "Watcher in one repository" says `view.app.working` is `absent`, not `no_watcher`. | `no_watcher` is the state of a `WORKING.jsonl` without a live watcher. A repository with no `WORKING.jsonl` gives `absent`, by the rule of "Working overlay". |
+| D7 | `query::callers_links` reads the `callers` part of a dependent with `unproven_to`, the read of `callers`. `query::links_to` (the `impact` links) reuses `unproven_into`, the name step of `impact`. `query::impact_linked` runs `links_to` and the bucketed walk with one name budget. | Each link read is the read of the single-repository tool, so the rules cannot drift. |
+| D7 | `impact_seeded` (owned by `add-branch-impact-tool`) now takes `BTreeMap<NodeId, usize>` seeds and the bucketed rule. `impact` and `branch_impact` give seeds at depth 0, so their results do not change. | One walk function, as D7 asks. |
+| Composition | `add-orientation-report` (`graph_report`, `giraph://report`) merges after this base. `Multi` routes every tool that is not in `FAN_OUT` by `repo`, so `graph_report` needs no code in `serve/multi.rs`. `Registry::read` has a comment where `giraph://report` must take `repo` in a workspace session. | The seam of the parallel change. |
+
+Test plan coverage (`crates/giraph/tests/workspace.rs`): tests 1 to 6, 7a, 8 to 16. Test 7b needs the feature `embed`. The peak memory of a workspace ("Resource budgets") is not measured.

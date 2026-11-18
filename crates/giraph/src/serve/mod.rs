@@ -12,6 +12,7 @@ pub mod advance;
 pub mod docs;
 pub mod frame;
 pub mod http;
+pub mod multi;
 pub mod protocol;
 pub mod registry;
 #[cfg(feature = "embed")]
@@ -1065,6 +1066,8 @@ pub struct Session {
     /// The local writes of the transport (add-work-memory D8).
     writes: Writes,
     server: Arc<tokio::sync::OnceCell<Arc<Server>>>,
+    /// The workspace mode (add-multi-repo-graph D1): every call goes to it.
+    multi: Option<Arc<multi::Multi>>,
 }
 
 impl Session {
@@ -1107,6 +1110,7 @@ impl Session {
                     flag: flag.map(str::to_owned),
                     writes,
                     server: Arc::default(),
+                    multi: None,
                 })
             }
         }
@@ -1118,18 +1122,63 @@ impl Session {
             flag: None,
             writes: server.writes,
             server: Arc::new(tokio::sync::OnceCell::new_with(Some(Arc::new(server)))),
+            multi: None,
+        }
+    }
+
+    /// The session of `giraph mcp --workspace <file>` in `cwd`
+    /// (add-multi-repo-graph D1, D3). The same option checks as
+    /// [`Session::start`]; each broken workspace rule ends the start.
+    pub async fn workspace(
+        file: &Path,
+        cwd: &Path,
+        flag: Option<&str>,
+        vectors: Option<&str>,
+        model: Option<&str>,
+        writes: Writes,
+    ) -> Result<Session, String> {
+        if let Some(s) = flag.map(str::to_owned).or_else(|| std::env::var(INDEX_URL_ENV).ok()) {
+            StoreUrl::parse(&s)?;
+        }
+        #[cfg(feature = "embed")]
+        if let Some(v) = vectors {
+            crate::embed::config::VectorUrl::parse(v)?;
+        }
+        let m = multi::Multi::open(file, cwd, flag, vectors, model, writes).await?;
+        Ok(Session {
+            cwd: cwd.to_path_buf(),
+            flag: None,
+            writes,
+            server: Arc::default(),
+            multi: Some(Arc::new(m)),
+        })
+    }
+
+    /// The arguments of the status resource (add-http-mcp-transport D7):
+    /// every repository of a workspace, so it never needs a default
+    /// repository.
+    pub fn status_args(&self) -> Map<String, Value> {
+        match self.multi {
+            Some(_) => Map::from_iter([("repo".to_owned(), json!("*"))]),
+            None => Map::new(),
         }
     }
 
     /// The tools in list order; while closed, the tools that need no vector
     /// store (D3).
     pub fn tools(&self) -> Vec<(&'static str, &'static str, Value)> {
+        if let Some(m) = &self.multi {
+            return m.tools();
+        }
         self.server.get().map_or_else(|| listed(self.writes), |s| s.tools())
     }
 
     /// [`Server::call`] on the open server. While closed, each call tries the
     /// open first (D2); the cell is not locked while the tool runs.
     pub async fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        if let Some(m) = &self.multi {
+            return m.call(name, args).await;
+        }
         let server = match self.server.get() {
             Some(s) => s.clone(),
             None => self.open().await?,
@@ -1175,6 +1224,9 @@ impl Session {
 
     /// Closes the store of the open server; a closed session has none.
     pub async fn close(&self) {
+        if let Some(m) = &self.multi {
+            m.close().await;
+        }
         if let Some(s) = self.server.get() {
             s.store().close().await;
         }

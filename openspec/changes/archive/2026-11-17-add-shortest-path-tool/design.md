@@ -166,7 +166,7 @@ Cross-change outcomes:
 
 - New edge kinds (add-schema-and-package-nodes, add-rationale-and-section-nodes): `strength` comes from `Strength::of`, so this tool needs no change for them. With `kinds: []`, a hop of a new kind has no `strength`.
 - The name rule of `callers` (`name_hit`, `last_name`, `unproven_to`): one owner in `query/mod.rs`. add-multi-repo-graph and add-document-ingest use the same `pub(crate)` functions and copy nothing.
-- add-multi-repo-graph D5: `path` becomes an `on_view` closure. The change that lands second does the merge.
+- add-multi-repo-graph D5: `path` becomes an `on_view` closure. The change that lands second does the merge. Merged by add-multi-repo-graph: `path` runs in the `op` of `on_view`.
 - add-http-mcp-transport `assets/tools.md`: if that change lands first, task 3.1 adds the `path` line there.
 - Merge order: no change must merge before this change.
 

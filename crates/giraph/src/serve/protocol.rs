@@ -100,7 +100,12 @@ impl ServerHandler for Mcp {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = request.arguments.unwrap_or_default();
-        let result = match self.bounded(&context, self.registry.call(&request.name, args)).await {
+        // Boxed: the dispatch future nests every tool arm; unboxed, its layout
+        // passes rustc's query depth limit in release builds.
+        let result = match self
+            .bounded(&context, Box::pin(self.registry.call(&request.name, args)))
+            .await
+        {
             Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
             Ok(Ok(v)) => CallToolResult::structured(v),
             Ok(Err(e)) => CallToolResult::error(vec![ContentBlock::text(e.0)]),
@@ -128,7 +133,7 @@ impl ServerHandler for Mcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri;
-        match self.bounded(&context, self.registry.read(&uri)).await {
+        match self.bounded(&context, Box::pin(self.registry.read(&uri))).await {
             Err(why) => Err(ErrorData::internal_error(why, None)),
             Ok(None) => Err(ErrorData::resource_not_found(format!("unknown resource {uri}"), None)),
             Ok(Some(Err(e))) => Err(ErrorData::internal_error(e.0, None)),

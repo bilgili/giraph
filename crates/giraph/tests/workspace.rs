@@ -337,7 +337,11 @@ fn graph_report_takes_repo() {
         assert_ne!(app["text"], core["text"]);
         let e1 = fail(&s, "graph_report", json!({})).await;
         assert!(e1.contains("valid: app, core"), "{e1}");
-        assert!(fail(&s, "graph_report", json!({"repo": "*"})).await.contains("repo \"*\""));
+        assert!(
+            fail(&s, "graph_report", json!({"repo": "*"}))
+                .await
+                .contains("repo \"*\"")
+        );
         let reg = Registry::single(s);
         let uris: Vec<String> = reg.resources().into_iter().map(|r| r.0).collect();
         assert!(uris.contains(&"giraph://report/app".to_owned()), "{uris:?}");

@@ -95,14 +95,13 @@ The giraph backend SHALL answer the question type `commit` with one call of the 
 - **WHEN** the giraph backend gets a question of type `commit` with `sha` `fec7dbe`
 - **THEN** it calls `commit_changes` with `rev` `fec7dbe`, and the row has `calls: 1`
 
-<<<<<<< HEAD
 ### Requirement: Semantic questions without embeddings
 When the giraph binary has no feature `embed`, the giraph backend SHALL answer the question type `semantic` with one call of the MCP tool `query` with `question` set to the text of the question. The recipe SHALL make no shell call. The backend SHALL treat the binary as one without `embed` when the MCP tool list of the server has no `semantic_search`. With the feature `embed`, the recipe SHALL stay the `giraph search` call.
 
 #### Scenario: Release binary
 - **WHEN** the giraph backend runs a release binary without `embed` and gets a question of type `semantic`
 - **THEN** it calls `query` once, and the row has `calls: 1`
-=======
+
 ### Requirement: Python corpus
 The repository SHALL hold a corpus `bench/questions/skinny.jsonl` for the Python repository `skinny` at one named commit. The corpus SHALL have at least 24 questions. It SHALL have a `callers` question for each of these cases: a call through a module-level import, a call through an import inside a function, a call through `self`, and a class instantiation. It SHALL have a question of the type `importers`, whose key is the set of the files that import one module. The keys SHALL come from the source and from `git`, not from giraph output.
 
@@ -121,5 +120,4 @@ After the giraph setup, the script SHALL count the `CALLS` edges and the `USAGE`
 #### Scenario: Proven share of a Python repository
 - **WHEN** the full index of the clone has 5,589 `CALLS` edges and 46,637 `USAGE` edges
 - **THEN** `setup.json` has `calls` 5589, `usage` 46637, and `proven_share` 0.107
->>>>>>> graph-quality-proposals
 

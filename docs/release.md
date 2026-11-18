@@ -151,7 +151,6 @@ A GitLab release is not immutable. A maintainer can change the release and the f
 
 1. Set the new version in `[workspace.package]` of `Cargo.toml`. Run `cargo check` to update `Cargo.lock`.
 2. Add the section `## [X.Y.Z] - <date>` to `CHANGELOG.md`. The publish job copies this section into the release notes. The job fails when the section is missing. A tag with a suffix (`v0.2.0-rc.1`) needs its own section, for example `## [0.2.0-rc.1]`. The only allowed suffixes are `-alpha.N`, `-beta.N`, and `-rc.N`. The version job maps the version to PEP 440, and it fails for any other suffix. The first release with wheels must be a final version. uv installs a pre-release only when no final version exists or when the person asks for it.
-   Also replace the phrase "the first release after 1.0.1" in the section "With uv" of `README.md` with the real version number of this release.
 3. Commit `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` to `develop`.
 4. Push `develop` to `gitlab`.
 5. Wait for the pipeline of the push. It must pass.

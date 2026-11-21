@@ -336,18 +336,23 @@ pub fn model_fp(
 /// `"{kind} {qn}\n{sig}\n{body}"` (D10): `body` is lines `span[0]` to
 /// `span[1]` (1-based) of the source blob, without the last newline.
 pub fn embed_text(n: &Node, blob: &[u8]) -> String {
+    // The clamp: a span past the end keeps the lines that exist. The lines
+    // join with `\n`, so the line end of the last line drops; the empty line
+    // after a final line end has none.
+    let ends = blob.iter().filter(|b| **b == b'\n').count();
     let [first, last] = n.span;
-    let lines: Vec<&[u8]> = blob
-        .split(|b| *b == b'\n')
-        .skip(first.saturating_sub(1) as usize)
-        .take((last + 1).saturating_sub(first) as usize)
-        .collect();
+    let last = last.min(u32::try_from(ends + 1).unwrap_or(u32::MAX));
+    let text = gg_extract::span_lines(blob, [first.max(1), last]).unwrap_or_default();
+    let text = match text.strip_suffix(b"\n") {
+        Some(t) if (last as usize) <= ends => t,
+        _ => text,
+    };
     format!(
         "{} {}\n{}\n{}",
         n.kind.as_str(),
         n.qn,
         n.sig,
-        String::from_utf8_lossy(&lines.join(&b'\n'))
+        String::from_utf8_lossy(text)
     )
 }
 
@@ -450,33 +455,6 @@ mod loader {
         dynamic: bool,
     }
 
-    /// The peak memory of this process, in bytes. On macOS `ru_maxrss` leaves
-    /// out compressed pages, so it reads low; the lifetime peak footprint
-    /// counts them.
-    #[cfg(target_os = "macos")]
-    fn peak_rss() -> u64 {
-        // SAFETY: `proc_pid_rusage` writes a `rusage_info_v4` into the zeroed
-        // struct it gets.
-        let mut u: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-        let rc = unsafe {
-            libc::proc_pid_rusage(
-                libc::getpid(),
-                libc::RUSAGE_INFO_V4,
-                (&raw mut u).cast::<libc::rusage_info_t>(),
-            )
-        };
-        if rc == 0 { u.ri_lifetime_max_phys_footprint } else { 0 }
-    }
-
-    /// The peak resident memory of this process, in bytes.
-    #[cfg(not(target_os = "macos"))]
-    fn peak_rss() -> u64 {
-        // SAFETY: `getrusage` writes into the zeroed struct it gets.
-        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
-        u.ru_maxrss.max(0) as u64 * 1024
-    }
-
     /// Reads `file` of the model repository (download on first use, then the
     /// Hugging Face cache) and adds its name and bytes to `files`.
     fn read(repo: &hf_hub::api::sync::ApiRepo, files: &mut blake3::Hasher, file: &str) -> Result<Vec<u8>, String> {
@@ -562,7 +540,7 @@ mod loader {
                 dims: info.dim,
                 fp,
                 arch,
-                call_budget: max_memory.saturating_sub(peak_rss()),
+                call_budget: max_memory.saturating_sub(crate::platform::peak_rss()),
                 dynamic: quantization == QuantizationMode::Dynamic || precision == Precision::Int8,
             })
         }
@@ -825,6 +803,18 @@ mod tests {
         );
         let blob = b"import os\ndef f(x):\n    return x\n\ndef g():\n";
         assert_eq!(embed_text(&n, blob), "Function a.f\n(x)\ndef f(x):\n    return x");
+        // `add-rationale-and-section-nodes` D6: the text through `span_lines`
+        // keeps the join of the old split, the clamp included.
+        let mut m = n.clone();
+        for (span, b, want) in [
+            ([1, 2], &b"a\n"[..], "a\n"),
+            ([1, 9], &b"a\nb"[..], "a\nb"),
+            ([2, 2], &b"a\r\nb\r\n"[..], "b\r"),
+            ([5, 6], &b"a\n"[..], ""),
+        ] {
+            m.span = span;
+            assert_eq!(embed_text(&m, b), format!("Function a.f\n(x)\n{want}"), "{span:?}");
+        }
     }
 
     #[cfg(feature = "embed")]

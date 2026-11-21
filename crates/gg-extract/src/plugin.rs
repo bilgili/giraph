@@ -42,7 +42,112 @@ pub trait LanguagePlugin: Sync {
     fn module_is_dir(&self) -> bool {
         false
     }
+    /// Whether this row holds data, not code (query-answer-economy D7): its
+    /// name is in [`DATA_ROWS`]. Not an engine fingerprint input.
+    fn is_data(&self) -> bool {
+        DATA_ROWS.contains(&self.name())
+    }
+    /// The language family of this row (unproven-match-scope D1): its entry
+    /// in [`FAMILIES`], else its own name. Not an engine fingerprint input.
+    fn family(&self) -> &'static str {
+        FAMILIES
+            .iter()
+            .find(|(row, _)| *row == self.name())
+            .map_or(self.name(), |(_, f)| f)
+    }
 }
+
+/// Row name → language family (unproven-match-scope D1). A row that is not
+/// here is its own family.
+pub const FAMILIES: &[(&str, &str)] = &[
+    ("c", "c"),
+    ("cpp", "c"),
+    ("cuda", "c"),
+    ("javascript", "ecmascript"),
+    ("typescript", "ecmascript"),
+    ("tsx", "ecmascript"),
+    ("arkts", "ecmascript"),
+    ("vue", "ecmascript"),
+    ("svelte", "ecmascript"),
+    ("astro", "ecmascript"),
+    ("html", "ecmascript"),
+    ("qml", "ecmascript"),
+    ("java", "jvm"),
+    ("kotlin", "jvm"),
+    ("scala", "jvm"),
+    ("groovy", "jvm"),
+    ("csharp", "dotnet"),
+    ("fsharp", "dotnet"),
+    ("glsl", "shader"),
+    ("hlsl", "shader"),
+    ("slang", "shader"),
+    ("wgsl", "shader"),
+    ("rust", "rust"),
+    ("rustai", "rust"),
+    ("go", "go"),
+    ("templ", "go"),
+    ("php", "php"),
+    ("blade", "php"),
+    ("lua", "lua"),
+    ("luau", "lua"),
+    ("teal", "lua"),
+    ("fennel", "lua"),
+    ("erlang", "beam"),
+    ("elixir", "beam"),
+    ("gleam", "beam"),
+    ("cfml", "cfml"),
+    ("cfscript", "cfml"),
+    ("objectscript_routine", "objectscript"),
+    ("objectscript_udl", "objectscript"),
+    ("verilog", "verilog"),
+    ("systemverilog", "verilog"),
+];
+
+/// The family of the row of `path`; `""` for a path with no plugin.
+pub fn family_of_path(path: &str) -> &'static str {
+    registry().for_path(path).map_or("", |p| p.family())
+}
+
+/// The row names of `family`: its [`FAMILIES`] rows, else the family name
+/// itself (a row that is its own family, or `""`).
+pub fn family_rows(family: &str) -> Vec<String> {
+    let rows: Vec<String> = FAMILIES
+        .iter()
+        .filter(|(_, f)| *f == family)
+        .map(|(r, _)| (*r).to_owned())
+        .collect();
+    match rows.is_empty() {
+        true => vec![family.to_owned()],
+        false => rows,
+    }
+}
+
+/// The data rows (query-answer-economy D7), keyed by row name. A node of a
+/// file of one of these rows is configuration or text, not code.
+pub const DATA_ROWS: &[&str] = &[
+    "json",
+    "json5",
+    "yaml",
+    "toml",
+    "ini",
+    "csv",
+    "xml",
+    "properties",
+    "dotenv",
+    "markdown",
+    "rst",
+    "po",
+    "kdl",
+    "ron",
+    "requirements",
+    "gitignore",
+    "gitattributes",
+    "sshconfig",
+    "diff",
+    "bibtex",
+    "hyprlang",
+    "kconfig",
+];
 
 #[linkme::distributed_slice]
 pub static PLUGINS: [&'static dyn LanguagePlugin];
@@ -234,13 +339,9 @@ impl Registry {
     }
 
     /// `lang_for_extension` is not `CBM_LANG_COUNT`: a key of a linked plugin or
-    /// of any upstream or first-party row, linked or not.
+    /// of any data row (`rows_first_party::data_rows`), linked or not.
     fn known_extension(&self, ext: &str) -> bool {
-        self.by_key.contains_key(ext)
-            || (crate::rows::ALL_ROWS
-                .iter()
-                .chain(crate::rows_first_party::FIRST_PARTY_ROWS))
-            .any(|r| r.extensions.contains(&ext))
+        self.by_key.contains_key(ext) || crate::rows_first_party::data_rows().any(|r| r.extensions.contains(&ext))
     }
 }
 
@@ -314,9 +415,52 @@ pub fn fingerprint_inputs_of(plugins: &[&dyn LanguagePlugin]) -> Vec<String> {
     out
 }
 
-/// Fingerprint inputs of the linked plugins.
+/// The paths of the routing probe: one path for each rule of
+/// [`Registry::for_path`] that no extension table holds.
+fn routing_paths() -> Vec<String> {
+    let mut paths: Vec<String> = COMPOUND_EXTENSIONS.iter().map(|(e, _)| format!("a{e}")).collect();
+    paths.extend(
+        [
+            ".env.x",
+            "Dockerfile.dev",
+            "Dockerfile_x",
+            "Dockerfile.j2",
+            "Dockerfile.dockerignore",
+            // `cob` is the key of the opt-in `cobol` row: a known extension
+            // also when the row is not linked.
+            "Dockerfile.cob",
+            "Containerfile-arm64",
+            ".ssh/config",
+            "Makefile",
+            "a.blade.php",
+        ]
+        .map(str::to_owned),
+    );
+    paths
+}
+
+/// The row that [`Registry::for_path`] gives each path of a fixed probe list,
+/// as `path=row` (`path=-` for no plugin). A change of a path rule (the
+/// `.env.*` rule, the Dockerfile variants, the known extensions, the
+/// compound extensions) changes this list.
+pub fn routing_probe() -> Vec<String> {
+    routing_paths()
+        .into_iter()
+        .map(|p| format!("{p}={}", registry().for_path(&p).map_or("-", |pl| pl.name())))
+        .collect()
+}
+
+/// Fingerprint inputs of the linked plugins, the routing probe, then the
+/// engine-wide lines: kinds, labels, and passes (`add-schema-and-package-nodes` D8).
 pub fn fingerprint_inputs() -> Vec<String> {
-    fingerprint_inputs_of(registry().plugins())
+    let mut out = fingerprint_inputs_of(registry().plugins());
+    out.extend(routing_probe().into_iter().map(|l| format!("route {l}")));
+    out.extend(crate::engine_inputs(
+        &crate::Kind::ALL,
+        crate::LABEL_KINDS,
+        crate::PASSES,
+    ));
+    out
 }
 
 #[cfg(test)]
@@ -449,30 +593,56 @@ mod tests {
         // Slice 5: the resolvers enter the engine fingerprint (D3).
         let inputs = fingerprint_inputs();
         assert!(
-            inputs.iter().any(|l| l == "plugin python [py] v3 resolver python v2"),
+            inputs.iter().any(|l| l == "plugin python [py] v6 resolver python v5"),
             "{inputs:?}"
         );
+        for row in ["tsx", "typescript"] {
+            assert!(
+                inputs
+                    .iter()
+                    .any(|l| l.starts_with(&format!("plugin {row} ")) && l.ends_with("v8 resolver typescript v5")),
+                "{row}: {inputs:?}"
+            );
+        }
+        // `javascript-resolver` D1: the JavaScript row uses the TypeScript resolver.
         assert!(
             inputs
                 .iter()
-                .any(|l| l.starts_with("plugin tsx ") && l.ends_with("v4 resolver typescript v2"))
-        );
-        assert!(
-            inputs
-                .iter()
-                .any(|l| l.starts_with("plugin typescript ") && l.ends_with("v4 resolver typescript v2"))
+                .any(|l| l.starts_with("plugin javascript ") && l.ends_with("v6 resolver typescript v5")),
+            "{inputs:?}"
         );
         // `signature-type-edges` D8: the bumps are load-bearing (a row whose
         // output changes without one folds TYPE_REF for changed files only),
-        // and ArkTS, which clears the copied hook, keeps its version.
+        // and ArkTS, which clears the copied hook, keeps its version (4 is
+        // `callee-name-chains`). `row-fixes-from-probe` D5: `rust`, `rustai`,
+        // `csharp`, and `kotlin` each go up by one. `python-proof-coverage`
+        // D6: the JS call hook records `self_class_qn`, which only a resolver
+        // reads; the host rows
+        // and ArkTS have none, so their graph output and version stay.
+        // `javascript-resolver` D3: a `require` binding gives no `Variable`
+        // node in the shared hooks, so ArkTS and the hosts of an embedded
+        // script change their output (tests/js_resolution.rs).
+        // `node-key-collisions` D3: the Go method QN changes `go` and `templ`;
+        // the overload fold sits in the TypeScript-only hooks, so ArkTS and
+        // the hosts of an embedded TypeScript script change and JavaScript
+        // does not (tests/ts_overload_sets.rs).
         for (row, v) in [
-            ("rust", 4),
-            ("rustai", 3),
-            ("html", 3),
-            ("vue", 3),
-            ("svelte", 3),
-            ("astro", 3),
-            ("arkts", 3),
+            ("rust", 5),
+            ("rustai", 4),
+            ("csharp", 5),
+            ("kotlin", 5),
+            ("javascript", 6),
+            ("html", 6),
+            ("vue", 6),
+            ("svelte", 6),
+            ("astro", 6),
+            ("arkts", 6),
+            ("go", 3),
+            ("templ", 3),
+            ("c", 4),
+            ("cpp", 5),
+            ("cuda", 5),
+            ("java", 4),
         ] {
             assert!(
                 inputs
@@ -480,6 +650,81 @@ mod tests {
                     .any(|l| l.starts_with(&format!("plugin {row} [")) && l.contains(&format!("] v{v} "))),
                 "{row} v{v}: {inputs:?}"
             );
+        }
+        // `slang-first-class` D5, `slang-member-lookup`: the Slang row and
+        // its resolver.
+        #[cfg(feature = "lang-slang")]
+        assert!(
+            inputs
+                .iter()
+                .any(|l| l.starts_with("plugin slang ") && l.ends_with("v5 resolver slang v2")),
+            "{inputs:?}"
+        );
+    }
+
+    /// The routing probe names the row of each path rule.
+    #[test]
+    fn routing_probe_names_the_path_rules() {
+        let probe = routing_probe();
+        for want in [
+            ".env.x=dotenv",
+            "Dockerfile.dev=dockerfile",
+            "Dockerfile_x=dockerfile",
+            "a.blade.php=blade",
+            "Makefile=makefile",
+        ] {
+            assert!(probe.iter().any(|l| l == want), "{want}: {probe:?}");
+        }
+        for path in ["Dockerfile.j2", "Dockerfile.dockerignore", "Dockerfile.cob"] {
+            let row = probe.iter().find_map(|l| l.strip_prefix(&format!("{path}=")));
+            assert!(row.is_some_and(|r| r != "dockerfile"), "{path}: {probe:?}");
+        }
+        assert!(fingerprint_inputs().iter().any(|l| l == "route .env.x=dotenv"));
+    }
+
+    /// query-answer-economy D7: each data row is a row of the registry, and
+    /// the scenarios "JSON and Python" and "Row with embedded code".
+    #[test]
+    fn data_rows_are_registry_rows() {
+        let names: Vec<&str> = registry().plugins().iter().map(|p| p.name()).collect();
+        for row in DATA_ROWS {
+            assert!(names.contains(row), "{row} is not a registry row");
+        }
+        let data = |p| registry().for_path(p).map(|pl| pl.is_data());
+        assert_eq!(data("a.json"), Some(true));
+        assert_eq!(data("a.py"), Some(false));
+        assert_eq!(data("comp.vue"), Some(false));
+    }
+
+    /// unproven-match-scope D1: the scenarios "Family of a path" and "Row
+    /// with no shared family", and the row sets of a family.
+    #[test]
+    fn families_of_paths() {
+        assert_eq!(family_of_path("src/a.tsx"), "ecmascript");
+        assert_eq!(family_of_path("src/b.js"), "ecmascript");
+        assert_eq!(family_of_path("a.py"), "python");
+        assert_eq!(family_of_path("a.swift"), "swift");
+        assert_eq!(family_of_path("a.cpp"), family_of_path("a.h"));
+        assert_eq!(family_of_path("a.unknownext"), "");
+        assert_eq!(family_rows("python"), ["python"]);
+        assert_eq!(family_rows(""), [""]);
+        assert_eq!(family_rows("jvm"), ["java", "kotlin", "scala", "groovy"]);
+    }
+
+    /// unproven-match-scope D1: each name of the table is a registry row of
+    /// an `all-languages` build, and no family name is the name of a row
+    /// outside its family (a row that is its own family would join it).
+    #[cfg(feature = "all-languages")]
+    #[test]
+    fn family_rows_are_registry_rows() {
+        let names: Vec<&str> = registry().plugins().iter().map(|p| p.name()).collect();
+        for (row, _) in FAMILIES {
+            assert!(names.contains(row), "{row} is not a registry row");
+        }
+        for (_, family) in FAMILIES {
+            if let Some(p) = registry().named(family) {
+                assert_eq!(p.family(), *family, "row {family} is outside the family {family}");
+            }
         }
     }
 

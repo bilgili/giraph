@@ -39,20 +39,37 @@
 //! Slice 13 (D17): `repo::remote` (push and fetch plumbing) and
 //! `sync::share` (adoption, conflict report, notes verify).
 
+pub mod agent;
 pub mod backfill;
+pub mod docs;
 pub mod embed;
+pub mod export;
+pub mod findings;
 pub mod graph;
 pub mod history;
 pub mod hook;
 pub mod init;
 pub mod install;
+pub mod platform;
 pub mod query;
+pub mod queue;
 pub mod read;
 pub mod repo;
+pub mod report;
 pub mod serve;
 pub mod state;
 pub mod store;
 pub mod supervise;
 pub mod sync;
+pub mod uninstall;
 pub mod view;
 pub mod watch;
+pub mod workspace;
+
+/// One line on standard error. A failed write (a closed pipe) is ignored:
+/// a diagnostic never fails or panics the work that logs it, also under an
+/// MCP client that closed standard error.
+pub(crate) fn log_line(line: std::fmt::Arguments) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}

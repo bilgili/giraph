@@ -232,9 +232,11 @@ pub fn cases() -> Vec<Case> {
             assert_eq!(r.module_qn, "proj.myapp.db");
             let conn = find_def(&r, "Conn").expect("Conn");
             assert_eq!(conn.qn, "proj.myapp.db.Conn");
-            // Go method nodes keep a FLAT QN with a separate parent link to the receiver type.
+            // Upstream keeps a FLAT QN (`proj.myapp.db.Query`) with a separate parent link.
+            // Deliberate deviation (`node-key-collisions` D1, PORTING.md "Batch B4"): the QN
+            // holds the receiver type, so two methods of one name on two types are two nodes.
             let query = find_def(&r, "Query").expect("Query");
-            assert_eq!(query.qn, "proj.myapp.db.Query");
+            assert_eq!(query.qn, "proj.myapp.db.Conn.Query");
             assert!(!query.qn.contains(".conn."));
             assert_eq!(query.parent.as_deref(), Some("proj.myapp.db.Conn"));
         }),

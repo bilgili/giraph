@@ -123,7 +123,7 @@ impl StoreUrl {
         if let Some(rest) = s.strip_prefix("sqlite:") {
             return match rest {
                 "" => Ok(StoreUrl::Sqlite { dir: None }),
-                p if p.starts_with('/') => Ok(StoreUrl::Sqlite { dir: Some(p.into()) }),
+                p if std::path::Path::new(p).is_absolute() => Ok(StoreUrl::Sqlite { dir: Some(p.into()) }),
                 _ => Err(format!("sqlite store path must be absolute: {s}")),
             };
         }
@@ -197,6 +197,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sqlite_path_must_be_absolute() {
+        assert!(StoreUrl::parse("sqlite:relative/dir").is_err());
+        let abs = std::env::temp_dir();
+        assert!(StoreUrl::parse(&format!("sqlite:{}", abs.display())).is_ok());
+    }
+
+    #[test]
     fn encoded_secret_keys_are_secret() {
         let u = SecretUrl::new("postgres://u@h/db?p%61ssword=hunter2&ssl%6Dode=require");
         assert!(u.has_password());
@@ -239,11 +246,11 @@ mod tests {
     fn parse_each_scheme() {
         assert_eq!(StoreUrl::parse("memory:"), Ok(StoreUrl::Memory));
         assert_eq!(StoreUrl::parse("sqlite:"), Ok(StoreUrl::Sqlite { dir: None }));
+        // An absolute path of this platform (design D8).
+        let abs = if cfg!(windows) { r"C:\x\y" } else { "/x/y" };
         assert_eq!(
-            StoreUrl::parse("sqlite:/x/y"),
-            Ok(StoreUrl::Sqlite {
-                dir: Some("/x/y".into())
-            })
+            StoreUrl::parse(&format!("sqlite:{abs}")),
+            Ok(StoreUrl::Sqlite { dir: Some(abs.into()) })
         );
         assert!(StoreUrl::parse("sqlite:rel").is_err());
         assert!(matches!(

@@ -1,27 +1,12 @@
 //! Watcher liveness probe for readers of `WORKING.jsonl` (add-mcp-query-server
-//! D4, N5). Only the holder of the instance lock binds `watch.sock` (D12), so
-//! a connection that succeeds proves a live watcher. The probe connects and
+//! D4, N5). Only the holder of the instance lock binds the stop channel
+//! (D12), so a connection that succeeds proves a live watcher. The probe
+//! connects ([`StopClient::connect`], which also checks the peer user) and
 //! closes at once; the daemon reads end-of-file, which is not `stop`.
-//!
-//! A socket path is limited to 104 bytes on macOS, and the server cannot
-//! `chdir` like the daemon, because it has threads. On Linux the probe
-//! connects through `/proc/self/fd/<fd of the state directory>`. Elsewhere
-//! it connects to the absolute path when that fits, else through a symbolic
-//! link to the state directory inside a new private (0700) `mkdtemp`
-//! directory under the per-user temporary directory. (`connectat` is not
-//! exported by the macOS SDK; implementation finding of N5.)
 
-use std::fs::{File, OpenOptions};
-use std::io;
-#[cfg(target_os = "linux")]
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use super::daemon::peer_uid;
-
-const SOCK: &str = "watch.sock";
+use crate::platform::StopClient;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Probe {
@@ -33,67 +18,22 @@ pub enum Probe {
 
 /// Probes the watcher of the worktree whose state directory is `state_dir`.
 pub fn probe(state_dir: &Path) -> Probe {
-    let dir = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(state_dir)
-    {
-        Ok(d) => d,
-        Err(e) => return Probe::Error(format!("{}: {e}", state_dir.display())),
-    };
-    match connect(&dir, state_dir) {
-        Ok(s) => match peer_uid(&s) {
-            // SAFETY: `geteuid` cannot fail.
-            Ok(uid) if uid == unsafe { libc::geteuid() } => Probe::Live,
-            Ok(_) => Probe::Error("watch.sock peer runs as another user".into()),
-            Err(e) => Probe::Error(format!("watch.sock peer: {e}")),
-        },
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED)) => Probe::NotLive,
-        Err(e) => Probe::Error(format!("watch.sock: {e}")),
+    match StopClient::connect(state_dir) {
+        StopClient::Live(_) => Probe::Live,
+        StopClient::NotLive => Probe::NotLive,
+        StopClient::OtherUser => Probe::Error("the stop channel is served by another user".into()),
+        StopClient::Error(e) => Probe::Error(e),
     }
 }
 
-#[cfg(target_os = "linux")]
-fn connect(dir: &File, _state_dir: &Path) -> io::Result<UnixStream> {
-    UnixStream::connect(format!("/proc/self/fd/{}/{SOCK}", dir.as_raw_fd()))
-}
-
-/// Longest socket path, with its NUL: `sun_path` holds 104 bytes on macOS.
-#[cfg(not(target_os = "linux"))]
-const SUN_PATH: usize = 104;
-
-#[cfg(not(target_os = "linux"))]
-fn connect(dir: &File, state_dir: &Path) -> io::Result<UnixStream> {
-    let _ = dir;
-    let direct = state_dir.join(SOCK);
-    if direct.as_os_str().len() < SUN_PATH {
-        return UnixStream::connect(direct);
-    }
-    let tmp = std::env::temp_dir().join("giraph-probe.XXXXXX");
-    let mut template = std::ffi::CString::new(tmp.as_os_str().as_encoded_bytes())
-        .map_err(io::Error::other)?
-        .into_bytes_with_nul();
-    // SAFETY: `template` is a writable NUL-terminated buffer; `mkdtemp`
-    // replaces the X characters and creates the directory with mode 0700.
-    if unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    template.pop();
-    let short = std::path::PathBuf::from(std::ffi::OsString::from(
-        String::from_utf8(template).map_err(io::Error::other)?,
-    ));
-    let link = short.join("s");
-    let res = std::os::unix::fs::symlink(state_dir, &link).and_then(|()| UnixStream::connect(link.join(SOCK)));
-    let _ = std::fs::remove_file(&link);
-    let _ = std::fs::remove_dir(&short);
-    res
-}
-
-#[cfg(test)]
+// A Unix domain socket test; the Windows stop channel gets its own (task 4.2).
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+
+    const SOCK: &str = "watch.sock";
 
     #[test]
     fn live_only_with_a_listener_even_on_a_long_path() {

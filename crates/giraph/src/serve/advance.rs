@@ -95,7 +95,7 @@ pub async fn ensure<S: IndexStore>(
                 // A corrupt slot or a corrupt chain: poison, then a reset
                 // from a fresh fold tells them apart (D8 step 5).
                 Err(Error::Fold(e)) => {
-                    eprintln!("giraph mcp: advance of {} failed, resetting: {e}", slot.worktree);
+                    super::log(format_args!("advance of {} failed, resetting: {e}", slot.worktree));
                     poison(store, slot).await?;
                 }
                 Err(e) => return Err(e),

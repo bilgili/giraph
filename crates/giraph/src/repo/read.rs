@@ -420,6 +420,41 @@ impl Drop for CatFile {
     }
 }
 
+/// A blob read with a size limit (add-document-ingest D2).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Limited {
+    /// At most the limit.
+    Bytes(Vec<u8>),
+    /// Over the limit: the size from the header. No byte of the body was
+    /// held in memory.
+    Over(u64),
+}
+
+/// The blob `oid` of the repository at `dir` through the batch in `slot`
+/// (started on demand), with at most `max_bytes` bytes in memory. The one
+/// owner of the size-first read: the size of the header decides before any
+/// allocation. Over the limit no byte of the body is read: the batch ends
+/// (the stream is then out of step), and the next read starts a new one.
+/// An error also ends the batch.
+pub(crate) fn blob(dir: &Path, slot: &mut Option<CatFile>, oid: &str, max_bytes: u64) -> Result<Limited> {
+    let cat = match slot {
+        Some(c) => c,
+        None => slot.insert(CatFile::spawn(dir)?),
+    };
+    let res = (|| {
+        cat.ask(oid)?;
+        let size = cat.header()?;
+        if size > max_bytes {
+            return Ok(Limited::Over(size));
+        }
+        cat.body(size).map(Limited::Bytes)
+    })();
+    if !matches!(res, Ok(Limited::Bytes(_))) {
+        *slot = None;
+    }
+    res
+}
+
 /// The source sha of a graph commit subject `src <sha>`.
 pub(crate) fn subject_source(subject: &str) -> Option<String> {
     subject.strip_prefix("src ").filter(|s| valid_sha(s)).map(str::to_owned)
@@ -510,6 +545,20 @@ pub fn parents(dir: &Path, sha: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The merge base of commits `a` and `b` (add-branch-impact-tool D2): the
+/// byte-smallest sha of `git merge-base --all`, so a criss-cross history
+/// gives one deterministic base. `None`: no common ancestor (exit 1).
+pub fn merge_base(source: &Path, a: &str, b: &str) -> Result<Option<String>> {
+    check_sha(a)?;
+    check_sha(b)?;
+    Ok(run_opt(git(source).args(["merge-base", "--all", a, b]))?.and_then(|out| out.lines().map(str::to_owned).min()))
+}
+
+/// The source repository is a shallow clone.
+pub fn is_shallow(source: &Path) -> Result<bool> {
+    Ok(run_str(git(source).args(["rev-parse", "--is-shallow-repository"]))? == "true")
+}
+
 /// Commits reachable from `rev` with their first parent, oldest first in
 /// topological order: no child before all of its parents (add-backfill-all
 /// D1). `--topo-order` keeps each line of history contiguous; the default
@@ -526,19 +575,56 @@ pub fn topo_order(source: &Path, rev: &str) -> Result<Vec<(String, Option<String
     )
 }
 
+/// The committer date (`YYYY-MM-DD`) and the subject of a commit
+/// (query-answer-economy D8).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitMeta {
+    pub date: String,
+    pub subject: String,
+}
+
+/// The commits of [`walk_order`] and their [`CommitMeta`].
+#[derive(Clone, Debug, Default)]
+pub struct Walk {
+    pub order: Vec<(String, Vec<String>)>,
+    pub meta: BTreeMap<String, CommitMeta>,
+}
+
 /// Commits reachable from `rev` with all their parents, parents before
-/// children, by commit date otherwise (add-history-tool D1). Merges stay:
-/// a merge can be the base of a later commit.
-pub fn walk_order(source: &Path, rev: &str) -> Result<Vec<(String, Vec<String>)>> {
-    Ok(
-        run_str(git(source).args(["rev-list", "--date-order", "--reverse", "--parents", rev, "--"]))?
-            .lines()
-            .map(|l| {
-                let mut f = l.split(' ').map(str::to_owned);
-                (f.next().unwrap_or_default(), f.collect())
-            })
-            .collect(),
-    )
+/// children, by commit date otherwise (add-history-tool D1), with the date
+/// and the subject of each, from one `rev-list` call (query-answer-economy
+/// D8). Merges stay: a merge can be the base of a later commit.
+pub fn walk_order(source: &Path, rev: &str) -> Result<Walk> {
+    let out = run_str(git(source).args([
+        "rev-list",
+        "--date-order",
+        "--reverse",
+        "--format=%H%x00%P%x00%cs%x00%s",
+        rev,
+        "--",
+    ]))?;
+    let mut w = Walk::default();
+    // git 2.31 has no `--no-commit-header`: skip the `commit <sha>` lines,
+    // which hold no NUL.
+    for l in out.lines().filter(|l| l.contains('\0')) {
+        let mut f = l.splitn(4, '\0');
+        let (sha, parents, date, subject) = (
+            f.next().unwrap_or_default(),
+            f.next().unwrap_or_default(),
+            f.next().unwrap_or_default(),
+            f.next().unwrap_or_default(),
+        );
+        w.order
+            .push((sha.to_owned(), parents.split_whitespace().map(str::to_owned).collect()));
+        w.meta.insert(
+            sha.to_owned(),
+            CommitMeta {
+                date: date.to_owned(),
+                subject: subject.to_owned(),
+            },
+        );
+    }
+    Ok(w)
 }
 
 /// Changed paths from `base` to `target` with pinned rename detection (D7
@@ -622,7 +708,10 @@ pub fn status_paths(top: &Path) -> Result<BTreeSet<String>> {
         Ok(p) => {
             paths.insert(p.to_owned());
         }
-        Err(_) => eprintln!("giraph: skipping non-UTF-8 path {}", String::from_utf8_lossy(p)),
+        Err(_) => crate::log_line(format_args!(
+            "giraph: skipping non-UTF-8 path {}",
+            String::from_utf8_lossy(p)
+        )),
     };
     while let Some(r) = records.next() {
         // Fields before the path: `1` 8, `2` 9 (then origPath record), `u` 10, `?`/`!` 1.

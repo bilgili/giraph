@@ -40,6 +40,9 @@ pub enum Error {
     /// A git child failed.
     Git(String),
     Io(std::io::Error),
+    /// `giraph.graphRepo` no longer names this graph repository, so a writer
+    /// that took the lock writes nothing (add-uninstall-command D5).
+    KeyGone,
 }
 
 impl fmt::Display for Error {
@@ -54,6 +57,10 @@ impl fmt::Display for Error {
             ),
             Error::Git(m) => write!(f, "git: {m}"),
             Error::Io(e) => write!(f, "io: {e}"),
+            Error::KeyGone => write!(
+                f,
+                "giraph.graphRepo no longer names this graph repository (giraph uninstall?); nothing written"
+            ),
         }
     }
 }
@@ -68,11 +75,13 @@ impl From<std::io::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// A `git -C <dir>` command with every `GIT_*` variable removed (D8), then
+/// A `git -C <dir>` command with every `GIT_*` variable and every variable
+/// of the supervisor link ([`crate::platform::LINK_ENV`]) removed (D8), then
 /// `GIT_NO_LAZY_FETCH=1`, so a partial clone never fetches a missing object
 /// from a promisor remote behind a hook's back, and `GIT_NO_REPLACE_OBJECTS=1`,
 /// so a local `refs/replace/*` never changes the tree or date that a graph
-/// commit is built from (E2 determinism). The single git runner.
+/// commit is built from (E2 determinism), and the platform git arguments
+/// ([`crate::platform::GIT_ARGS`]). The single git runner.
 pub fn git(dir: &Path) -> Command {
     let mut c = Command::new("git");
     for (k, _) in std::env::vars_os() {
@@ -80,8 +89,11 @@ pub fn git(dir: &Path) -> Command {
             c.env_remove(k);
         }
     }
+    for k in crate::platform::LINK_ENV {
+        c.env_remove(k);
+    }
     c.env("GIT_NO_LAZY_FETCH", "1").env("GIT_NO_REPLACE_OBJECTS", "1");
-    c.arg("-C").arg(dir);
+    c.args(crate::platform::GIT_ARGS).arg("-C").arg(dir);
     c
 }
 

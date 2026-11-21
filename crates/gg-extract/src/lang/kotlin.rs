@@ -5,6 +5,7 @@ use tree_sitter::Node;
 
 use super::common::{self, KOTLIN_KEYWORDS};
 use crate::ExtractCtx;
+use crate::calls::ChainSpec;
 use crate::defs::push_var_def;
 use crate::defs::{DefWalk, new_def};
 use crate::facts::Impl;
@@ -16,7 +17,7 @@ use crate::spec::{ClassNameSite, Flow, LangHooks, LangSpec};
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_kotlin)),
     hooks: &HOOKS,
-    version: 3, // 3: declared implementations (`declared-implements-edges`)
+    version: 5, // 3: declared implementations (`declared-implements-edges`); 4: member call callees (`callee-name-chains`); 5: member names (`row-fixes-from-probe`)
     ..crate::rows::KOTLIN
 };
 
@@ -27,6 +28,7 @@ static HOOKS: LangHooks = LangHooks {
     vars: Some(vars),
     import: Some(imports),
     callee: Some(callee),
+    chain: Some(&CHAIN),
     usage_site: Some(usage_site),
     exported: Some(common::is_exported_upper),
     keywords: KOTLIN_KEYWORDS,
@@ -80,10 +82,54 @@ fn imports(ctx: &mut ExtractCtx) {
     }
 }
 
+/// The Kotlin member call (`callee-name-chains` D2): a `call_expression`
+/// calls its named child 0. A `navigation_expression` has its receiver as
+/// named child 0 and the member as the `simple_identifier` of its
+/// `navigation_suffix`, so a safe call joins with `.` (`w?.bump` is
+/// `w.bump`), and a non-null assertion is transparent (`a!!.b` is `a.b`). A
+/// chain ends in a `simple_identifier`, `this_expression`, or
+/// `super_expression` (`super`, without type arguments); any other receiver
+/// gives the member name (`f().g()` is `g`).
+static CHAIN: ChainSpec = ChainSpec {
+    access: |call| {
+        let f = call
+            .named_child(0)
+            .filter(|f| call.kind() == "call_expression" && f.kind() == "navigation_expression")?;
+        Some((f, receiver(f)))
+    },
+    link: |n| (n.kind() == "navigation_expression").then(|| receiver(n)).flatten(),
+    member: |ctx, n| {
+        let suffix = find_child_by_kind(n, "navigation_suffix")?;
+        find_child_by_kind(suffix, "simple_identifier").map(|m| node_text(m, ctx.src))
+    },
+    terminal: |ctx, n| match n.kind() {
+        "simple_identifier" | "this_expression" => Some(node_text(n, ctx.src)),
+        "super_expression" => Some("super".to_owned()),
+        _ => None,
+    },
+};
+
+/// The receiver of a `navigation_expression`, through each non-null
+/// assertion (`a!!`, a `postfix_expression` that ends in `!!`).
+fn receiver(nav: Node) -> Option<Node> {
+    let mut r = nav.named_child(0)?;
+    while r.kind() == "postfix_expression"
+        && r.child(r.child_count().checked_sub(1)?)
+            .is_some_and(|op| op.kind() == "!!")
+    {
+        r = r.named_child(0)?;
+    }
+    Some(r)
+}
+
 /// `extract_scripting_callee` Kotlin branch (extract_calls.c:533): the text of
-/// the first child.
+/// the first child, only when it is a `simple_identifier`
+/// (`callee-name-chains`): `f()()` and `xs[0]()` record no callee, not the
+/// source text `f()` and `xs[0]`.
 fn callee(ctx: &ExtractCtx, node: Node) -> Option<String> {
-    node.child(0).map(|c| node_text(c, ctx.src))
+    node.child(0)
+        .filter(|c| c.kind() == "simple_identifier")
+        .map(|c| node_text(c, ctx.src))
 }
 
 /// `extract_vars_jvm` Kotlin case (extract_defs.c:10015) with
@@ -176,7 +222,10 @@ fn def_hook<'t>(ctx: &mut ExtractCtx<'t>, _s: &mut DefWalk<'t>, node: Node<'t>) 
 /// `call_reference_candidate_site` Kotlin cases (extract_usages.c:1677, 1610)
 /// and the callable reference of `handle_usages` (extract_usages.c:2690): the
 /// name of `::name` (not `Type::class`), a navigation member, a direct
-/// argument, or a parenthesised direct argument.
+/// argument, or a parenthesised direct argument. A navigation member is a
+/// site only when its `navigation_expression` is a direct argument, in
+/// parentheses or not (`row-fixes-from-probe` D4; upstream takes every member), so a member call
+/// records its callee only.
 fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
     if common::is_callable_reference_name(false, node, ancestors) {
         return true;
@@ -184,8 +233,12 @@ fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
     if !matches!(node.kind(), "simple_identifier" | "identifier") {
         return false;
     }
-    if ancestors.last().is_some_and(|p| p.kind() == "navigation_suffix") {
-        return true;
+    if let [rest @ .., nav, suffix] = ancestors
+        && suffix.kind() == "navigation_suffix"
+    {
+        return nav.kind() == "navigation_expression"
+            && (crate::usages::is_direct_argument_value(*nav, rest)
+                || crate::usages::paren_wrapped_direct_argument(*nav, rest));
     }
     crate::usages::is_direct_argument_value(node, ancestors)
         || crate::usages::paren_wrapped_direct_argument(node, ancestors)

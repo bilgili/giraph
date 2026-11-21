@@ -2,6 +2,7 @@
 //! never exits must not hang the user's git command or hold the graph lock.
 //! A fake `git` first on `PATH` hangs (`sleep <marker>`) on one subcommand;
 //! everything else goes to the real git. All processes stay in temp dirs.
+#![cfg(unix)]
 
 mod common;
 

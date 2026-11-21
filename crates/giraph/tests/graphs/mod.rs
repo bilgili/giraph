@@ -5,13 +5,14 @@ use gg_extract::{Kind, NodeKey};
 use giraph::graph::model::{Dep, Edge, EdgeKind, Graph, Node, Target};
 use proptest::prelude::*;
 
-pub const FILES: [&str; 4] = ["a.py", "a/b.py", "pkg/c.ts", "d.py"];
-pub const KINDS: [Kind; 5] = [Kind::Module, Kind::Class, Kind::Function, Kind::Method, Kind::Variable];
+// A data row (`e.json`) and a path with no row (`README`), for the language filters.
+pub const FILES: [&str; 6] = ["a.py", "a/b.py", "pkg/c.ts", "d.py", "e.json", "README"];
+pub const KINDS: [Kind; Kind::ALL.len()] = Kind::ALL;
 // Names that a byte-exact store must not fold or treat as wildcards (N8).
 pub const NAMES: [&str; 8] = ["f", "F", "a%b", "a_b", "a.b", "é", "f.g", "Foo.f"];
 
 pub fn node(kind: usize, file: usize, name: usize, body: u8) -> Node {
-    let (kind, file, name) = (KINDS[kind % 5], FILES[file % 4], NAMES[name % 8]);
+    let (kind, file, name) = (KINDS[kind % KINDS.len()], FILES[file % FILES.len()], NAMES[name % 8]);
     let qn = format!(
         "{}.{name}",
         file.trim_end_matches(".py").trim_end_matches(".ts").replace('/', ".")
@@ -28,7 +29,7 @@ pub fn node(kind: usize, file: usize, name: usize, body: u8) -> Node {
 
 /// Graphs that keep the fold invariant: every edge starts at a node.
 pub fn arb_graph() -> impl Strategy<Value = Graph> {
-    let arb_node = (0..5usize, 0..4usize, 0..8usize, any::<u8>());
+    let arb_node = (0..KINDS.len(), 0..FILES.len(), 0..8usize, any::<u8>());
     let kinds: Vec<EdgeKind> = EdgeKind::ALL
         .into_iter()
         .filter(|k| *k != EdgeKind::RenamedFrom)
@@ -42,7 +43,7 @@ pub fn arb_graph() -> impl Strategy<Value = Graph> {
     (
         proptest::collection::vec(arb_node, 0..12),
         proptest::collection::vec(edge, 0..16),
-        proptest::collection::vec((0..4usize, 0..4usize), 0..5),
+        proptest::collection::vec((0..FILES.len(), 0..FILES.len()), 0..5),
     )
         .prop_map(|(ns, es, ds)| {
             let mut g = Graph::default();

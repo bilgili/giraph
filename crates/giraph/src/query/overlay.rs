@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::fold::{touched, validate};
 use crate::graph::model::{Dep, Edge, EdgeKind, Node, NodeId, Records, Target};
-use crate::read::{Counts, Dir, GraphRead, NodeQuery, Result, last_segment, load_prestate};
+use crate::read::{Counts, Dir, GraphRead, LastName, NodeQuery, Result, last_name_hit, last_segment, load_prestate};
 
 pub struct Overlay<'b, R> {
     base: &'b mut R,
@@ -85,6 +85,24 @@ impl<R: GraphRead> GraphRead for Overlay<'_, R> {
         Ok(hits)
     }
 
+    /// The base count widened by `|removed|` like `find_nodes`, so a base
+    /// count that stopped still reaches `q.limit` after the removes; then
+    /// `− removed matches + added matches`. The validator proved each
+    /// removed node present in the base.
+    async fn count_nodes(&mut self, q: &NodeQuery) -> Result<u64> {
+        let removed: Vec<NodeId> = self.w.remove_nodes.iter().copied().collect();
+        let wide = NodeQuery {
+            limit: q.limit.saturating_add(removed.len()),
+            ..q.clone()
+        };
+        let base = self.base.count_nodes(&wide).await?;
+        let gone = self.base.nodes(&removed).await?.iter().filter(|n| q.matches(n)).count() as u64;
+        let added = self.w.add_nodes.values().filter(|n| q.matches(n)).count() as u64;
+        // `saturating_sub`: a base whose rows disagree with `q.matches` (a
+        // store bug) must not wrap the count.
+        Ok((base.saturating_sub(gone) + added).min(q.limit as u64))
+    }
+
     async fn nodes_in_files(&mut self, files: &[String]) -> Result<Vec<Node>> {
         let base = self.base.nodes_in_files(files).await?;
         let mut out: BTreeMap<NodeId, Node> = base
@@ -120,16 +138,42 @@ impl<R: GraphRead> GraphRead for Overlay<'_, R> {
         Ok(cut(v, limit))
     }
 
-    async fn edges_to_last(&mut self, names: &[String], kinds: &[EdgeKind], limit: Option<usize>) -> Result<Vec<Edge>> {
+    /// A working edge takes the language of its source node from the working
+    /// node, else from the base: a node id fixes its path, so both agree.
+    async fn edges_to_last(
+        &mut self,
+        names: &[LastName],
+        kinds: &[EdgeKind],
+        limit: Option<usize>,
+    ) -> Result<Vec<Edge>> {
         let base = self
             .base
             .edges_to_last(names, kinds, more(limit, self.w.remove_edges.len()))
             .await?;
         let mut v: Vec<Edge> = self.base_edges(base).collect();
-        v.extend(self.added_edges(|e| {
+        // The sources of the working edges that a language set asks about.
+        let named = |e: &Edge| {
             kind_ok(kinds, e.kind)
-                && matches!(&e.to, Target::Name(n) if names.iter().any(|m| m.as_str() == last_segment(n)))
-        }));
+                && matches!(&e.to, Target::Name(n) if names.iter().any(|(m, l)| l.is_some() && m == last_segment(n)))
+        };
+        let sources: BTreeSet<NodeId> = self.added_edges(named).map(|e| e.from).collect();
+        let ask: Vec<NodeId> = sources
+            .iter()
+            .filter(|id| !self.w.add_nodes.contains_key(id))
+            .copied()
+            .collect();
+        let mut langs: BTreeMap<NodeId, &'static str> = BTreeMap::new();
+        if !ask.is_empty() {
+            langs.extend(self.base.nodes(&ask).await?.iter().map(|n| (n.id, n.lang())));
+        }
+        for id in &sources {
+            if let Some(n) = self.w.add_nodes.get(id) {
+                langs.insert(*id, n.lang());
+            }
+        }
+        v.extend(
+            self.added_edges(|e| kind_ok(kinds, e.kind) && last_name_hit(names, &e.to, || langs.get(&e.from).copied())),
+        );
         Ok(cut(v, limit))
     }
 

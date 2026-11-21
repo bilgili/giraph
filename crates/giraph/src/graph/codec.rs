@@ -256,9 +256,10 @@ fn parse_node(m: &Map<String, Value>) -> R<Node> {
         Some([a, b]) => [line(a).ok_or("bad span")?, line(b).ok_or("bad span")?],
         _ => return Err("bad span".into()),
     };
+    let kind = s(m, "kind")?;
     let n = Node {
         id: id(m, "id")?,
-        kind: Kind::parse(s(m, "kind")?).ok_or("unknown node kind")?,
+        kind: Kind::parse(kind).ok_or_else(|| format!("unknown node kind {kind}"))?,
         file: s(m, "file")?.to_owned(),
         qn: s(m, "qn")?.to_owned(),
         sig: s(m, "sig")?.to_owned(),
@@ -459,6 +460,91 @@ pub(crate) mod tests {
         let t = text.replace("\"qn\":\"b.g\"", "\"qn\":\"b.h\"");
         assert_ne!(t, text);
         assert!(decode(t.as_bytes()).unwrap_err().msg.contains("does not match"));
+    }
+
+    /// `add-schema-and-package-nodes` D2: the new kinds round-trip, and an
+    /// unknown node kind fails closed with its name.
+    #[test]
+    fn schema_and_package_kinds_round_trip() {
+        let mut d = sample();
+        d.header = header(DeltaKind::Root);
+        d.records = Records::default();
+        let mut ids = Vec::new();
+        for (kind, qn) in [(Kind::Table, "orders"), (Kind::View, "v"), (Kind::Package, "core")] {
+            let n = Node::new(
+                NodeKey::new(kind, "s.sql", qn, ""),
+                qn.into(),
+                kind.as_str().into(),
+                [1, 2],
+                [3; 16],
+                true,
+            );
+            ids.push(n.id);
+            d.records.add_nodes.insert(n.id, n);
+        }
+        for (kind, to) in [
+            (EdgeKind::References, Target::Node(ids[0])),
+            (EdgeKind::DependsOn, Target::Name("serde".into())),
+        ] {
+            d.records.add_edges.insert(Edge { kind, from: ids[0], to });
+        }
+        let bytes = encode(&d);
+        assert_eq!(decode(&bytes).unwrap(), d);
+        let text = String::from_utf8(bytes).unwrap();
+        for s in [
+            "\"kind\":\"Table\"",
+            "\"kind\":\"View\"",
+            "\"kind\":\"Package\"",
+            "REFERENCES",
+            "DEPENDS_ON",
+        ] {
+            assert!(text.contains(s), "{s}");
+        }
+        let bad = text.replacen("\"kind\":\"Table\"", "\"kind\":\"Tabel\"", 1);
+        assert!(
+            decode(bad.as_bytes())
+                .unwrap_err()
+                .msg
+                .contains("unknown node kind Tabel")
+        );
+    }
+
+    /// `add-rationale-and-section-nodes` D1: Section, Note, and ANNOTATES
+    /// round-trip with no codec change.
+    #[test]
+    fn section_and_note_kinds_round_trip() {
+        let mut d = sample();
+        d.header = header(DeltaKind::Root);
+        d.records = Records::default();
+        let mut ids = Vec::new();
+        for (kind, qn, sig) in [(Kind::Section, "R.Install", ""), (Kind::Note, "a.f.SAFETY", "#2")] {
+            let n = Node::new(
+                NodeKey::new(kind, "a.md", qn, sig),
+                qn.into(),
+                kind.as_str().into(),
+                [1, 2],
+                [3; 16],
+                false,
+            );
+            ids.push(n.id);
+            d.records.add_nodes.insert(n.id, n);
+        }
+        d.records.add_edges.insert(Edge {
+            kind: EdgeKind::Annotates,
+            from: ids[1],
+            to: Target::Node(ids[0]),
+        });
+        let bytes = encode(&d);
+        assert_eq!(decode(&bytes).unwrap(), d);
+        let text = String::from_utf8(bytes).unwrap();
+        for s in [
+            "\"kind\":\"Section\"",
+            "\"kind\":\"Note\"",
+            "ANNOTATES",
+            "\"sig\":\"#2\"",
+        ] {
+            assert!(text.contains(s), "{s}");
+        }
     }
 
     #[test]

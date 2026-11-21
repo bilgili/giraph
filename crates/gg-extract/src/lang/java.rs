@@ -5,6 +5,7 @@ use tree_sitter::Node;
 
 use super::common::{self, JAVA_KEYWORDS};
 use crate::ExtractCtx;
+use crate::calls::ChainSpec;
 use crate::defs::{find_class_body, push_var_def};
 use crate::helpers::find_child_by_kind;
 use crate::helpers::node_text;
@@ -14,7 +15,7 @@ use crate::spec::{Flow, LangHooks, LangSpec};
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| tree_sitter_java::LANGUAGE.into()),
     hooks: &HOOKS,
-    version: 3, // 3: declared implementations (`declared-implements-edges`)
+    version: 4, // 3: declared implementations (`declared-implements-edges`); 4: member call callees (`callee-name-chains`)
     ..crate::rows::JAVA
 };
 
@@ -23,6 +24,7 @@ crate::plugin::register_row!(PLUGIN, SPEC);
 static HOOKS: LangHooks = LangHooks {
     import: Some(imports),
     vars: Some(vars),
+    chain: Some(&CHAIN),
     usage_site: Some(usage_site),
     exported: Some(common::is_exported_upper),
     keywords: JAVA_KEYWORDS,
@@ -33,6 +35,30 @@ static HOOKS: LangHooks = LangHooks {
     member_body: Some(member_body),
     members: Some(members),
     ..LangHooks::NONE
+};
+
+/// The Java member call (`callee-name-chains` D2): a `method_invocation`
+/// keeps its receiver in its `object` field. An object that is a chain of
+/// `field_access` links ending in an `identifier`, `this`, or `super` gives
+/// the chain (`A.this.m`, `super.m`); any other object the method name
+/// (`Paths.get(..).toString()` is `toString`). No object: the generic path.
+static CHAIN: ChainSpec = ChainSpec {
+    access: |call| {
+        let obj = call
+            .child_by_field_name("object")
+            .filter(|_| call.kind() == "method_invocation")?;
+        Some((call, Some(obj)))
+    },
+    link: |n| {
+        (n.kind() == "field_access")
+            .then(|| n.child_by_field_name("object"))
+            .flatten()
+    },
+    member: |ctx, n| {
+        let f = if n.kind() == "field_access" { "field" } else { "name" };
+        n.child_by_field_name(f).map(|m| node_text(m, ctx.src))
+    },
+    terminal: |ctx, n| matches!(n.kind(), "identifier" | "this" | "super").then(|| node_text(n, ctx.src)),
 };
 
 /// `parse_java_imports` (extract_imports.c:1298): the `scoped_identifier` (or

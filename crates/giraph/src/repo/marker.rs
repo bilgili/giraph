@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{Error, Result, common_dir, git, run, run_opt, run_str, toplevel, valid_sha};
+use crate::platform::canonical;
 
 pub const ROLE_KEY: &str = "giraph.role";
 pub const SOURCE_ROOT_KEY: &str = "giraph.sourceRoot";
@@ -66,29 +67,39 @@ pub fn linked_root(graph: &Path) -> PathBuf {
 /// graph repository. `Ok(None)` when the key is absent (a hook is then a
 /// no-op, D10).
 pub fn open(source: &Path) -> Result<Option<GraphRepo>> {
-    let config = common_dir(source)?.join("config");
-    let Some(path) = run_opt(
-        git(source)
-            .arg("config")
-            .arg("--file")
-            .arg(&config)
-            .args(["--get", GRAPH_REPO_KEY]),
-    )?
-    else {
+    let Some(path) = graph_repo_key(source)? else {
         return Ok(None);
     };
     check(source, Path::new(&path)).map(Some)
 }
 
+/// The value of `giraph.graphRepo` in the source common config.
+pub fn graph_repo_key(source: &Path) -> Result<Option<String>> {
+    let config = common_dir(source)?.join("config");
+    run_opt(
+        git(source)
+            .arg("config")
+            .arg("--file")
+            .arg(&config)
+            .args(["--get", GRAPH_REPO_KEY]),
+    )
+}
+
+/// Whether `giraph.graphRepo` still names the graph repository of `repo`
+/// (add-uninstall-command D5). A hook-time writer calls it under the graph
+/// lock, before its first write: `giraph uninstall` can unset the key while
+/// the writer waits for the lock.
+pub fn still_named(repo: &GraphRepo) -> Result<bool> {
+    Ok(graph_repo_key(&repo.source)?.is_some_and(|k| canonical(Path::new(&k)).is_ok_and(|p| p == repo.path)))
+}
+
 /// Applies every refusal rule of D8 to `graph` and returns the checked pair.
 pub fn check(source: &Path, graph: &Path) -> Result<GraphRepo> {
     refuse_inside_source(source, graph)?;
-    let path = graph
-        .canonicalize()
-        .map_err(|e| Error::Refused(format!("graph repository {}: {e}", graph.display())))?;
+    let path = canonical(graph).map_err(|e| Error::Refused(format!("graph repository {}: {e}", graph.display())))?;
     // `-C <graph>` walks up to a parent repository when `graph` is not one, so
     // the top directory must be the graph path itself.
-    if toplevel(&path)?.and_then(|t| t.canonicalize().ok()).as_deref() != Some(path.as_path()) {
+    if toplevel(&path)?.and_then(|t| canonical(&t).ok()).as_deref() != Some(path.as_path()) {
         return Err(Error::Refused(format!(
             "{} is not a git repository top directory",
             path.display()
@@ -116,7 +127,7 @@ pub fn check(source: &Path, graph: &Path) -> Result<GraphRepo> {
     let (git_dir, common) = dirs
         .split_once('\n')
         .ok_or_else(|| Error::Git(format!("rev-parse: {dirs:?}")))?;
-    let canon = |p: &str| Path::new(p).canonicalize().map_err(Error::from);
+    let canon = |p: &str| canonical(Path::new(p)).map_err(Error::from);
     let worktree = graph_worktree(&path, &canon(git_dir)?, &canon(common)?);
     Ok(GraphRepo {
         path,
@@ -146,7 +157,7 @@ pub fn refuse_inside_source(source: &Path, graph: &Path) -> Result<()> {
 
 /// Canonicalizes the longest existing prefix of `p`, then appends the rest.
 pub(crate) fn canonical_lenient(p: &Path) -> PathBuf {
-    if let Ok(c) = p.canonicalize() {
+    if let Ok(c) = canonical(p) {
         return c;
     }
     match (p.parent(), p.file_name()) {

@@ -13,12 +13,13 @@
 use tree_sitter::Node;
 
 use crate::ExtractCtx;
+use crate::calls::ChainSpec;
 use crate::defs::{compute_class_qn, new_def, push_var_def};
 use crate::facts::{Call, EsNsFact, Import};
 use crate::helpers::{JS_KEYWORDS, node_text, path_last};
 use crate::spec::{LangHooks, LangSpec};
 use crate::type_refs::TypeNames;
-use crate::unified::Walk;
+use crate::unified::{Binding, Walk};
 use crate::usages::{is_direct_argument_value, paren_wrapped_direct_argument};
 
 pub(super) const TS_FUNC: &[&str] = &[
@@ -75,7 +76,11 @@ pub static TYPESCRIPT: LangSpec = LangSpec {
     embedded: &[],
     hooks: &TS_HOOKS,
     resolver: Some(&crate::ts_resolve::TS_RESOLVER),
-    version: 4, // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`)
+    // 3: declared implementations (`declared-implements-edges`); 4: type names (`signature-type-edges`);
+    // 5: member call callees (`callee-name-chains`); 6: the class of `this` (`python-proof-coverage`);
+    // 7: `require` bindings, no `Variable` node for them (`javascript-resolver`);
+    // 8: one definition for a function overload set (`node-key-collisions`).
+    version: 8,
 };
 
 #[cfg(feature = "lang-typescript")]
@@ -86,7 +91,10 @@ const JS_BASE: LangHooks = LangHooks {
     bases: Some(ts_bases),
     vars: Some(vars),
     import: Some(parse_imports),
+    chain: Some(&JS_CHAIN),
     call: Some(call_flags),
+    params: Some(js_params),
+    node_calls: Some(class_field),
     usage_site: Some(usage_site),
     keywords: JS_KEYWORDS,
     descend_func: true,
@@ -98,11 +106,16 @@ const TS_BASE: LangHooks = LangHooks {
     implements: Some(ts_implements),
     namespace_kinds: &["internal_module"], // cbm_is_namespace_scope_kind, helpers.c:600
     namespace_def: Some(namespace_def),
+    def: Some(overload_def),
+    func_def: Some(overload_func_def),
     ..JS_BASE
 };
 
+/// The `javascript` row: the JSX tag and the CommonJS exports
+/// (`javascript-resolver` D4), which TypeScript files do not record.
 pub(crate) static JS_HOOKS: LangHooks = LangHooks {
-    node_calls: Some(jsx_component_ref),
+    node_calls: Some(fields_and_jsx),
+    import: Some(parse_js_imports),
     ..JS_BASE
 };
 // The type names hook sits on the two TypeScript rows, not on `TS_BASE`
@@ -113,7 +126,7 @@ static TS_HOOKS: LangHooks = LangHooks {
     ..TS_BASE
 };
 pub(super) static TSX_HOOKS: LangHooks = LangHooks {
-    node_calls: Some(jsx_component_ref),
+    node_calls: Some(fields_and_jsx),
     type_refs: Some(type_refs),
     ..TS_BASE
 };
@@ -148,6 +161,233 @@ fn is_require_import_call(ctx: &ExtractCtx, value: Node) -> bool {
         .any(|a| matches!(a.kind(), "string" | "string_literal" | "template_string"))
 }
 
+/// The path of a `require("p")` call with exactly one argument, a string
+/// literal: the call that binds names (`javascript-resolver` D2, D3).
+fn require_path(ctx: &ExtractCtx, value: Node) -> Option<String> {
+    let f = value
+        .child_by_field_name("function")
+        .filter(|f| value.kind() == "call_expression" && f.kind() == "identifier")?;
+    if node_text(f, ctx.src) != "require" {
+        return None;
+    }
+    let args = value.child_by_field_name("arguments")?;
+    let mut c = args.walk();
+    let mut named = args.named_children(&mut c).filter(|a| a.kind() != "comment");
+    let (Some(a), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    let path = strip_quotes(node_text(a, ctx.src));
+    (matches!(a.kind(), "string" | "string_literal") && !path.is_empty()).then_some(path)
+}
+
+/// A `variable_declarator` of a declaration that is a top-level statement.
+fn top_level_declarator(d: Node) -> bool {
+    d.parent()
+        .and_then(|p| p.parent())
+        .is_some_and(|g| g.kind() == "program")
+}
+
+/// The names that a parameter or a binding pattern binds.
+fn pattern_names(ctx: &ExtractCtx, n: Node, out: &mut Vec<String>) {
+    let mut inner = |f: &str| {
+        if let Some(c) = n.child_by_field_name(f) {
+            pattern_names(ctx, c, out);
+        }
+    };
+    match n.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => out.push(node_text(n, ctx.src)),
+        "required_parameter" | "optional_parameter" => inner("pattern"),
+        "assignment_pattern" | "object_assignment_pattern" => inner("left"),
+        "pair_pattern" => inner("value"),
+        "rest_pattern" | "object_pattern" | "array_pattern" => {
+            let mut c = n.walk();
+            let kids: Vec<Node> = n.named_children(&mut c).collect();
+            for k in kids {
+                pattern_names(ctx, k, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The `params` hook of the JS family (`javascript-resolver` P1): the
+/// parameters of a function, an arrow function, or a method bind their
+/// names in its scope, so a call of such a name is locally bound. A
+/// `require` declarator below the top level binds its names the same way:
+/// it binds nothing at the module scope (W2). A block binds the names that
+/// its own statements declare (D9).
+fn js_params(ctx: &ExtractCtx, walk: &mut Walk, node: Node) {
+    let mut names = Vec::new();
+    // m1: the names a `catch`, a `for` header, and a function or class
+    // expression bind in their own frame (`javascript-resolver` D9).
+    let mut decls = Vec::new();
+    match node.kind() {
+        "statement_block" => block_decls(ctx, walk, node),
+        "catch_clause" => decls.extend(node.child_by_field_name("parameter")),
+        "for_in_statement" if node.child_by_field_name("kind").is_some() => {
+            decls.extend(node.child_by_field_name("left"))
+        }
+        "for_statement" => {
+            if let Some(init) = node.child_by_field_name("initializer") {
+                let mut out = Vec::new();
+                stmt_decls(ctx, init, false, &mut out);
+                for (n, _) in out {
+                    walk.bind_decl(n, None);
+                }
+            }
+        }
+        "function_expression" | "class" => {
+            if let Some(n) = node.child_by_field_name("name") {
+                let qn = ctx.def_nodes.get(&node.start_byte()).cloned();
+                walk.bind_decl(node_text(n, ctx.src), qn);
+            }
+        }
+        _ => {}
+    }
+    for d in decls {
+        let mut out = Vec::new();
+        pattern_names(ctx, d, &mut out);
+        for n in out {
+            walk.bind_decl(n, None);
+        }
+    }
+    if ctx.spec.function_node_types.contains(&node.kind()) {
+        if let Some(ps) = node.child_by_field_name("parameters") {
+            let mut c = ps.walk();
+            let kids: Vec<Node> = ps.named_children(&mut c).collect();
+            for p in kids {
+                pattern_names(ctx, p, &mut names);
+            }
+        }
+        if let Some(p) = node.child_by_field_name("parameter") {
+            pattern_names(ctx, p, &mut names);
+        }
+    } else if node.kind() == "variable_declarator"
+        && !top_level_declarator(node)
+        && node
+            .child_by_field_name("value")
+            .and_then(|v| require_path(ctx, v))
+            .is_some()
+        && let Some(n) = node.child_by_field_name("name")
+    {
+        pattern_names(ctx, n, &mut names);
+    }
+    for n in names {
+        walk.bind_param(n);
+    }
+}
+
+/// The names that one statement declares, each with the QN of the
+/// definition that the definitions pass gave the declaring node
+/// (`ExtractCtx::def_nodes`; `javascript-resolver` D8, D9): a function or
+/// class declaration, an enum, and an identifier declarator whose value has
+/// one (an arrow function, a named function or class expression). A
+/// destructured name has none. The statement is read through `export`,
+/// `declare`, and an expression statement (a `namespace`). `types` also
+/// takes an interface, a type alias, and a namespace, which bind no value
+/// in a block.
+fn stmt_decls(ctx: &ExtractCtx, stmt: Node, types: bool, out: &mut Vec<(String, Option<String>)>) {
+    let def = |n: Node| ctx.def_nodes.get(&n.start_byte()).cloned();
+    let mut d = stmt;
+    while let Some(inner) = match d.kind() {
+        "export_statement" => d.child_by_field_name("declaration"),
+        "ambient_declaration" | "expression_statement" => {
+            let mut dc = d.walk();
+            d.named_children(&mut dc).find(|k| k.kind() != "comment")
+        }
+        _ => None,
+    } {
+        d = inner;
+    }
+    let name = |n: Node| {
+        n.child_by_field_name("name")
+            .filter(|n| matches!(n.kind(), "identifier" | "type_identifier"))
+            .map(|n| node_text(n, ctx.src))
+    };
+    match d.kind() {
+        "lexical_declaration" | "variable_declaration" => {
+            let mut dc = d.walk();
+            let decls: Vec<Node> = d
+                .named_children(&mut dc)
+                .filter(|v| v.kind() == "variable_declarator")
+                .collect();
+            for v in decls {
+                let Some(pat) = v.child_by_field_name("name") else {
+                    continue;
+                };
+                if pat.kind() == "identifier" {
+                    let qn = v.child_by_field_name("value").and_then(value_node).and_then(def);
+                    out.push((node_text(pat, ctx.src), qn));
+                    continue;
+                }
+                let mut names = Vec::new();
+                pattern_names(ctx, pat, &mut names);
+                out.extend(names.into_iter().map(|n| (n, None)));
+            }
+        }
+        // A signature of an overload set that is not the kept member has no
+        // definition; it declares the same function, so it is no statement of
+        // its own (`javascript-resolver` N2).
+        "function_signature" if def(d).is_none() => {}
+        "function_declaration"
+        | "generator_function_declaration"
+        | "function_signature"
+        | "class_declaration"
+        | "abstract_class_declaration"
+        | "enum_declaration" => out.extend(name(d).map(|n| (n, def(d)))),
+        "interface_declaration" | "type_alias_declaration" | "internal_module" | "module" if types => {
+            out.extend(name(d).map(|n| (n, def(d))))
+        }
+        _ => {}
+    }
+}
+
+/// The node of a declarator value that is itself a function or class value
+/// (`javascript-resolver` N1). A call or a member access whose left end is a
+/// named function or class expression starts at the same byte, but holds
+/// another value. A value in parentheses or a cast has no definition of its
+/// own (the definitions pass gives the declarator a `Variable`).
+fn value_node(v: Node) -> Option<Node> {
+    matches!(
+        v.kind(),
+        "arrow_function" | "function_expression" | "generator_function" | "class"
+    )
+    .then_some(v)
+}
+
+/// The names that the statements of a block (a function body and a
+/// namespace body included) declare, bound in the frame of the block
+/// (`javascript-resolver` D9), with the QN of their definition when the
+/// declaring node has one. A name with no definition hides a module name
+/// and proves nothing. The definitions pass does not walk a class body
+/// below its members, so a block there carries no definition. ponytail: a
+/// `var` of a nested block and a `switch` case declaration bind nothing (a
+/// known limit, as before).
+fn block_decls(ctx: &ExtractCtx, walk: &mut Walk, block: Node) {
+    let mut c = block.walk();
+    let mut out = Vec::new();
+    for s in block.named_children(&mut c) {
+        stmt_decls(ctx, s, false, &mut out);
+    }
+    // N2: a name that the block declares twice (`var h = ..; function h()
+    // {}`) carries a definition only when each declaration has that one.
+    let mut merged: Vec<(String, Option<String>)> = Vec::new();
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (n, qn) in out {
+        match at.get(&n) {
+            Some(&i) if merged[i].1 != qn => merged[i].1 = None,
+            Some(_) => {}
+            None => {
+                at.insert(n.clone(), merged.len());
+                merged.push((n, qn));
+            }
+        }
+    }
+    for (n, qn) in merged {
+        walk.bind_decl(n, qn);
+    }
+}
+
 /// `destructure_ident` (extract_defs.c:9567).
 fn destructure_ident(pat: Node) -> Option<Node> {
     match pat.kind() {
@@ -159,7 +399,10 @@ fn destructure_ident(pat: Node) -> Option<Node> {
 
 /// `extract_js_vars` (extract_defs.c:9703) with `extract_destructured_vars`
 /// (extract_defs.c:9583): declarators bound to a function are not variables;
-/// `const x = require(...)` is an import binding, not a variable. The axios
+/// `const x = require(...)` and `const { a } = require(...)` are import
+/// bindings, not variables (`javascript-resolver` D3; upstream keeps the
+/// destructured names). An identifier keeps the upstream test
+/// (`is_require_import_call`); a pattern needs `require_path`. The axios
 /// client marker is dropped (design D4).
 fn vars(ctx: &mut ExtractCtx, node: Node) {
     let mut c = node.walk();
@@ -168,19 +411,26 @@ fn vars(ctx: &mut ExtractCtx, node: Node) {
         if child.kind() != "variable_declarator" {
             continue;
         }
-        let mut is_require = false;
-        if let Some(value) = child.child_by_field_name("value") {
-            if matches!(
-                value.kind(),
+        let value = child.child_by_field_name("value");
+        if value.is_some_and(|v| {
+            matches!(
+                v.kind(),
                 "arrow_function" | "function_expression" | "generator_function"
-            ) {
-                continue;
-            }
-            is_require = is_require_import_call(ctx, value);
+            )
+        }) {
+            continue;
         }
         let Some(vname) = child.child_by_field_name("name") else {
             continue;
         };
+        let is_require = match vname.kind() {
+            "identifier" => value.is_some_and(|v| is_require_import_call(ctx, v)),
+            "object_pattern" => value.and_then(|v| require_path(ctx, v)).is_some(),
+            _ => false,
+        };
+        if is_require {
+            continue;
+        }
         if matches!(vname.kind(), "object_pattern" | "array_pattern") {
             let mut pc = vname.walk();
             let pats: Vec<Node> = vname.named_children(&mut pc).collect();
@@ -190,7 +440,7 @@ fn vars(ctx: &mut ExtractCtx, node: Node) {
                     push_var_def(ctx, &name, child);
                 }
             }
-        } else if !is_require {
+        } else {
             let name = node_text(vname, ctx.src);
             push_var_def(ctx, &name, child);
         }
@@ -304,6 +554,131 @@ fn namespace_def<'t>(ctx: &mut ExtractCtx<'t>, node: Node<'t>, saved: &Option<St
     let mut def = new_def(ctx, node, "Module", &name, qn);
     def.exported = true;
     ctx.facts.defs.push(def);
+}
+
+// ---- node-key-collisions D2: function overload sets ----
+
+/// The statement that holds a function node in its scope: the node, or its
+/// `export_statement` and `ambient_declaration` wrappers
+/// (`export declare function f(): void;` has both).
+fn overload_stmt(n: Node) -> Node {
+    let mut s = n;
+    while let Some(p) = s
+        .parent()
+        .filter(|p| matches!(p.kind(), "export_statement" | "ambient_declaration"))
+    {
+        s = p;
+    }
+    s
+}
+
+/// The `function_signature` or `function_declaration` that a statement
+/// declares, through its wrappers, if its name is `name`.
+fn overload_member<'t>(ctx: &ExtractCtx, stmt: Node<'t>, name: &str) -> Option<Node<'t>> {
+    let mut d = stmt;
+    loop {
+        d = match d.kind() {
+            "function_signature" | "function_declaration" => break,
+            "export_statement" => d.child_by_field_name("declaration")?,
+            "ambient_declaration" => {
+                let mut c = d.walk();
+                d.named_children(&mut c).find(|k| k.kind() != "comment")?
+            }
+            _ => return None,
+        };
+    }
+    (node_text(d.child_by_field_name("name")?, ctx.src) == name).then_some(d)
+}
+
+/// The overload set of a function node, in source order, or `None` when the
+/// node is alone (D2). A set is a run of sibling statements of one scope
+/// that declare one name: signatures, then at most one implementation, which
+/// ends the run. A comment does not split a run; any other statement does.
+fn overload_set<'t>(ctx: &ExtractCtx, n: Node<'t>) -> Option<Vec<Node<'t>>> {
+    if !matches!(n.kind(), "function_signature" | "function_declaration") {
+        return None;
+    }
+    let name = node_text(n.child_by_field_name("name")?, ctx.src);
+    let sibling = |s: Node<'t>, back: bool| match back {
+        true => s.prev_named_sibling(),
+        false => s.next_named_sibling(),
+    };
+    let next = |s: Node<'t>, back: bool| {
+        let mut k = sibling(s, back);
+        while let Some(c) = k.filter(|c| c.kind() == "comment") {
+            k = sibling(c, back);
+        }
+        k
+    };
+    let stmt = overload_stmt(n);
+    let mut set = Vec::new();
+    let mut s = stmt;
+    while let Some(p) = next(s, true)
+        && let Some(m) = overload_member(ctx, p, &name).filter(|m| m.kind() == "function_signature")
+    {
+        set.push(m);
+        s = p;
+    }
+    set.reverse();
+    set.push(n);
+    let mut s = stmt;
+    while set.last().is_some_and(|l| l.kind() == "function_signature")
+        && let Some(p) = next(s, false)
+        && let Some(m) = overload_member(ctx, p, &name)
+    {
+        set.push(m);
+        s = p;
+    }
+    (set.len() > 1).then_some(set)
+}
+
+/// The member of a set that gives the definition: the implementation, else
+/// the first signature (D2).
+fn overload_kept<'t>(set: &[Node<'t>]) -> Node<'t> {
+    match set.last() {
+        Some(l) if l.kind() == "function_declaration" => *l,
+        _ => set[0],
+    }
+}
+
+/// The `def` hook (D2): a member of an overload set that is not the kept
+/// one gives no definition. It is a signature, so it has no body to descend.
+fn overload_def<'t>(ctx: &mut ExtractCtx<'t>, _s: &mut crate::defs::DefWalk<'t>, node: Node<'t>) -> crate::spec::Flow {
+    match overload_set(ctx, node) {
+        Some(set) if overload_kept(&set) != node => crate::spec::Flow::Handled,
+        _ => crate::spec::Flow::Generic,
+    }
+}
+
+/// The `func_def` hook (D2): the kept definition of a set spans the whole
+/// set, its body hash covers the bytes of the whole set (so an edit of any
+/// member changes the node), and it has the type names of every member, in
+/// source order.
+fn overload_func_def<'t>(ctx: &ExtractCtx<'t>, node: Node<'t>, def: &mut crate::facts::Def) {
+    let Some(set) = overload_set(ctx, node) else {
+        return;
+    };
+    let last = set.iter().max_by_key(|m| m.end_byte()).copied().unwrap_or(node);
+    def.start_line = crate::defs::line(set[0].start_position().row);
+    def.end_line = crate::defs::line(last.end_position().row);
+    def.body_hash = crate::defs::range_hash(ctx.src, set[0].start_byte()..last.end_byte());
+    let Some(h) = ctx.spec.hooks.type_refs else {
+        return;
+    };
+    let mut refs: Vec<String> = Vec::new();
+    for m in &set {
+        let names = if *m == node {
+            std::mem::take(&mut def.type_refs)
+        } else {
+            h(ctx, *m)
+        };
+        for t in names {
+            if !refs.contains(&t) {
+                refs.push(t);
+            }
+        }
+    }
+    def.type_refs = refs;
 }
 
 // ---- extract_imports.c ----
@@ -491,7 +866,12 @@ fn es_import_statement(ctx: &mut ExtractCtx, node: Node) -> bool {
 }
 
 /// `process_commonjs_require` (extract_imports.c:1188): `const x = require("p")`
-/// binds `x`; a bare `require("p")` binds the last path component.
+/// binds `x`; a bare `require("p")` binds the last path component. An object
+/// pattern binds each shorthand property `{ a }` and each pair `{ a: b }`
+/// with an identifier value to the member `a` (`javascript-resolver` D2); a
+/// rest element and a nested pattern bind nothing. A binding needs a
+/// top-level declaration and exactly one string argument. The import fact is
+/// the upstream one.
 fn commonjs_require(ctx: &mut ExtractCtx, call: Node) -> bool {
     if call.child_count() < 2 {
         return false;
@@ -516,14 +896,35 @@ fn commonjs_require(ctx: &mut ExtractCtx, call: Node) -> bool {
     if path.is_empty() {
         return false;
     }
-    let bound = call
-        .parent()
-        .filter(|p| p.kind() == "variable_declarator")
-        .and_then(|p| p.child_by_field_name("name"))
+    let decl = call.parent().filter(|p| p.kind() == "variable_declarator");
+    let target = decl.and_then(|p| p.child_by_field_name("name"));
+    let bound = target
         .filter(|n| n.kind() == "identifier")
         .map(|n| node_text(n, ctx.src));
-    if let Some(b) = &bound {
+    // Only a top-level declaration binds at the module scope
+    // (`javascript-resolver` W2); `js_params` binds a nested one locally.
+    let binds = decl.is_some_and(top_level_declarator) && require_path(ctx, call).is_some();
+    if let Some(b) = bound.as_ref().filter(|_| binds) {
         bind(ctx, b, &path, None);
+    }
+    if let Some(pat) = target.filter(|n| binds && n.kind() == "object_pattern") {
+        let mut c = pat.walk();
+        let props: Vec<Node> = pat.named_children(&mut c).collect();
+        for p in props {
+            let (member, local) = match p.kind() {
+                "shorthand_property_identifier_pattern" => (Some(p), Some(p)),
+                "pair_pattern" => (
+                    p.child_by_field_name("key")
+                        .filter(|k| k.kind() == "property_identifier"),
+                    p.child_by_field_name("value").filter(|v| v.kind() == "identifier"),
+                ),
+                _ => (None, None),
+            };
+            if let (Some(m), Some(l)) = (member, local) {
+                let (m, l) = (node_text(m, ctx.src), node_text(l, ctx.src));
+                bind(ctx, &l, &path, Some(&m));
+            }
+        }
     }
     let local = bound.unwrap_or_else(|| path_last(&path));
     push_import(ctx, local, path, None, false);
@@ -561,27 +962,327 @@ fn parse_imports(ctx: &mut ExtractCtx) {
             stack.extend(kids.into_iter().rev());
         }
     }
+    module_decls(ctx);
+}
+
+/// The [`EsNsFact::Decl`] facts of the top-level statements
+/// (`javascript-resolver` D8). `own`: the declaring node has its own
+/// definition, with the QN of the top-level name.
+fn module_decls(ctx: &mut ExtractCtx) {
+    let mut out = Vec::new();
+    let mut c = ctx.root.walk();
+    for stmt in ctx.root.named_children(&mut c) {
+        stmt_decls(ctx, stmt, true, &mut out);
+    }
+    let facts: Vec<EsNsFact> = out
+        .into_iter()
+        .map(|(name, qn)| {
+            let own = qn.is_some_and(|q| q == ctx.fqn(Some(&name)));
+            EsNsFact::Decl { name, own }
+        })
+        .collect();
+    ctx.facts.es_namespace.extend(facts);
+}
+
+/// The import pass of the `javascript` row: the shared ES pass, then the
+/// CommonJS exports (`javascript-resolver` D4).
+fn parse_js_imports(ctx: &mut ExtractCtx) {
+    parse_imports(ctx);
+    commonjs_exports(ctx);
+}
+
+/// `object.name` with a plain property name.
+fn member_of<'t>(n: Node<'t>, src: &[u8]) -> Option<(Node<'t>, String)> {
+    let p = n
+        .child_by_field_name("property")
+        .filter(|p| n.kind() == "member_expression" && p.kind() == "property_identifier")?;
+    Some((n.child_by_field_name("object")?, node_text(p, src)))
+}
+
+fn is_ident(n: Node, src: &[u8], name: &str) -> bool {
+    n.kind() == "identifier" && node_text(n, src) == name
+}
+
+/// `module.exports`.
+fn is_module_exports(n: Node, src: &[u8]) -> bool {
+    member_of(n, src).is_some_and(|(o, p)| p == "exports" && is_ident(o, src, "module"))
+}
+
+/// A write target of the CommonJS exports: `module.exports`, a member or a
+/// subscript of it, or of `exports`.
+fn is_exports_target(n: Node, src: &[u8]) -> bool {
+    let object = matches!(n.kind(), "member_expression" | "subscript_expression")
+        .then(|| n.child_by_field_name("object"))
+        .flatten();
+    is_module_exports(n, src) || object.is_some_and(|o| is_module_exports(o, src) || is_ident(o, src, "exports"))
+}
+
+/// The CommonJS mark (`javascript-resolver` D4, W3): a write to the
+/// exports at any depth, or `Object.assign(module.exports | exports, ..)`.
+fn writes_exports(root: Node, src: &[u8]) -> bool {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        let hit = match n.kind() {
+            "assignment_expression" | "augmented_assignment_expression" => {
+                n.child_by_field_name("left").is_some_and(|l| is_exports_target(l, src))
+            }
+            "call_expression" => {
+                let assign = n
+                    .child_by_field_name("function")
+                    .and_then(|f| member_of(f, src))
+                    .is_some_and(|(o, p)| p == "assign" && is_ident(o, src, "Object"));
+                let first = n.child_by_field_name("arguments").and_then(|a| a.named_child(0));
+                assign && first.is_some_and(|a| is_module_exports(a, src) || is_ident(a, src, "exports"))
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+    false
+}
+
+/// The CommonJS exports of the top-level statements, in source order
+/// (`javascript-resolver` D4). `module.exports = ..` removes the exports of
+/// the statements before it; `exports.a = x` counts only in a file with no
+/// such statement (`exports` then no longer is the export object). A value
+/// that is no identifier gives no fact. A file with the mark
+/// (`writes_exports`) also records its ES export declarations
+/// (`export function f`, `export class C`, `export const x`) as export
+/// facts, since it has no implicit export (W3).
+fn commonjs_exports(ctx: &mut ExtractCtx) {
+    let src = ctx.src;
+    if !writes_exports(ctx.root, src) {
+        return;
+    }
+    let ident = |n: Node| (n.kind() == "identifier").then(|| node_text(n, src));
+    let (mut replaced, mut whole) = (false, None);
+    // `(name, local, via the exports alias)` after the last reset.
+    let mut named: Vec<(String, String, bool)> = Vec::new();
+    let mut c = ctx.root.walk();
+    let mut declared: Vec<String> = Vec::new();
+    for stmt in ctx.root.named_children(&mut c) {
+        if stmt.kind() == "export_statement" {
+            let mut sc = stmt.walk();
+            let is_default = stmt.children(&mut sc).any(|k| k.kind() == "default");
+            if let Some(d) = stmt.child_by_field_name("declaration").filter(|_| !is_default) {
+                match d.child_by_field_name("name") {
+                    Some(n) => declared.push(node_text(n, src)),
+                    None => {
+                        let mut dc = d.walk();
+                        let names = d
+                            .named_children(&mut dc)
+                            .filter(|v| v.kind() == "variable_declarator")
+                            .filter_map(|v| v.child_by_field_name("name").and_then(ident));
+                        declared.extend(names);
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(a) = stmt
+            .named_child(0)
+            .filter(|a| stmt.kind() == "expression_statement" && a.kind() == "assignment_expression")
+        else {
+            continue;
+        };
+        let (Some(left), Some(right)) = (a.child_by_field_name("left"), a.child_by_field_name("right")) else {
+            continue;
+        };
+        if is_module_exports(left, src) {
+            (replaced, whole) = (true, ident(right));
+            named.clear();
+            if right.kind() == "object" {
+                let mut rc = right.walk();
+                for p in right.named_children(&mut rc) {
+                    let pair = match p.kind() {
+                        "shorthand_property_identifier" => Some((node_text(p, src), node_text(p, src))),
+                        "pair" => p
+                            .child_by_field_name("key")
+                            .filter(|k| k.kind() == "property_identifier")
+                            .zip(p.child_by_field_name("value").and_then(ident))
+                            .map(|(k, v)| (node_text(k, src), v)),
+                        _ => None,
+                    };
+                    named.extend(pair.map(|(n, l)| (n, l, false)));
+                }
+            }
+        } else if let Some((obj, name)) = member_of(left, src) {
+            let alias = is_ident(obj, src, "exports");
+            if alias || is_module_exports(obj, src) {
+                named.extend(ident(right).map(|l| (name, l, alias)));
+            }
+        }
+    }
+    let es = declared.into_iter().map(|n| EsNsFact::Export {
+        name: n.clone(),
+        local: n,
+    });
+    ctx.facts.es_namespace.extend(es);
+    for (name, local, alias) in named {
+        if !(alias && replaced) {
+            ctx.facts.es_namespace.push(EsNsFact::Export { name, local });
+        }
+    }
+    ctx.facts.commonjs = Some(crate::facts::CommonJs { whole });
 }
 
 // ---- extract_calls.c ----
 
+/// The receiver of a `member_expression`, through a non-null assertion
+/// (`a!.b` is `a.b`). An optional chain (`a?.b`) is a field of the access.
+fn js_object(n: Node) -> Option<Node> {
+    let mut o = n.child_by_field_name("object")?;
+    while o.kind() == "non_null_expression" {
+        o = o.named_child(0)?;
+    }
+    Some(o)
+}
+
+/// The JS-family member call (`callee-name-chains` D2), shared by the
+/// TypeScript, TSX, ArkTS, and JavaScript rows: a `member_expression` on a
+/// chain that ends in an `identifier`, `this`, or `super` gives the chain
+/// (`this.a.b`, `a?.b` is `a.b`); on any other receiver the property name
+/// (`new Foo().bar()` is `bar`).
+static JS_CHAIN: ChainSpec = ChainSpec {
+    access: |call| {
+        let f = call
+            .child_by_field_name("function")
+            .filter(|f| call.kind() == "call_expression" && f.kind() == "member_expression")?;
+        Some((f, js_object(f)))
+    },
+    link: |n| (n.kind() == "member_expression").then(|| js_object(n)).flatten(),
+    member: |ctx, n| {
+        n.child_by_field_name("property")
+            .filter(|p| matches!(p.kind(), "property_identifier" | "private_property_identifier"))
+            .map(|p| node_text(p, ctx.src))
+    },
+    terminal: |ctx, n| matches!(n.kind(), "identifier" | "this" | "super").then(|| node_text(n, ctx.src)),
+};
+
 /// `handle_calls` TS/JS receiver guard (extract_calls.c:4482): a member call
-/// whose receiver is not `this` or `super`.
-fn call_flags(_ctx: &ExtractCtx, _walk: &Walk, node: Node, call: &mut Call) {
-    if node.kind() != "call_expression" {
+/// whose receiver is not `this` or `super`. A direct `this` receiver records
+/// the class of `this` (`python-proof-coverage` D2). A callee whose head is a
+/// parameter of an enclosing function is locally bound (`javascript-resolver`
+/// P1).
+fn call_flags(ctx: &ExtractCtx, walk: &Walk, node: Node, call: &mut Call) {
+    let callee = match node.kind() {
+        "call_expression" => node.child_by_field_name("function"),
+        "new_expression" => node.child_by_field_name("constructor"),
+        _ => None,
+    };
+    let Some(f) = callee else {
+        return;
+    };
+    let mut head = f;
+    while let Some(o) = (head.kind() == "member_expression").then(|| js_object(head)).flatten() {
+        head = o;
+    }
+    if head.kind() == "identifier" {
+        local_head(walk, &node_text(head, ctx.src), call);
+    }
+    if node.kind() != "call_expression" || f.kind() != "member_expression" {
         return;
     }
-    let Some(f) = node
-        .child_by_field_name("function")
-        .filter(|f| f.kind() == "member_expression")
+    match f.child_by_field_name("object") {
+        Some(obj) if obj.kind() == "this" => call.self_class_qn = this_class(walk, node),
+        Some(obj) if obj.kind() != "super" => call.is_method = true,
+        _ => {}
+    }
+}
+
+/// The innermost binding of the callee head `head` in the function and
+/// block frames: a parameter makes the call locally bound (P1); a block
+/// declaration gives the QN of its definition, or locally bound when it has
+/// none (D9).
+fn local_head(walk: &Walk, head: &str, call: &mut Call) {
+    match walk.binding(head) {
+        Some(Binding::Decl(Some(qn))) => call.local_def_qn = Some(qn.clone()),
+        Some(_) => call.callee_is_locally_bound = true,
+        None => {}
+    }
+}
+
+/// The QN of the class that `this` names at `call`: the nearest function
+/// that is not an arrow function is a method of a class body, or the call
+/// is in a field initializer. A `function` and an object-literal method
+/// rebind `this`, so they give `None`.
+fn this_class(walk: &Walk, call: Node) -> Option<String> {
+    let mut n = call;
+    while let Some(p) = n.parent() {
+        match p.kind() {
+            "arrow_function" => {}
+            "method_definition" | "public_field_definition" | "field_definition" => {
+                // In a static member `this` is the constructor (W5).
+                if is_static(p) {
+                    return None;
+                }
+                let class = p.parent().filter(|b| b.kind() == "class_body")?.parent()?;
+                return walk
+                    .frame_qn(crate::unified::ScopeKind::Class, crate::helpers::node_depth(class))
+                    .map(str::to_owned);
+            }
+            k if TS_FUNC.contains(&k)
+                || matches!(
+                    k,
+                    "generator_function" | "generator_function_declaration" | "class_body"
+                ) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        n = p;
+    }
+    None
+}
+
+/// A member with the `static` keyword.
+fn is_static(member: Node) -> bool {
+    let mut c = member.walk();
+    member.children(&mut c).any(|k| k.kind() == "static")
+}
+
+/// The `node_calls` hook of the JS family (`python-proof-coverage` D2): a
+/// class field that is no Method definition (`m = 1`, `m: () => void;`)
+/// is a binding of the class body, recorded in `FileFacts::class_fields`.
+/// An arrow-function field is a Method definition of the defs walk.
+fn class_field(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
+    if !matches!(node.kind(), "public_field_definition" | "field_definition") {
+        return;
+    }
+    let Some(class) = node
+        .parent()
+        .filter(|b| b.kind() == "class_body")
+        .and_then(|b| b.parent())
     else {
         return;
     };
-    if let Some(obj) = f.child_by_field_name("object")
-        && !matches!(obj.kind(), "this" | "super")
-    {
-        call.is_method = true;
+    let Some(name) = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("property"))
+        .map(|n| node_text(n, ctx.src))
+    else {
+        return;
+    };
+    let Some(class_qn) = walk
+        .frame_qn(crate::unified::ScopeKind::Class, crate::helpers::node_depth(class))
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let qn = format!("{class_qn}.{name}");
+    if !ctx.facts.defs.iter().any(|d| d.qn == qn && d.label == "Method") {
+        ctx.facts.class_fields.push((class_qn, name));
     }
+}
+
+fn fields_and_jsx(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
+    class_field(ctx, walk, node);
+    jsx_component_ref(ctx, walk, node);
 }
 
 /// `extract_jsx_component_ref` (extract_calls.c:3169): an uppercase JSX tag is
@@ -596,13 +1297,23 @@ fn jsx_component_ref(ctx: &mut ExtractCtx, walk: &Walk, node: Node) {
     };
     let name = node_text(name_node, ctx.src);
     if name.starts_with(|c: char| c.is_ascii_uppercase()) {
-        ctx.facts.calls.push(Call {
+        let head = name.split('.').next().unwrap_or_default().to_owned();
+        let mut call = Call {
+            callee_is_locally_bound: false,
             callee_name: name,
             enclosing_func_qn: walk.enclosing_func_qn.clone(),
             is_method: false,
-            callee_is_locally_bound: false,
             receiver_is_self_attribute: false,
-        });
+            receiver_is_expression: false,
+            self_class_qn: None,
+            scope_qn: walk.enclosing_func_qn.clone(),
+            scope_line: 0,
+            class_first: false,
+            site_line: 0,
+            local_def_qn: None,
+        };
+        local_head(walk, &head, &mut call);
+        ctx.facts.calls.push(call);
     }
 }
 
@@ -903,7 +1614,8 @@ function g() { const inner = () => 1; arr.map(f); take(a.b); }
             [
                 ("r", "t.src.m.Circle.area"),
                 ("cb", "t.src.m.Outer.Inner.deep"),
-                ("x", "t.src.m.f"),
+                // `x` is a parameter of `f`: no usage (`javascript-resolver` P1,
+                // `callee-name-chains` D5).
                 ("f", "t.src.m.g"),
                 ("b", "t.src.m.g"),
             ]

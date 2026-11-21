@@ -71,12 +71,15 @@ pub(crate) fn log(msg: &str) {
 /// Canonical top directory of the source worktree of `repo.source`.
 pub fn worktree_top(repo: &GraphRepo) -> Result<PathBuf> {
     let top = toplevel(&repo.source)?.ok_or("watch needs a worktree")?;
-    Ok(top.canonicalize()?)
+    Ok(crate::platform::canonical(&top)?)
 }
 
 /// Deletes `WORKING.jsonl` under the graph lock (watcher stop).
 pub fn delete_working(repo: &GraphRepo) -> Result<()> {
-    let _lock = repo.lock(LOCK_TIMEOUT)?;
+    let _lock = match repo.lock_named(LOCK_TIMEOUT) {
+        Err(crate::repo::Error::KeyGone) => return Ok(()),
+        l => l?,
+    };
     Ok(repo.working().remove()?)
 }
 
@@ -103,11 +106,20 @@ pub fn cycle_main(repo: &GraphRepo) -> std::process::ExitCode {
 fn cycle(repo: &GraphRepo) -> Result<bool> {
     let mut created = Vec::new();
     let res = sync::run(repo, &[], false, &mut created);
+    if matches!(res, Ok(sync::Synced::KeyGone)) {
+        return Ok(true);
+    }
     let top = worktree_top(repo)?;
     for e in crate::embed::enqueue(repo, &top, &created) {
         log(&e);
     }
-    res?;
+    // add-document-ingest D7: also heads that no hook reports (`reset --hard`).
+    if !created.is_empty()
+        && let Some(e) = crate::docs::enqueue(repo, &top)
+    {
+        log(&e);
+    }
+    res?.done()?;
     repo.gc_auto();
     let src = &repo.source;
     let Some(h0) = source_head(src)? else { return Ok(true) };
@@ -129,7 +141,7 @@ fn cycle(repo: &GraphRepo) -> Result<bool> {
     let records = if dirty.is_empty() && base.fingerprint == fp {
         Records::default()
     } else {
-        let tree = Overlay::new(top.clone(), GitTree::open(src, &h0)?, dirty);
+        let tree = Overlay::new(top.clone(), GitTree::open(src, &h0)?, dirty)?;
         incremental(base, fp, &tree.changes(), &tree)?
     };
     if cfg!(feature = "test-seams")
@@ -140,7 +152,10 @@ fn cycle(repo: &GraphRepo) -> Result<bool> {
         log(&format!("computed against {h0}, pausing {ms} ms"));
         std::thread::sleep(Duration::from_millis(ms));
     }
-    let _lock = repo.lock(LOCK_TIMEOUT)?;
+    let _lock = match repo.lock_named(LOCK_TIMEOUT) {
+        Err(crate::repo::Error::KeyGone) => return Ok(true),
+        l => l?,
+    };
     if source_head(src)?.as_deref() != Some(h0.as_str()) {
         log(&format!("discarded result computed against {h0}: HEAD moved"));
         return Ok(false);
@@ -206,8 +221,10 @@ fn relevant(path: &Path, top: &Path, git_dir: &Path, common: &Path) -> bool {
 /// itself never holds the graph lock: each cycle is a supervised child.
 pub fn run(repo: &GraphRepo, exe: &Path, stop: &AtomicBool) -> Result<()> {
     let top = worktree_top(repo)?;
-    let git_dir = Path::new(&run_str(git(&top).args(["rev-parse", "--absolute-git-dir"]))?).canonicalize()?;
-    let common = common_dir(&top)?.canonicalize()?;
+    let git_dir = crate::platform::canonical(Path::new(&run_str(
+        git(&top).args(["rev-parse", "--absolute-git-dir"]),
+    )?))?;
+    let common = crate::platform::canonical(&common_dir(&top)?)?;
     let (tx, rx) = channel();
     let mut watcher = notify::recommended_watcher(tx)?;
     watcher.watch(&top, RecursiveMode::Recursive)?;

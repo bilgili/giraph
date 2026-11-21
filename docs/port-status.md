@@ -151,7 +151,7 @@ Port batches B1 to B10 set the `port status` column of their rows; the wave 2 co
 | scala | scala | B2 | crate tree-sitter-scala 0.25.0 | MATCH | 14 | 4 | - | done |
 | scheme | scheme | B5 | crate tree-sitter-scheme 0.24.7 | MATCH | 7 | 1 | - | done |
 | scss | scss | B8 | vendored | - | 9 | 3 | - | done: 6 ported, 3 dropped (D4) |
-| slang | slang | B10 | crate tree-sitter-slang 0.3.1 | MATCH | 3 | 1 | - | done: 3 ported |
+| slang | slang | B10 | crate tree-sitter-slang 0.3.1 | MATCH | 3 | 1 | - | done: 3 ported; patched row and first-party rules (slang-first-class) |
 | smali | smali | B2 | vendored | - | 6 | 1 | - | done |
 | smithy | smithy | B9 | vendored | - | 3 | 1 | - | done: 3 ported |
 | solidity | solidity | B6 | crate tree-sitter-solidity 1.2.13 | MATCH | 1 | 2 | - | done (1 ported; 0 out of scope, see PORTING.md "Batch B6") |
@@ -194,6 +194,8 @@ Port batches B1 to B10 set the `port status` column of their rows; the wave 2 co
 
 A first-party language is not an upstream row. Its row is in `crates/gg-extract/src/rows_first_party.rs`, and its grammar is a first-party grammar of giraph-grammars. These rows are not in the counts of the `US-006 summary`.
 
+A patched row is an upstream row with first-party data changes. It is in `PATCHED_ROWS` in the same file, and it replaces the upstream row of the same name. The `slang` row is a patched row: it adds the extension `slangh` and the class node type `interface_specifier`.
+
 | language | grammar | batch | linkage | special-case refs | port status |
 |---|---|---|---|---|---|
 | rustai | giraph-grammars `rustai` (first-party) | B4 | vendored | - | done: reuses the rust hooks |
@@ -202,7 +204,7 @@ A first-party language is not an upstream row. Its row is in `crates/gg-extract/
 
 - Batch B2 (`java`, `kotlin`, `scala`, `groovy`, `csharp`, `fsharp`, `swift`, `dart`, `smali`, `apex`, `soql`, `sosl`): every special-case reference is ported or recorded as out of scope with its reason. `crates/gg-extract/PORTING.md`, section `Batch B2`, lists the references per language. `apex`, `soql`, and `sosl` have no `CBM_LANG_<X>` branch and use the default paths.
 
-- Batch B8 (`html`, `css`, `scss`, `vue`, `svelte`, `astro`, `blade`, `liquid`, `markdown`, `rst`, `bibtex`, `typst`, `xml`, `mermaid`, `vimscript`, `po`, `regex`, `jsdoc`): every special-case reference is ported or recorded as out of scope with its reason. `crates/gg-extract/PORTING.md`, section `Batch B8`, lists the references per language. The embedded-language walker (`crates/gg-extract/src/embedded.rs`) ports the `<script>` blocks of Vue, Svelte, Astro, and HTML. The doc-link, doc-mention, and diagram passes are out of scope (design D4). `markdown` keeps the AC-17 pair `Class`: upstream labels a heading `Section`.
+- Batch B8 (`html`, `css`, `scss`, `vue`, `svelte`, `astro`, `blade`, `liquid`, `markdown`, `rst`, `bibtex`, `typst`, `xml`, `mermaid`, `vimscript`, `po`, `regex`, `jsdoc`): every special-case reference is ported or recorded as out of scope with its reason. `crates/gg-extract/PORTING.md`, section `Batch B8`, lists the references per language. The embedded-language walker (`crates/gg-extract/src/embedded.rs`) ports the `<script>` blocks of Vue, Svelte, Astro, and HTML. The doc-link, doc-mention, and diagram passes are out of scope (design D4). A `markdown` or `rst` heading is a `Section` node (OpenSpec change `add-rationale-and-section-nodes`). Its qualified name is the heading path, not the flat upstream name, so the AC-17 pair `markdown Class` is closed.
 
 - `tsx`: the inventory decision is VENDOR (upstream uses a patched fork). giraph keeps the crate `tree-sitter-typescript` 0.23.2 from v1. The vendored fork would define the C symbol `tree_sitter_tsx` a second time. `crates/gg-extract/PORTING.md` records the divergence.
 - `javascript`: the v1 hooks exist in `lang/typescript.rs`. US-006 links the vendored upstream fork. Batch B3 adds the parity cases. The wave 1 consolidation gives JavaScript the TypeScript heritage walker, a deliberate deviation from upstream (row version 3). See `crates/gg-extract/PORTING.md`, section Batch B3.
@@ -210,7 +212,7 @@ A first-party language is not an upstream row. Its row is in `crates/gg-extract/
 - `jinja2`: the upstream grammar does not parse `{{ x }}` (ERROR node). The fixture uses a statement block.
 - `gitignore`, `jsdoc`, `objc`, `systemverilog`: upstream has no route by name or path for the row, so no path selects the language. Upstream selects them by content or by embedding, or consumes the file (`.gitignore`). `blade` is routed by the compound extension `.blade.php` (wave 2).
 
-- Batch B6 (`r`, `julia`, `matlab`, `wolfram`, `magma`, `form`, `sql`, `plsql`, `cobol`, `fortran`, `ada`, `pascal`, `move`, `sway`, `solidity`, `func`, `cairo`, `mojo`): every special-case reference is ported or recorded as out of scope with its reason. `crates/gg-extract/PORTING.md`, section `Batch B6`, lists the references per language. `mojo` has no `CBM_LANG_<X>` branch and uses the default paths. The `AC-17 pending` pairs `fortran Class` and `sql Class` stay: upstream has no Fortran class, and the SQL `Table` and `View` labels are not node kinds in v1. `sql`, `cobol`, and `fortran` need `--features all-languages` for their tests.
+- Batch B6 (`r`, `julia`, `matlab`, `wolfram`, `magma`, `form`, `sql`, `plsql`, `cobol`, `fortran`, `ada`, `pascal`, `move`, `sway`, `solidity`, `func`, `cairo`, `mojo`): every special-case reference is ported or recorded as out of scope with its reason. `crates/gg-extract/PORTING.md`, section `Batch B6`, lists the references per language. `mojo` has no `CBM_LANG_<X>` branch and uses the default paths. The `AC-17 pending` pair `fortran Class` stays: upstream has no Fortran class. The pair `sql Class` is no longer pending: the SQL `Table` and `View` labels are node kinds (`add-schema-and-package-nodes`), and the AC-17 check accepts `Class`, `Table`, or `View` as a class kind. The SQL row is at version 3. It lists the `REFERENCES` targets of each table. `sql`, `cobol`, and `fortran` need `--features all-languages` for their tests.
 
 ## US-006 summary
 

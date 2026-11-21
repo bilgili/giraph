@@ -53,6 +53,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Field {
     Qn,
     Name,
+    /// `qn` or `name` (query-answer-economy D3): `Exact`, `Prefix`, and
+    /// `Suffix` match either field, `Substring` matches `qn`.
+    Any,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,11 +63,15 @@ pub enum Match {
     Exact,
     Prefix,
     Substring,
+    /// The value ends with the text (query-answer-economy D2 step 2).
+    Suffix,
 }
 
-/// `find_nodes` arguments. Matching is byte-exact (no case folding, no
-/// wildcards). Result order: exact matches first, then `qn` bytes, then id;
-/// at most `limit` rows.
+/// `find_nodes` and `count_nodes` arguments. Matching is byte-exact (no
+/// case folding, no wildcards). Result order (query-answer-economy D6): the
+/// rank of the name (equal to `text`, then starts with it, then the rest),
+/// then `qn` bytes, then id; at most `limit` rows. `count_nodes` stops
+/// counting at `limit`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeQuery {
     pub text: String,
@@ -73,32 +80,77 @@ pub struct NodeQuery {
     /// Empty: every kind.
     pub kinds: Vec<Kind>,
     pub file_prefix: Option<String>,
+    /// Language rows to leave out (query-answer-economy D7), by
+    /// [`Node::lang`]; a File or Folder node always stays.
+    pub exclude_langs: Vec<String>,
     pub limit: usize,
 }
 
 impl NodeQuery {
     pub fn matches(&self, n: &Node) -> bool {
-        let v = match self.field {
-            Field::Qn => &n.qn,
-            Field::Name => &n.name,
-        };
-        let hit = match self.mode {
-            Match::Exact => *v == self.text,
+        self.matches_with(n, || n.lang())
+    }
+
+    /// [`matches`](Self::matches) with the language of `n` from `lang`,
+    /// which it calls only when a language filter decides.
+    pub fn matches_with(&self, n: &Node, lang: impl FnOnce() -> &'static str) -> bool {
+        let one = |v: &str| match self.mode {
+            Match::Exact => v == self.text,
             Match::Prefix => v.starts_with(&self.text),
             Match::Substring => v.contains(&self.text),
+            Match::Suffix => v.ends_with(&self.text),
+        };
+        let hit = match (self.field, self.mode) {
+            (Field::Qn, _) | (Field::Any, Match::Substring) => one(&n.qn),
+            (Field::Name, _) => one(&n.name),
+            (Field::Any, _) => one(&n.qn) || one(&n.name),
         };
         hit && (self.kinds.is_empty() || self.kinds.contains(&n.kind))
             && self.file_prefix.as_ref().is_none_or(|p| n.file.starts_with(p.as_str()))
+            && (self.exclude_langs.is_empty() || matches!(n.kind, Kind::File | Kind::Folder) || {
+                let lang = lang();
+                !self.exclude_langs.iter().any(|l| l == lang)
+            })
     }
 
-    /// Sort key of the `find_nodes` order.
-    pub fn order_key<'n>(&self, n: &'n Node) -> (bool, &'n [u8], NodeId) {
-        let v = match self.field {
-            Field::Qn => &n.qn,
-            Field::Name => &n.name,
+    /// Sort key of the `find_nodes` order (D6): rank of the name, QN bytes, id.
+    pub fn order_key<'n>(&self, n: &'n Node) -> (u8, &'n [u8], NodeId) {
+        let rank = if n.name == self.text {
+            0
+        } else if n.name.starts_with(&self.text) {
+            1
+        } else {
+            2
         };
-        (*v != self.text, n.qn.as_bytes(), n.id)
+        (rank, n.qn.as_bytes(), n.id)
     }
+}
+
+/// The count at which the `search_nodes` total stops (query-answer-economy
+/// D6): pass it as the `limit` of `count_nodes`.
+pub const COUNT_STOP: usize = 10_000;
+
+/// One name of `edges_to_last` with the language rows its source node must
+/// have (query-answer-economy D7); `None`: any language.
+pub type LastName = (String, Option<Vec<String>>);
+
+/// Whether `edges_to_last(names)` keeps an edge to `to` whose source node
+/// has the language `lang` (asked only when a set needs it). A source node
+/// that is not there (`None`) passes no set, as the sqlite `EXISTS` does.
+pub fn last_name_hit(names: &[LastName], to: &Target, lang: impl Fn() -> Option<&'static str>) -> bool {
+    let Target::Name(n) = to else { return false };
+    let last = last_segment(n);
+    let src = std::cell::OnceCell::new();
+    names
+        .iter()
+        .any(|(m, langs)| m == last && langs_admit(langs.as_deref(), || *src.get_or_init(&lang)))
+}
+
+/// Whether a language set admits a source node of the language `lang()`:
+/// `None` admits every node; a set admits only a node that is there and has
+/// a row of the set. `lang` runs only when a set needs it.
+pub fn langs_admit(langs: Option<&[String]>, lang: impl FnOnce() -> Option<&'static str>) -> bool {
+    langs.is_none_or(|ls| lang().is_some_and(|s| ls.iter().any(|l| l == s)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +179,8 @@ pub trait GraphRead: Send {
     /// The nodes of `ids` that exist.
     fn nodes(&mut self, ids: &[NodeId]) -> impl Future<Output = Result<Vec<Node>>> + Send;
     fn find_nodes(&mut self, q: &NodeQuery) -> impl Future<Output = Result<Vec<Node>>> + Send;
+    /// The number of matches of `q`, stopping at `q.limit` (D6).
+    fn count_nodes(&mut self, q: &NodeQuery) -> impl Future<Output = Result<u64>> + Send;
     /// The nodes of the partitions `files` (D2 partition rule: `<dir>/` for a Folder).
     fn nodes_in_files(&mut self, files: &[String]) -> impl Future<Output = Result<Vec<Node>>> + Send;
     /// Edges from `from` of `kinds` (empty: every kind).
@@ -143,10 +197,11 @@ pub trait GraphRead: Send {
         kinds: &[EdgeKind],
         limit: Option<usize>,
     ) -> impl Future<Output = Result<Vec<Edge>>> + Send;
-    /// Edges to a `Target::Name` whose [`last_segment`] is in `names`.
+    /// Edges to a `Target::Name` whose [`last_segment`] is a name of
+    /// `names`, from a source node of a language of its set ([`last_name_hit`]).
     fn edges_to_last(
         &mut self,
-        names: &[String],
+        names: &[LastName],
         kinds: &[EdgeKind],
         limit: Option<usize>,
     ) -> impl Future<Output = Result<Vec<Edge>>> + Send;
@@ -182,6 +237,15 @@ fn kind_ok(kinds: &[EdgeKind], k: EdgeKind) -> bool {
     kinds.is_empty() || kinds.contains(&k)
 }
 
+/// The nodes of `g` that match `q`, with one `Node::lang` per file per call:
+/// the registry lookup costs more than the rest of the match.
+fn matching<'g>(g: &'g Graph, q: &'g NodeQuery) -> impl Iterator<Item = &'g Node> {
+    let mut langs: std::collections::HashMap<&'g str, &'static str> = std::collections::HashMap::new();
+    g.nodes
+        .values()
+        .filter(move |n| q.matches_with(n, || *langs.entry(n.file.as_str()).or_insert_with(|| n.lang())))
+}
+
 fn cut<T>(it: impl Iterator<Item = T>, limit: Option<usize>) -> Vec<T> {
     it.take(limit.unwrap_or(usize::MAX)).collect()
 }
@@ -190,6 +254,8 @@ fn cut<T>(it: impl Iterator<Item = T>, limit: Option<usize>) -> Vec<T> {
 // Implemented for `&Graph`, so a read snapshot shares its graph (`Arc`).
 // This is the reference (oracle) and the `memory:` fallback; add secondary
 // maps if `memory:` ever serves large graphs for long.
+/// Every read is in memory and never returns `Pending`: a caller on the
+/// blocking pool polls the future once (add-branch-impact-tool D5).
 impl GraphRead for &Graph {
     async fn nodes(&mut self, ids: &[NodeId]) -> Result<Vec<Node>> {
         let ids: BTreeSet<&NodeId> = ids.iter().collect();
@@ -197,9 +263,13 @@ impl GraphRead for &Graph {
     }
 
     async fn find_nodes(&mut self, q: &NodeQuery) -> Result<Vec<Node>> {
-        let mut hits: Vec<&Node> = self.nodes.values().filter(|n| q.matches(n)).collect();
+        let mut hits: Vec<&Node> = matching(self, q).collect();
         hits.sort_by(|a, b| q.order_key(a).cmp(&q.order_key(b)));
         Ok(hits.into_iter().take(q.limit).cloned().collect())
+    }
+
+    async fn count_nodes(&mut self, q: &NodeQuery) -> Result<u64> {
+        Ok(matching(self, q).take(q.limit).count() as u64)
     }
 
     async fn nodes_in_files(&mut self, files: &[String]) -> Result<Vec<Node>> {
@@ -229,10 +299,14 @@ impl GraphRead for &Graph {
         Ok(cut(it.cloned(), limit))
     }
 
-    async fn edges_to_last(&mut self, names: &[String], kinds: &[EdgeKind], limit: Option<usize>) -> Result<Vec<Edge>> {
+    async fn edges_to_last(
+        &mut self,
+        names: &[LastName],
+        kinds: &[EdgeKind],
+        limit: Option<usize>,
+    ) -> Result<Vec<Edge>> {
         let it = self.edges.iter().filter(|e| {
-            kind_ok(kinds, e.kind)
-                && matches!(&e.to, Target::Name(n) if names.iter().any(|m| m.as_str() == last_segment(n)))
+            kind_ok(kinds, e.kind) && last_name_hit(names, &e.to, || self.nodes.get(&e.from).map(Node::lang))
         });
         Ok(cut(it.cloned(), limit))
     }

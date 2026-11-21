@@ -234,8 +234,14 @@ impl GraphRepo {
 
     /// `git gc --auto`. Call after the lock is released (D8). Housekeeping
     /// only: a failure is logged and ignored, so it never fails a command.
+    /// It starts inside a write section, which covers the part that runs
+    /// before the long part leaves the worker tree
+    /// ([`crate::platform::spawn_housekeeping`], add-windows-target D15).
     pub fn gc_auto(&self) {
-        if let Err(e) = run_write(git(&self.path).args(["gc", "--auto", "--quiet"]), None) {
+        let mut c = git(&self.path);
+        c.args(["gc", "--auto", "--quiet"]);
+        let res = crate::supervise::begin_write().and_then(|_w| crate::platform::spawn_housekeeping(c));
+        if let Err(e) = res {
             eprintln!("giraph: gc --auto failed (ignored): {e}");
         }
     }

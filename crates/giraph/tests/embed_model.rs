@@ -1,4 +1,5 @@
 //! add-embedding-store task 2.4: model selection (D12, finding E4).
+#![cfg(unix)]
 
 mod common;
 

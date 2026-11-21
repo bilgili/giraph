@@ -20,8 +20,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use super::build::{TreeView, basename, build, build_partitions};
+use super::build::{TreeView, basename, build_files, build_partitions};
 use super::diff::{diff, diff_partitions};
+use super::domain;
 use super::fold::Folded;
 use super::lineage;
 use super::model::{Graph, Hash16, Records};
@@ -48,9 +49,12 @@ pub struct ManifestRule {
 }
 
 /// Manifest rules of the linked resolvers: one per plugin with a resolver,
-/// in registry (name) order.
+/// in registry (name) order, then the package rule
+/// (`add-schema-and-package-nodes` D5): a changed manifest makes every
+/// manifest file affected, because each manifest partition reads the
+/// package index of the whole domain.
 pub fn manifest_rules() -> Vec<ManifestRule> {
-    gg_extract::registry()
+    let mut rules: Vec<ManifestRule> = gg_extract::registry()
         .plugins()
         .iter()
         .filter_map(|p| {
@@ -59,8 +63,16 @@ pub fn manifest_rules() -> Vec<ManifestRule> {
                 extensions: p.extensions(),
             })
         })
-        .collect()
+        .collect();
+    rules.push(PACKAGE_RULE);
+    rules
 }
+
+/// The package rule of [`manifest_rules`].
+pub const PACKAGE_RULE: ManifestRule = ManifestRule {
+    manifests: &gg_extract::manifest::MANIFEST_NAMES,
+    extensions: &gg_extract::manifest::MANIFEST_NAMES,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Affected {
@@ -114,8 +126,17 @@ pub fn affected(
 
 /// The delta body from `base` to the tree at the target (D7 steps 3–7, D9).
 /// Empty records with an equal fingerprint mean the empty-delta alias (D3).
+/// A delta that changes `.giraphignore` first widens `changes` by the paths
+/// that move in or out of the domain (`add-index-exclude-file` D4).
 pub fn incremental(base: &Folded, current_fp: Hash16, changes: &Changes, tree: &dyn TreeView) -> io::Result<Records> {
-    let files = tree.files()?;
+    let files = domain::files(tree)?;
+    let widened;
+    let changes = if changes.changed.contains(domain::EXCLUDE_FILE) {
+        widened = domain::widen(&base.graph, &files, changes);
+        &widened
+    } else {
+        changes
+    };
     let mut r = match affected(
         &base.graph,
         base.fingerprint,
@@ -124,8 +145,8 @@ pub fn incremental(base: &Folded, current_fp: Hash16, changes: &Changes, tree: &
         &manifest_rules(),
         &files,
     ) {
-        Affected::All => diff(&base.graph, &build(tree)?),
-        Affected::Keys(keys) => diff_partitions(&base.graph, &build_partitions(tree, &keys)?),
+        Affected::All => diff(&base.graph, &build_files(tree, &files)?),
+        Affected::Keys(keys) => diff_partitions(&base.graph, &build_partitions(tree, &files, &keys)?),
     };
     r.lineage = lineage::pair(&base.graph, &r, &changes.renames);
     Ok(r)
@@ -184,6 +205,50 @@ mod tests {
     fn fingerprint_rule_is_all() {
         let a = affected(&Graph::default(), [0; 16], [1; 16], &changes(&[], &[]), &[], &[]);
         assert_eq!(a, Affected::All);
+    }
+
+    #[test]
+    fn package_rule_takes_every_manifest() {
+        let files: Vec<String> = [
+            "Cargo.toml",
+            "a/Cargo.toml",
+            "a/x.rs",
+            "b/package.json",
+            "c/go.mod",
+            "d/pom.xml",
+            "e/pyproject.toml",
+            "f/Cargo.lock",
+        ]
+        .map(String::from)
+        .to_vec();
+        let a = affected(
+            &Graph::default(),
+            [0; 16],
+            [0; 16],
+            &changes(&["a/Cargo.toml"], &[]),
+            &[PACKAGE_RULE],
+            &files,
+        );
+        assert_eq!(
+            keys(a),
+            [
+                "Cargo.toml",
+                "a/Cargo.toml",
+                "b/package.json",
+                "c/go.mod",
+                "d/pom.xml",
+                "e/pyproject.toml"
+            ]
+        );
+        let none = affected(
+            &Graph::default(),
+            [0; 16],
+            [0; 16],
+            &changes(&["a/x.rs"], &[]),
+            &[PACKAGE_RULE],
+            &files,
+        );
+        assert_eq!(keys(none), ["a/x.rs"]);
     }
 
     #[test]

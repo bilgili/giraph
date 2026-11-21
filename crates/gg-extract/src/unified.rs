@@ -10,8 +10,9 @@
 //! infra bindings), and the lexical-binding table that only feeds the dropped
 //! semantic pass (`cbm_finalize_lexical_usages`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use tree_sitter::Node;
 
@@ -33,7 +34,7 @@ struct Scope {
     qn: Option<String>,
     prev_func: String,
     prev_class: Option<String>,
-    prev_params: usize,
+    prev_bindings: usize,
 }
 
 /// `OS_TYPE_MAP_CAP` (extract_unified.h:26).
@@ -90,10 +91,99 @@ pub struct Walk {
     scopes: Vec<Scope>,
     pub enclosing_func_qn: String,
     pub enclosing_class_qn: Option<String>,
-    params: Vec<String>,
+    /// The names of the open bindings of the function and block frames, in
+    /// push order: a frame pops back to its mark.
+    bindings: Vec<String>,
+    /// The open bindings per name, innermost last (`javascript-resolver`
+    /// D9): one lookup per call site, whatever the number of open bindings.
+    by_name: HashMap<String, Vec<Binding>>,
+    /// The open parameter bindings per name (no block declaration).
     param_counts: BTreeMap<String, u32>,
     /// ObjectScript variable types (`WalkState.os_type_map`); empty for every other row.
     pub type_map: TypeMap,
+    /// Python scope bindings (`python-proof-coverage` D3): the `boundary`
+    /// hook adds them, `extract_unified` moves them into the facts.
+    pub py_scope_bindings: Vec<crate::facts::PyScopeBinding>,
+    /// The range of `py_scope_bindings` that each scope node (by
+    /// `Node::id`) added: two defs with one QN keep apart.
+    pub py_scope_ranges: BTreeMap<usize, std::ops::Range<usize>>,
+    /// Python read sites as `(name, reader QN, reader line, scope QN, scope
+    /// line, class first)` (`proven-variable-reads` D3): the `pre_node` hook
+    /// adds them, the set keeps one of each.
+    pub py_reads: std::collections::BTreeSet<PyRead>,
+    /// The Python site contexts, innermost last: the `boundary` hook pushes
+    /// one for a node whose children evaluate in another context,
+    /// `pop_expired` pops it with its node. The read and call hooks read the
+    /// top only, so a site costs O(1) (branch review M3).
+    pub py_sites: Vec<PySite>,
+    /// The comprehension targets of the open `py_sites`; each site sees the
+    /// prefix `..PySite::visible`.
+    pub py_targets: Vec<String>,
+    /// The header sites of the Python classes (re-check B1).
+    pub class_sites: Vec<crate::facts::ClassSite>,
+}
+
+pub type PyRead = (String, String, u32, String, u32, bool, u32);
+
+/// An open binding of a frame: a parameter, or a name that a block
+/// declares, with the QN of its definition when the declaration gives one
+/// (`javascript-resolver` D9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    Param,
+    Decl(Option<String>),
+}
+
+/// A QN and the first line of the definition that has it.
+pub type QnLine = (Rc<str>, u32);
+
+/// The method context of a Python site (`python-proof-coverage` D2): the
+/// direct receiver `param` names the instance or class object of `class`.
+#[derive(Clone, Debug)]
+pub struct PyRecv {
+    pub class: Rc<str>,
+    pub param: Rc<str>,
+}
+
+/// The context in which Python evaluates a site (`python-proof-coverage`
+/// D3, `proven-variable-reads` D3 and D4): one owner for a call and a read.
+/// The default is the module level.
+#[derive(Clone, Debug, Default)]
+pub struct PySite {
+    /// Depth of the node that pushed the entry; it covers the descendants.
+    pub depth: u32,
+    /// The scope of the site; `None`: the module.
+    pub scope: Option<QnLine>,
+    /// The site is directly in the class body `scope`.
+    pub class_first: bool,
+    /// The definition that holds the site (the source of a READS edge);
+    /// `None`: a module-level site, which gives no read.
+    pub reader: Option<QnLine>,
+    /// The parameters of the `def` whose header holds the site: they do not
+    /// bind a name of the header (a default runs outside the `def`).
+    pub own_params: Rc<[String]>,
+    /// The end of the visible prefix of `Walk::py_targets`.
+    pub visible: usize,
+    /// The length of `Walk::py_targets` before this entry; its pop truncates
+    /// to it.
+    pub targets_mark: usize,
+    /// No read in the subtree: an annotation, an import, a `match` pattern.
+    pub no_read: bool,
+    /// The node is a `del` target: its chain of tuples, lists, and
+    /// parentheses ends at a `delete_statement`.
+    pub del_target: bool,
+    /// The receiver context of a method body.
+    pub recv: Option<Rc<PyRecv>>,
+    /// The class whose body this is (a `def` here is a method of it).
+    pub class_body: Option<Rc<str>>,
+    /// A `decorated_definition` with a `staticmethod` decorator.
+    pub static_method: bool,
+    /// The body node of the `def` or `class` whose header this is, and the
+    /// entry that the body opens.
+    pub body: Option<(usize, Rc<PySite>)>,
+    /// The first `for_in_clause` of a comprehension: its iterable runs in
+    /// the enclosing context.
+    pub first_clause: Option<usize>,
 }
 
 impl Walk {
@@ -105,7 +195,7 @@ impl Walk {
             qn: qn.clone(),
             prev_func: self.enclosing_func_qn.clone(),
             prev_class: self.enclosing_class_qn.clone(),
-            prev_params: self.params.len(),
+            prev_bindings: self.bindings.len(),
         });
         match kind {
             ScopeKind::Func => self.enclosing_func_qn = qn.unwrap_or_default(),
@@ -120,12 +210,19 @@ impl Walk {
             let f = self.scopes.pop().expect("checked non-empty");
             self.enclosing_func_qn = f.prev_func;
             self.enclosing_class_qn = f.prev_class;
-            while self.params.len() > f.prev_params {
-                let name = self.params.pop().expect("checked length");
-                if let Some(c) = self.param_counts.get_mut(&name) {
+            while self.bindings.len() > f.prev_bindings {
+                let name = self.bindings.pop().expect("checked length");
+                let b = self.by_name.get_mut(&name).and_then(Vec::pop);
+                if b == Some(Binding::Param)
+                    && let Some(c) = self.param_counts.get_mut(&name)
+                {
                     *c = c.saturating_sub(1);
                 }
             }
+        }
+        while self.py_sites.last().is_some_and(|s| s.depth >= depth) {
+            let s = self.py_sites.pop().expect("checked non-empty");
+            self.py_targets.truncate(s.targets_mark);
         }
     }
 
@@ -145,12 +242,41 @@ impl Walk {
             return;
         }
         *self.param_counts.entry(name.clone()).or_default() += 1;
-        self.params.push(name);
+        self.push_binding(name, Binding::Param);
+    }
+
+    fn push_binding(&mut self, name: String, b: Binding) {
+        self.by_name.entry(name.clone()).or_default().push(b);
+        self.bindings.push(name);
+    }
+
+    /// A name that the top frame declares (`javascript-resolver` D9), with
+    /// the QN of its definition when it has one. It is no parameter:
+    /// `param_is_bound` does not see it.
+    pub fn bind_decl(&mut self, name: String, qn: Option<String>) {
+        if !self.scopes.is_empty() && !name.is_empty() {
+            self.push_binding(name, Binding::Decl(qn));
+        }
+    }
+
+    /// The innermost open binding of `name`.
+    pub fn binding(&self, name: &str) -> Option<&Binding> {
+        self.by_name.get(name).and_then(|v| v.last())
     }
 
     /// Whether a function frame is open (OCaml `outer_func_only`).
     pub fn has_func_scope(&self) -> bool {
         self.scopes.iter().any(|s| s.kind == ScopeKind::Func)
+    }
+
+    /// QN of the open `kind` frame that the node at `depth` opened: the
+    /// frame of exactly that node, not of an outer or inner one.
+    pub fn frame_qn(&self, kind: ScopeKind, depth: u32) -> Option<&str> {
+        self.scopes
+            .iter()
+            .rev()
+            .find(|f| f.kind == kind && f.depth == depth)
+            .and_then(|f| f.qn.as_deref())
     }
 
     pub fn has_scope(&self) -> bool {
@@ -159,7 +285,12 @@ impl Walk {
 
     /// `cbm_walk_python_param_is_bound` (extract_unified.c:257).
     pub fn param_is_bound(&self, name: &str) -> bool {
-        self.param_counts.get(name).is_some_and(|c| *c > 0)
+        self.param_count(name) > 0
+    }
+
+    /// How many open parameter bindings have `name`.
+    pub fn param_count(&self, name: &str) -> u32 {
+        self.param_counts.get(name).copied().unwrap_or(0)
     }
 }
 
@@ -291,9 +422,16 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
         scopes: Vec::new(),
         enclosing_func_qn: ctx.facts.module_qn.clone(),
         enclosing_class_qn: None,
-        params: Vec::new(),
+        bindings: Vec::new(),
+        by_name: HashMap::new(),
         param_counts: BTreeMap::new(),
         type_map: TypeMap::default(),
+        py_scope_bindings: Vec::new(),
+        py_scope_ranges: BTreeMap::new(),
+        py_reads: Default::default(),
+        py_sites: Vec::new(),
+        py_targets: Vec::new(),
+        class_sites: Vec::new(),
     };
     let mut cursor = ctx.root.walk();
     let mut depth: u32 = 0;
@@ -332,4 +470,18 @@ pub(crate) fn extract_unified(ctx: &mut ExtractCtx) {
             break;
         }
     }
+    ctx.facts.py_scope_bindings.append(&mut walk.py_scope_bindings);
+    walk.class_sites.sort();
+    ctx.facts.class_sites.append(&mut walk.class_sites);
+    ctx.facts.reads.extend(walk.py_reads.into_iter().map(
+        |(name, reader_qn, reader_line, scope_qn, scope_line, class_first, site_line)| crate::facts::Read {
+            name,
+            reader_qn,
+            reader_line,
+            scope_qn,
+            scope_line,
+            class_first,
+            site_line,
+        },
+    ));
 }

@@ -39,9 +39,22 @@ impl GraphLock {
 }
 
 impl GraphRepo {
-    /// Takes the graph lock of this graph repository. Every writer goes
-    /// through this.
+    /// Takes the graph lock of this graph repository. Only `init` and
+    /// `uninstall` use it directly; every other writer uses [`Self::lock_named`].
     pub fn lock(&self, timeout: Duration) -> Result<GraphLock> {
         GraphLock::acquire(&self.path, timeout)
+    }
+
+    /// Takes the graph lock, then reads `giraph.graphRepo` again
+    /// (add-uninstall-command D5). [`Error::KeyGone`] when the key no longer
+    /// names this graph repository: `uninstall` unsets it under the same
+    /// lock, so a writer that waited writes nothing after the unset. Every
+    /// writer after `init` takes the lock through this.
+    pub fn lock_named(&self, timeout: Duration) -> Result<GraphLock> {
+        let lock = self.lock(timeout)?;
+        if !super::marker::still_named(self)? {
+            return Err(Error::KeyGone);
+        }
+        Ok(lock)
     }
 }

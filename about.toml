@@ -16,10 +16,11 @@ accepted = [
     "MPL-2.0",
 ]
 
-# The two release targets (design D1).
+# The three release targets (design D1).
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
 ]
 
 # Test and build-script crates are not linked into the binary.

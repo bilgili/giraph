@@ -30,6 +30,7 @@
 //! | `call_skip` | `call_node_is_definition_container`, with the walk ancestors | `calls::handle_calls` |
 //! | `callee_first` | `extract_callee_name` language-first branch | `calls::extract_callee_name` |
 //! | `callee` | `extract_callee_lang_specific` (late branch) | `calls::extract_callee_name` |
+//! | `chain` | none (`callee-name-chains`): the grammar of a member call | `calls::handle_calls` |
 //! | `implements` | none (`declared-implements-edges`): declared implementations | `defs::extract_class_def` |
 //! | `type_refs` | none (`signature-type-edges`): the type names of a def | `defs::new_def` |
 //! | `func_qn` / `class_qn` | `compute_func_qn` / `compute_class_qn` (`ControlFlow`) | `unified::compute_*_qn` |
@@ -208,6 +209,10 @@ pub struct LangHooks {
     /// (`extract_callee_name`, extract_calls.c:2234). `callee` is the later
     /// branch (extract_calls.c:1497). Call site: `calls::extract_callee_name`.
     pub callee_first: Option<fn(&ExtractCtx, Node) -> Option<String>>,
+    /// The grammar of a member call (`callee-name-chains` D1): the shared
+    /// rule `calls::chain_callee` spells the callee of a member call before
+    /// `callee_first` runs. `None`: the row keeps the generic path.
+    pub chain: Option<&'static crate::calls::ChainSpec>,
     /// `compute_func_qn` language branches (extract_unified.c:935). Call site:
     /// `unified::compute_func_qn`.
     pub func_qn: Option<ScopeQnHook>,
@@ -350,6 +355,7 @@ impl LangHooks {
         decorator_wrapper: "",
         call_skip: None,
         callee_first: None,
+        chain: None,
         func_qn: None,
         class_qn: None,
         module_is_dir: false,

@@ -95,3 +95,57 @@ fn plugin_set_and_version_change_the_fingerprint() {
         "{inputs:?}"
     );
 }
+
+/// `add-schema-and-package-nodes` D8: the kind list, the label map, the edge
+/// list, and the engine passes are fingerprint inputs.
+#[test]
+fn kinds_labels_edges_and_passes_change_the_fingerprint() {
+    use gg_extract::{Kind, LABEL_KINDS, PASSES, engine_inputs};
+    use giraph::graph::model::EdgeKind;
+    let inputs = build::fingerprint_inputs();
+    assert_eq!(build::fingerprint(), build::fingerprint_of(&inputs));
+    for line in [
+        "kinds File,Folder,Module,Class,Function,Method,Variable,Table,View,Package,Section,Note",
+        "labels Constant=Variable,Enum=Class,Field=Variable,Interface=Class,Struct=Class,Type=Class",
+        "pass manifest v1",
+        "pass domain v1",
+        // `add-rationale-and-section-nodes` D7.
+        "pass notes v2",
+        "pass packages v1",
+    ] {
+        assert!(inputs.iter().any(|l| l == line), "{line}: {inputs:?}");
+    }
+    assert!(
+        inputs
+            .iter()
+            .any(|l| l.starts_with("edges ANNOTATES,CALLS,CONTAINS,DEFINES,DEPENDS_ON,"))
+    );
+    let fp = |extra: Vec<String>| {
+        let mut v = gg_extract::fingerprint_inputs_of(&[]);
+        v.extend(extra);
+        build::fingerprint_of(&v)
+    };
+    let base = fp(engine_inputs(&Kind::ALL, LABEL_KINDS, PASSES));
+    assert_ne!(
+        base,
+        fp(engine_inputs(&Kind::ALL[..7], LABEL_KINDS, PASSES)),
+        "kind list"
+    );
+    assert_ne!(
+        base,
+        fp(engine_inputs(&Kind::ALL, &[("Trait", Kind::Class)], PASSES)),
+        "label map"
+    );
+    assert_ne!(
+        base,
+        fp(engine_inputs(&Kind::ALL, LABEL_KINDS, &[("manifest", 2)])),
+        "pass version"
+    );
+    let edges = |kinds: &[EdgeKind]| build::fingerprint_of(&build::engine_inputs(kinds, build::PASSES));
+    assert_ne!(edges(&EdgeKind::ALL), edges(&EdgeKind::ALL[..10]), "edge list");
+    assert_ne!(
+        build::fingerprint_of(&build::engine_inputs(&EdgeKind::ALL, &[("packages", 2)])),
+        edges(&EdgeKind::ALL),
+        "builder pass version"
+    );
+}

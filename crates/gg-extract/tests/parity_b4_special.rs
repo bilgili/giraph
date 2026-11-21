@@ -71,7 +71,9 @@ fn go_receiver_makes_a_method_with_the_type_as_parent() {
         "package p\ntype Stack[T any] struct{}\nfunc (s *Stack[T]) Push(v T) {}\nfunc (Stack[T]) Len() int { return 0 }\nfunc (v Value) Get() {}\n",
     );
     let push = def(&f, "Method", "Push");
-    assert_eq!(push.qn, "t.p.Push");
+    // Upstream: `t.p.Push`. Deliberate deviation (`node-key-collisions` D1,
+    // PORTING.md "Batch B4"): the QN holds the receiver type.
+    assert_eq!(push.qn, "t.p.Stack.Push");
     assert_eq!(push.parent.as_deref(), Some("t.p.Stack"));
     assert_eq!(def(&f, "Method", "Len").parent.as_deref(), Some("t.p.Stack"));
     assert_eq!(def(&f, "Method", "Get").parent.as_deref(), Some("t.p.Value"));
@@ -220,6 +222,8 @@ fn rust_impl_methods_are_qualified_by_the_type_without_generics() {
 #[test]
 fn rust_consts_statics_imports_and_macros() {
     // extract_vars_mainstream Rust case (9810), parse_rust_imports (1333), rust_keywords (helpers.c:93)
+    // Deviation (`row-fixes-from-probe` D1): one import for each `use` leaf, no visibility
+    // prefix, and the `use` inside `mod m` is an import too (PORTING.md).
     let f = x(
         "a.rs",
         "use std::io::{self, Write};\npub use crate::a::B;\nconst MAX: u32 = 1;\nstatic mut N: u32 = 0;\nfn f() { println!(\"x\"); vec![1]; foo!(); Some(1); g(h); }\nmod m { use inner::X; pub const Q: u8 = 1; }\n",
@@ -227,8 +231,10 @@ fn rust_consts_statics_imports_and_macros() {
     assert_eq!(
         imports(&f),
         vec![
-            ("{self, Write}", "std::io::{self, Write}"),
-            ("B", "pub use crate::a::B")
+            ("io", "std::io"),
+            ("Write", "std::io::Write"),
+            ("B", "crate::a::B"),
+            ("X", "inner::X")
         ]
     );
     assert!(has_def(&f, "Variable", "MAX"));

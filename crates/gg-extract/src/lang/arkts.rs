@@ -54,7 +54,10 @@ static HOOKS: LangHooks = LangHooks {
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_arkts)),
     hooks: &HOOKS,
-    version: 3, // 2: batch B3 (D3); 3: declared implementations (`declared-implements-edges`)
+    // 2: batch B3 (D3); 3: declared implementations (`declared-implements-edges`); 4: member call
+    // callees (`callee-name-chains`); 5: a `require` binding gives no `Variable` node (`javascript-resolver` D3);
+    // 6: one definition for a function overload set (`node-key-collisions` D2).
+    version: 6,
     ..crate::rows::ARKTS
 };
 

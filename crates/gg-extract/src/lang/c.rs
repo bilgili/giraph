@@ -12,6 +12,7 @@ static HOOKS: LangHooks = LangHooks {
     vars: Some(c_family::module_vars),
     import: Some(c_family::c_imports),
     usage_site: Some(c_family::usage_site),
+    chain: Some(&c_family::CHAIN),
     func_qn: Some(c_family::func_scope_qn),
     class_qn: Some(c_family::class_scope_qn),
     ..LangHooks::NONE
@@ -21,8 +22,9 @@ pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| tree_sitter_c::LANGUAGE.into()),
     hooks: &HOOKS,
     // The hooks change the output of the generic table path (D3); 3: the
-    // preprocessed second pass (wave 2 consolidation).
-    version: 3,
+    // preprocessed second pass (wave 2 consolidation); 4: member call callees
+    // (`callee-name-chains`).
+    version: 4,
     ..crate::rows::C
 };
 

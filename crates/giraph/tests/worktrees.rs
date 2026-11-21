@@ -1,6 +1,7 @@
 //! Slice 12: linked worktrees (AC-19, design D16). One graph repository,
 //! one graph worktree per source worktree with its own `HEAD` and
 //! `WORKING.jsonl`. Watchers are stopped by the `Daemon` Drop guard.
+#![cfg(unix)]
 
 mod common;
 

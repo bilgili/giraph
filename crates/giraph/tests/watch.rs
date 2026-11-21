@@ -1,6 +1,7 @@
 //! Slice 11: the watcher (AC-9, AC-14, finding F2, `--stop` with a stale
 //! pidfile). Every daemon a test starts is stopped by a Drop guard, with a
 //! SIGKILL fallback, so no watcher outlives the test run.
+#![cfg(unix)]
 
 mod common;
 
@@ -145,7 +146,7 @@ fn ac14_detach_lock_second_start_fails_stop_removes_working() {
     let e = Env::new();
     let (src, graph) = source(&e);
     let d = Daemon::start(&e, &src, &[]);
-    let pidfile = src.join(".git/giraph/watch.lock");
+    let pidfile = src.join(".git/giraph/watch.pid");
     assert_eq!(fs::read_to_string(&pidfile).unwrap().trim(), d.pid.to_string());
     assert!(alive(d.pid));
 
@@ -161,7 +162,10 @@ fn ac14_detach_lock_second_start_fails_stop_removes_working() {
     let out = d.stop();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("stopped watcher (pid {})", d.pid)));
-    assert!(pidfile.exists(), "the instance lock file is permanent");
+    assert!(
+        src.join(".git/giraph/watch.lock").exists(),
+        "the instance lock file is permanent"
+    );
     assert!(!graph.join("deltas/WORKING.jsonl").exists(), "WORKING deleted on stop");
     assert!(wait_until(WAIT, || !alive(d.pid)));
     let out = d.stop();
@@ -209,14 +213,14 @@ fn stop_with_stale_lock_file_signals_nothing() {
     let bystander = KillOnDrop(Command::new("sleep").arg("30").spawn().unwrap());
     let pid = bystander.0.id();
     common::state_dir(&src);
-    fs::write(src.join(".git/giraph/watch.lock"), format!("{pid}\n")).unwrap();
+    fs::write(src.join(".git/giraph/watch.pid"), format!("{pid}\n")).unwrap();
     fs::write(graph.join("deltas/WORKING.jsonl"), "stale").unwrap();
 
     let out = e.giraph(&src, &["watch", "--stop"], &[]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains("no watcher running"));
     std::thread::sleep(Duration::from_millis(200));
-    assert!(alive(pid), "a process named by a stale lock file was signalled");
+    assert!(alive(pid), "a process named by a stale pid file was signalled");
     assert!(!graph.join("deltas/WORKING.jsonl").exists());
 }
 
@@ -260,4 +264,37 @@ fn w2_constant_churn_still_gets_a_cycle_within_2s() {
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     churn.join().unwrap();
     assert!(ok, "no cycle under constant churn within 2 s:\n{}", d.log());
+}
+
+/// `add-index-exclude-file` (working-tree-watcher "Working exclude file"):
+/// an uncommitted `scripts/` line removes the nodes under `scripts/` in
+/// `WORKING.jsonl`; reverting the edit deletes `WORKING.jsonl`.
+#[test]
+fn uncommitted_exclude_line_changes_working_and_revert_removes_it() {
+    let e = Env::new();
+    let src = e.bare_source();
+    write(&src, "a.py", "def f():\n    return 1\n");
+    write(&src, "scripts/s.py", "def run():\n    pass\n");
+    write(&src, ".giraphignore", "# none\n");
+    e.commit(&src, "one");
+    let graph = e.init(&src);
+    let d = Daemon::start(&e, &src, &[]);
+
+    write(&src, ".giraphignore", "# none\nscripts/\n");
+    let expected = working_tree_index(&e, &src);
+    assert!(!expected.nodes.values().any(|n| n.file.starts_with("scripts")));
+    let ok = wait_until(WAIT, || {
+        working(&graph).is_some_and(|w| head_plus_working(&e, &src, &graph, &w) == expected)
+    });
+    assert!(ok, "WORKING does not drop scripts/:\n{}", d.log());
+    let w = working(&graph).unwrap();
+    assert!(w.records.add_nodes.is_empty(), "{:?}", w.records.add_nodes);
+    assert!(!w.records.remove_nodes.is_empty());
+
+    write(&src, ".giraphignore", "# none\n");
+    assert!(
+        wait_until(WAIT, || !graph.join("deltas/WORKING.jsonl").exists()),
+        "revert leaves WORKING:\n{}",
+        d.log()
+    );
 }

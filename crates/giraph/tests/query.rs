@@ -8,7 +8,7 @@ use gg_extract::{Kind, NodeKey};
 use giraph::graph::diff::diff;
 use giraph::graph::model::{Edge, EdgeKind, Graph, Node, NodeId, Records, Target};
 use giraph::query::overlay::Overlay;
-use giraph::query::{self, Error, Lookup, Strength};
+use giraph::query::{self, Error, Lookup, Strength, ranked};
 use giraph::read::{self, Field, GraphRead, Match};
 use giraph::store::conformance::{folded, same_reads_probing, slot};
 use giraph::store::memory::MemStore;
@@ -18,6 +18,18 @@ use giraph::store::{IndexStore, reset};
 use graphs::{arb_graph, block_on, overlap};
 use proptest::prelude::*;
 
+fn search(text: &str, field: Field, mode: Match, limit: Option<usize>, include_data: bool) -> query::Search {
+    query::Search {
+        text: text.into(),
+        field,
+        mode,
+        kinds: vec![],
+        file_prefix: None,
+        include_data,
+        limit,
+    }
+}
+
 /// Every tool, on a few ids of `g` and one absent id, as comparable text.
 async fn tools<R: GraphRead>(r: &mut R, g: &Graph) -> Vec<String> {
     let mut ids: Vec<NodeId> = g.nodes.keys().copied().take(4).collect();
@@ -25,21 +37,28 @@ async fn tools<R: GraphRead>(r: &mut R, g: &Graph) -> Vec<String> {
     let mut out = Vec::new();
     for id in &ids {
         out.push(format!("{:?}", query::get_node(r, Lookup::Id(*id)).await));
-        for unproven in [false, true] {
-            out.push(format!("{:?}", query::callers(r, id, unproven, Some(3)).await));
+        out.push(format!("{:?}", query::same_name(r, id).await));
+        for (unproven, cross) in [(false, false), (true, false), (true, true)] {
+            out.push(format!("{:?}", query::callers(r, id, unproven, cross, Some(3)).await));
             out.push(format!("{:?}", query::callees(r, id, unproven, Some(3)).await));
             for kinds in [&query::IMPACT_KINDS[..], &[EdgeKind::TypeRef], &[]] {
-                out.push(format!("{:?}", query::impact(r, id, kinds, unproven, Some(3)).await));
+                out.push(format!(
+                    "{:?}",
+                    query::impact(r, id, kinds, unproven, cross, Some(3)).await
+                ));
             }
         }
     }
     for n in g.nodes.values().take(3) {
-        let qn = Lookup::Qn {
-            qn: n.qn.clone(),
-            file: None,
-            kind: None,
-        };
-        out.push(format!("{:?}", query::get_node(r, qn).await));
+        for file in [None, Some(n.file.clone())] {
+            let qn = Lookup::Qn {
+                qn: n.qn.clone(),
+                file,
+                kind: None,
+                line: None,
+            };
+            out.push(format!("{:?}", query::get_node(r, qn).await));
+        }
         out.push(format!("{:?}", query::file_graph(r, &n.partition_key(), &[]).await));
         out.push(format!(
             "{:?}",
@@ -47,10 +66,15 @@ async fn tools<R: GraphRead>(r: &mut R, g: &Graph) -> Vec<String> {
         ));
         let text: String = n.name.chars().take(1).collect();
         for mode in [Match::Exact, Match::Prefix, Match::Substring] {
-            out.push(format!(
-                "{:?}",
-                query::search_nodes(r, &text, Field::Name, mode, vec![], None, Some(2)).await
-            ));
+            for (field, include_data) in [(Field::Name, true), (Field::Any, false)] {
+                let s = search(&text, field, mode, Some(2), include_data);
+                out.push(format!("{:?}", query::search_nodes(r, &s).await));
+            }
+        }
+        // add-ranked-query D11: a small budget, so the fill cuts too.
+        for mode in [ranked::Mode::Bfs, ranked::Mode::Dfs] {
+            let ask = ranked::Ask::new(format!("{} {}", n.name, n.qn), Some(200), Some(3), mode);
+            out.push(format!("{:?}", ranked::run(r, &ask, &[]).await));
         }
     }
     out
@@ -157,9 +181,9 @@ fn callers_proven_then_unproven() {
     );
     block_on(async {
         let mut r = &g;
-        let proven = query::callers(&mut r, &f.id, false, None).await.unwrap();
+        let proven = query::callers(&mut r, &f.id, false, false, None).await.unwrap();
         assert_eq!(proven.items.iter().map(|h| h.edge.from).collect::<Vec<_>>(), [a.id]);
-        let all = query::callers(&mut r, &f.id, true, None).await.unwrap();
+        let all = query::callers(&mut r, &f.id, true, false, None).await.unwrap();
         let got: Vec<(NodeId, Option<Strength>)> = all
             .items
             .iter()
@@ -189,13 +213,13 @@ fn impact_depth_and_cap() {
     );
     block_on(async {
         let mut r = &g;
-        let two = query::impact(&mut r, &z.id, &query::IMPACT_KINDS, false, Some(2))
+        let two = query::impact(&mut r, &z.id, &query::IMPACT_KINDS, false, false, Some(2))
             .await
             .unwrap();
         let got: Vec<(&str, usize)> = two.hits.iter().map(|(n, d)| (n.qn.as_str(), *d)).collect();
         assert_eq!(got, [("a.y", 1), ("a.x", 2)]);
         assert!(!two.truncated);
-        let one = query::impact(&mut r, &z.id, &query::IMPACT_KINDS, false, Some(1))
+        let one = query::impact(&mut r, &z.id, &query::IMPACT_KINDS, false, false, Some(1))
             .await
             .unwrap();
         assert_eq!(one.hits.len(), 1);
@@ -211,7 +235,7 @@ fn impact_depth_and_cap() {
     let g = graph(&refs, edges);
     block_on(async {
         let mut r = &g;
-        let i = query::impact(&mut r, &hub.id, &query::IMPACT_KINDS, false, None)
+        let i = query::impact(&mut r, &hub.id, &query::IMPACT_KINDS, false, false, None)
             .await
             .unwrap();
         assert_eq!(i.hits.len(), query::IMPACT_MAX);
@@ -219,14 +243,21 @@ fn impact_depth_and_cap() {
         // Spec scenario "Truncated in every shape" (impact-shapes D3): the
         // walk limit cuts before the grouping.
         let mut items = Vec::new();
-        for shape in ["full", "names", "files"] {
+        for shape in ["full", "names", "files", "brief"] {
             let args = serde_json::json!({"id": hub.id.to_string(), "shape": shape});
             let v = giraph::serve::tools::call(&mut r, "impact", args.as_object().unwrap())
                 .await
                 .unwrap();
             assert_eq!(v["truncated"], serde_json::json!(true), "{shape}");
-            items.push(v["items"].clone());
+            items.push(if shape == "brief" {
+                v["groups"].clone()
+            } else {
+                v["items"].clone()
+            });
         }
+        // The brief shape: one group, 1,000 hits (query-answer-economy D4).
+        assert_eq!(items[3][0]["file"], serde_json::json!("c.py"));
+        assert_eq!(items[3][0]["hits"].as_array().unwrap().len(), query::IMPACT_MAX);
         assert_eq!(items[0].as_array().unwrap().len(), query::IMPACT_MAX);
         assert_eq!(items[1].as_array().unwrap().len(), query::IMPACT_MAX);
         assert_eq!(
@@ -243,13 +274,14 @@ fn search_limit_and_unknown_node() {
     let g = graph(&nodes.iter().collect::<Vec<_>>(), vec![]);
     block_on(async {
         let mut r = &g;
-        let p = query::search_nodes(&mut r, "s.g", Field::Qn, Match::Prefix, vec![], None, Some(10))
+        let (p, total) = query::search_nodes(&mut r, &search("s.g", Field::Qn, Match::Prefix, Some(10), false))
             .await
             .unwrap();
         assert_eq!(p.items.len(), 10);
         assert!(p.truncated);
+        assert_eq!(total, Some(40));
         assert_eq!(p.items[0].qn, "s.g00");
-        let err = query::callers(&mut r, &NodeId([0xee; 16]), false, None)
+        let err = query::callers(&mut r, &NodeId([0xee; 16]), false, false, None)
             .await
             .unwrap_err();
         assert!(
@@ -304,6 +336,7 @@ fn get_node_by_qn_and_exact_file() {
             qn: "pkg.f".into(),
             file: Some("a.py".into()),
             kind: Some(Kind::Function),
+            line: None,
         };
         let p = query::get_node(&mut r, lookup).await.unwrap();
         assert_eq!(p.items.len(), 1);
@@ -312,12 +345,14 @@ fn get_node_by_qn_and_exact_file() {
             qn: "pkg.f".into(),
             file: Some("a.py".into()),
             kind: Some(Kind::Class),
+            line: None,
         };
         assert!(query::get_node(&mut r, none).await.unwrap().items.is_empty());
         let all = Lookup::Qn {
             qn: "pkg.f".into(),
             file: None,
             kind: None,
+            line: None,
         };
         let p = query::get_node(&mut r, all).await.unwrap();
         assert_eq!(p.items.len(), query::LIMIT_DEFAULT);
@@ -349,7 +384,7 @@ fn impact_follows_name_targeted_bases() {
             v.sort();
             v
         };
-        let one = query::impact(&mut r, &t.id, &[EdgeKind::Implements], true, Some(1))
+        let one = query::impact(&mut r, &t.id, &[EdgeKind::Implements], true, false, Some(1))
             .await
             .unwrap();
         assert_eq!(hits(one), [("s.Sqlite".to_owned(), 1)]);
@@ -358,16 +393,17 @@ fn impact_follows_name_targeted_bases() {
             &t.id,
             &[EdgeKind::Implements, EdgeKind::Inherits],
             true,
+            false,
             Some(1),
         )
         .await
         .unwrap();
         assert_eq!(hits(both), [("o.Other".to_owned(), 1), ("s.Sqlite".to_owned(), 1)]);
-        let proven = query::impact(&mut r, &t.id, &[EdgeKind::Implements], false, Some(1))
+        let proven = query::impact(&mut r, &t.id, &[EdgeKind::Implements], false, false, Some(1))
             .await
             .unwrap();
         assert!(proven.hits.is_empty());
-        let calls = query::impact(&mut r, &t.id, &[EdgeKind::Calls], true, Some(1))
+        let calls = query::impact(&mut r, &t.id, &[EdgeKind::Calls], true, false, Some(1))
             .await
             .unwrap();
         assert!(calls.hits.is_empty());
@@ -452,7 +488,7 @@ fn impact_follows_type_refs_by_name() {
         };
         // USAGE by name joins only for CALLS, USAGE, or every kind, so the
         // call-name hit `other` is not a type reference.
-        let typed = query::impact(&mut r, &t.id, &[EdgeKind::TypeRef], true, Some(1))
+        let typed = query::impact(&mut r, &t.id, &[EdgeKind::TypeRef], true, false, Some(1))
             .await
             .unwrap();
         assert_eq!(
@@ -460,19 +496,19 @@ fn impact_follows_type_refs_by_name() {
             [("r.GraphRepo.open".to_owned(), 1), ("u.run".to_owned(), 1)]
         );
         // No name kind requested: no name read (an empty list reads every kind).
-        let imports = query::impact(&mut r, &t.id, &[EdgeKind::Imports], true, Some(1))
+        let imports = query::impact(&mut r, &t.id, &[EdgeKind::Imports], true, false, Some(1))
             .await
             .unwrap();
         assert!(imports.hits.is_empty());
-        let proven = query::impact(&mut r, &t.id, &[EdgeKind::TypeRef], false, Some(1))
+        let proven = query::impact(&mut r, &t.id, &[EdgeKind::TypeRef], false, false, Some(1))
             .await
             .unwrap();
         assert!(proven.hits.is_empty());
-        let calls = query::impact(&mut r, &t.id, &[EdgeKind::Calls], true, Some(1))
+        let calls = query::impact(&mut r, &t.id, &[EdgeKind::Calls], true, false, Some(1))
             .await
             .unwrap();
         assert_eq!(hits(calls), [("o.other".to_owned(), 1)]);
-        let all = query::impact(&mut r, &t.id, &[], true, Some(1)).await.unwrap();
+        let all = query::impact(&mut r, &t.id, &[], true, false, Some(1)).await.unwrap();
         assert_eq!(hits(all).len(), 3);
     });
 }

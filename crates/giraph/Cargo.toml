@@ -8,6 +8,8 @@ rust-version.workspace = true
 [dependencies]
 gg-extract.workspace = true
 blake3.workspace = true
+# The line struct of findings.jsonl (add-work-memory D3).
+serde.workspace = true
 serde_json.workspace = true
 # Embedding model (add-embedding-store D14). Optional: `ort` downloads ONNX
 # Runtime at build time, so the default build stays offline. Pinned: its
@@ -24,16 +26,51 @@ ort = { version = "=2.0.0-rc.15", default-features = false, optional = true }
 # `libsqlite3-sys` gives `sqlite3_auto_extension`.
 sqlite-vec = { version = "0.1.6", optional = true }
 libsqlite3-sys = { version = "0.37", default-features = false, optional = true }
+# The `.giraphignore` parser (add-index-exclude-file D1). Pinned: the glob
+# semantics are engine behaviour, and a test pins `ignore` and `globset`
+# against Cargo.lock (`graph::domain::VERSION`).
+ignore = "=0.4.33"
 notify = "8.2.0"
-libc = "0.2.191"
 # Async index store and MCP server (add-mcp-query-server D15). Only `giraph mcp`
 # starts a runtime; hooks and the watcher stay synchronous.
-tokio = { version = "1.54", features = ["sync", "rt", "macros", "time", "io-util", "io-std"] }
+tokio = { version = "1.54", features = ["sync", "rt", "macros", "time", "io-util", "io-std", "net", "signal"] }
 tokio-stream = "0.1.19"
 # MCP server (add-mcp-query-server D12): the official Rust SDK, handler written by hand.
-rmcp = { version = "3.8", default-features = false, features = ["server"] }
+rmcp = { version = "3.8", default-features = false, features = ["server", "transport-streamable-http-server"] }
+# `giraph mcp --http` (add-http-mcp-transport D2): the listener and HTTP/1.1
+# framing in front of the rmcp Streamable HTTP service. The versions that
+# Cargo.lock already held.
+hyper = { version = "1.12", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1.5"
+bytes = "1.12"
+# The workspace file of `giraph mcp --workspace` (add-multi-repo-graph D2):
+# the parser only. Cargo.lock held it already through proc-macro-crate.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # SQLite index store (add-mcp-query-server D9); default, so `sqlite:` is the default store.
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"], optional = true }
+
+# The platform module (add-windows-target D1) is the only user of these.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Canonical paths without the verbatim prefix (D8).
+dunce = "1"
 
 # Test seams (GIRAPH_CRASH_AT, GIRAPH_WATCH_PAUSE_BEFORE_LOCK_MS,
 # GIRAPH_PAUSE_IN_WRITE_MS) are
@@ -57,6 +94,12 @@ giraph = { path = ".", features = ["test-seams"] }
 gg-toy-plugin.workspace = true
 proptest.workspace = true
 tempfile = "3"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # Postgres vector backend tests (add-embedding-store task 3.5): a
 # `pgvector/pgvector:pg17` container. Needs a Docker host.
 testcontainers-modules = { version = "0.15.0", features = ["postgres"] }
+
+# `--cfg wine` marks the Windows tests that fail only for a Wine defect
+# (add-windows-target D13).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(wine)"] }

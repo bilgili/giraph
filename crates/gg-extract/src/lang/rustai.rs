@@ -15,7 +15,7 @@ use crate::spec::LangSpec;
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_rustai)),
     hooks: &super::rust::HOOKS,
-    version: 3, // 2, 3: the Rust hooks changed (`rust-qualified-calls-and-impls`, `signature-type-edges`, `rust-method-chain-callees`)
+    version: 4, // 2, 3: the Rust hooks changed (`rust-qualified-calls-and-impls`, `signature-type-edges`, `rust-method-chain-callees`); 4: `row-fixes-from-probe`
     ..crate::rows_first_party::RUSTAI
 };
 

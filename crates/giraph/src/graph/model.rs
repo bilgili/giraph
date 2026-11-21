@@ -123,6 +123,13 @@ impl Node {
         }
     }
 
+    /// The name of the language row of the path (query-answer-economy D7),
+    /// or `""` when no row claims it. Derived from the path, so it is not
+    /// part of the graph format; the index stores keep it per row.
+    pub fn lang(&self) -> &'static str {
+        gg_extract::registry().for_path(&self.file).map_or("", |p| p.name())
+    }
+
     /// The Module node of the file itself (file-graph-outline D2): the
     /// extractor names it by its path. A namespace Module has another name.
     pub fn is_file_module(&self) -> bool {
@@ -150,25 +157,33 @@ impl Node {
 /// the derived `Ord` is the canonical byte order (D3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EdgeKind {
+    Annotates,
     Calls,
     Contains,
     Defines,
+    DependsOn,
     Implements,
     Imports,
     Inherits,
+    Reads,
+    References,
     RenamedFrom,
     TypeRef,
     Usage,
 }
 
 impl EdgeKind {
-    pub const ALL: [EdgeKind; 9] = [
+    pub const ALL: [EdgeKind; 13] = [
+        EdgeKind::Annotates,
         EdgeKind::Calls,
         EdgeKind::Contains,
         EdgeKind::Defines,
+        EdgeKind::DependsOn,
         EdgeKind::Implements,
         EdgeKind::Imports,
         EdgeKind::Inherits,
+        EdgeKind::Reads,
+        EdgeKind::References,
         EdgeKind::RenamedFrom,
         EdgeKind::TypeRef,
         EdgeKind::Usage,
@@ -176,12 +191,16 @@ impl EdgeKind {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            EdgeKind::Annotates => "ANNOTATES",
             EdgeKind::Calls => "CALLS",
             EdgeKind::Contains => "CONTAINS",
             EdgeKind::Defines => "DEFINES",
+            EdgeKind::DependsOn => "DEPENDS_ON",
             EdgeKind::Implements => "IMPLEMENTS",
             EdgeKind::Imports => "IMPORTS",
             EdgeKind::Inherits => "INHERITS",
+            EdgeKind::Reads => "READS",
+            EdgeKind::References => "REFERENCES",
             EdgeKind::RenamedFrom => "RENAMED_FROM",
             EdgeKind::TypeRef => "TYPE_REF",
             EdgeKind::Usage => "USAGE",

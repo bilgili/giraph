@@ -18,6 +18,17 @@ pub(crate) fn node_text(node: Node, src: &[u8]) -> String {
     String::from_utf8_lossy(&src[s..e]).into_owned()
 }
 
+/// The depth of a node in its tree, the root at 0: the `depth` that the
+/// unified walk gives the node (`Walk::frame_qn`).
+pub(crate) fn node_depth(mut node: Node) -> u32 {
+    let mut d = 0;
+    while let Some(p) = node.parent() {
+        d += 1;
+        node = p;
+    }
+    d
+}
+
 /// `build_file_variant` (helpers.c:1700): `Dockerfile.x` keeps its suffix.
 fn build_file_variant(path: &str) -> bool {
     let base = path.rsplit('/').next().unwrap_or(path);

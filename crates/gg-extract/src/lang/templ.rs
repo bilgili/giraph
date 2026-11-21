@@ -7,12 +7,13 @@
 //! (extract_defs.c:8189), the keyword table of the default branch
 //! (helpers.c:117), and the spec-driven imports (extract_imports.c:3995).
 
-use super::b4_common::{receiver_method, type_spec_label};
+use super::b4_common::{method_scope_qn, receiver_method, type_spec_label};
 use crate::spec::{LangHooks, LangSpec};
 
 pub(super) static HOOKS: LangHooks = LangHooks {
     no_module_variables: true, // no module-parent table: helpers.c:1556
     func_def: Some(receiver_method),
+    func_qn: Some(method_scope_qn),
     class_label: Some(type_spec_label),
     ..LangHooks::NONE
 };
@@ -20,7 +21,9 @@ pub(super) static HOOKS: LangHooks = LangHooks {
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| vendored!(tree_sitter_templ)),
     hooks: &HOOKS,
-    version: 2, // the output changed from the generic table path (D3)
+    // 2: the output changed from the generic table path (D3); 3: the QN of a method holds its
+    // receiver type (`node-key-collisions` D1).
+    version: 3,
     ..crate::rows::TEMPL
 };
 

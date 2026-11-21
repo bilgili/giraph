@@ -8,7 +8,10 @@
 //!   ([`state::dir`]), prints one stderr line, and exits 0.
 //! - [`worker`] turns hook argv and stdin (inherited) into targets and calls
 //!   `sync::run`, queues the created graph commits for embedding
-//!   ([`embed::enqueue`], add-embedding-store D6), then runs `gc --auto`. The
+//!   ([`embed::enqueue`], add-embedding-store D6), appends the document
+//!   trigger ([`docs::enqueue`], add-document-ingest D7), then runs `gc
+//!   --auto`. A gone `giraph.graphRepo` (`Synced::KeyGone`) skips both
+//!   appends. The
 //!   append comes first, so a slow `gc` cannot cost a queue line. Failure policy: catch every error and panic, append it to
 //!   `hook.log`, print one stderr line, exit 0. A source without
 //!   `giraph.graphRepo`, or a graph path without the marker, is a silent
@@ -20,12 +23,12 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::sync::{Arc, Mutex};
 
-use crate::embed;
 use crate::repo::read::source_head;
 use crate::repo::{GraphRepo, marker, toplevel, valid_sha};
 use crate::state;
 use crate::supervise::{self, Outcome};
 use crate::sync;
+use crate::{docs, embed};
 
 fn sha(s: &str) -> sync::Result<String> {
     if valid_sha(s) {
@@ -55,6 +58,16 @@ fn targets(name: &str, args: &[String], repo: &GraphRepo) -> sync::Result<Vec<St
         "post-checkout" if arg(2) == "1" => Ok(vec![sha(arg(1))?]),
         "post-checkout" => Ok(Vec::new()),
         _ => Err(format!("unknown hook {name:?}").into()),
+    }
+}
+
+/// Whether a run of hook `name` appends the document trigger
+/// (add-document-ingest D7): every commit hook, and `post-checkout` only
+/// for a branch checkout.
+fn doc_trigger(name: &str, args: &[String]) -> bool {
+    match name {
+        "post-checkout" => args.get(2).is_some_and(|f| f == "1"),
+        _ => true,
     }
 }
 
@@ -123,10 +136,18 @@ pub fn worker(cwd: &Path, args: &[String]) -> ExitCode {
         let t = targets(name, &args[1..], &repo)?;
         let mut created = Vec::new();
         let res = sync::run(&repo, &t, name == "post-checkout", &mut created);
+        if matches!(res, Ok(sync::Synced::KeyGone)) {
+            return Ok(());
+        }
         for e in embed::enqueue(&repo, &top, &created) {
             log(&top, name, &e);
         }
-        res?;
+        if doc_trigger(name, &args[1..])
+            && let Some(e) = docs::enqueue(&repo, &top)
+        {
+            log(&top, name, &e);
+        }
+        res?.done()?;
         repo.gc_auto();
         Ok(())
     }));

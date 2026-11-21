@@ -49,35 +49,61 @@ enum Op {
     Write(usize, usize),
     Delete(usize),
     Rename(usize, usize),
+    /// Writes `.giraphignore` from `IGNORES`.
+    Ignore(usize),
 }
+
+/// `.giraphignore` bodies that move `PATHS` in and out of the domain.
+const IGNORES: &[&str] = &["", "pkg/", "pkg/*\n!pkg/c.py", "x/", "*.ts"];
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        (0..PATHS.len(), 0..BODIES.len()).prop_map(|(p, b)| Op::Write(p, b)),
-        (0..PATHS.len()).prop_map(Op::Delete),
-        (0..PATHS.len(), 0..PATHS.len()).prop_map(|(a, b)| Op::Rename(a, b)),
+        3 => op_in(PATHS.len(), BODIES.len()),
+        1 => (0..IGNORES.len()).prop_map(Op::Ignore),
+    ]
+}
+
+/// An operation over `paths` paths and `bodies` bodies.
+fn op_in(paths: usize, bodies: usize) -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (0..paths, 0..bodies).prop_map(|(p, b)| Op::Write(p, b)),
+        (0..paths).prop_map(Op::Delete),
+        (0..paths, 0..paths).prop_map(|(a, b)| Op::Rename(a, b)),
     ]
 }
 
 /// Applies `ops`; returns the renames that survive (old absent, new present).
 fn step(tree: &mut BTreeMap<String, Vec<u8>>, ops: &[Op]) -> BTreeMap<String, String> {
+    step_in(tree, ops, PATHS, BODIES)
+}
+
+/// `step` over another set of paths and bodies.
+fn step_in(
+    tree: &mut BTreeMap<String, Vec<u8>>,
+    ops: &[Op],
+    paths: &[&str],
+    bodies: &[&str],
+) -> BTreeMap<String, String> {
     let before = tree.clone();
     let mut renames = BTreeMap::new();
     for o in ops {
         match *o {
             Op::Write(p, b) => {
-                tree.insert(PATHS[p].into(), BODIES[b].into());
+                tree.insert(paths[p].into(), bodies[b].into());
             }
             Op::Delete(p) => {
-                tree.remove(PATHS[p]);
+                tree.remove(paths[p]);
             }
             Op::Rename(a, b) if a != b => {
-                if let Some(v) = tree.remove(PATHS[a]) {
-                    tree.insert(PATHS[b].into(), v);
-                    renames.insert(PATHS[a].to_string(), PATHS[b].to_string());
+                if let Some(v) = tree.remove(paths[a]) {
+                    tree.insert(paths[b].into(), v);
+                    renames.insert(paths[a].to_string(), paths[b].to_string());
                 }
             }
             Op::Rename(..) => {}
+            Op::Ignore(i) => {
+                tree.insert(super::domain::EXCLUDE_FILE.into(), IGNORES[i].into());
+            }
         }
     }
     renames.retain(|o, n| {
@@ -439,6 +465,84 @@ fn adding_a_file_at_an_absent_probe_reresolves_the_importer() {
     assert!(has(&f.graph, EdgeKind::Calls, "a.py:a.main", "c.py:c.f"));
 }
 
+/// `slang-first-class` scenario "Slang nearer module wins": the nearer module
+/// wins, and a delete of it (or an add, the reverse step) re-resolves the
+/// importer; `fold_step` checks fold = full index at each commit.
+#[test]
+fn slang_nearer_module_wins_and_its_delete_reresolves_the_importer() {
+    let near = tree(&[
+        ("s/cam/p.slang", "import common;\nfloat main() { return f(); }\n"),
+        ("s/cam/common.slang", "float f() { return 1.0; }\n"),
+        ("s/common.slang", "float f() { return 2.0; }\n"),
+    ]);
+    let main = "s/cam/p.slang:s.cam.p.main";
+    let g = build(&MemTree(near.clone())).unwrap();
+    assert!(
+        has(
+            &g,
+            EdgeKind::Imports,
+            "s/cam/p.slang:s.cam.p",
+            "s/cam/common.slang:s.cam.common"
+        ),
+        "{:?}",
+        edges(&g)
+    );
+    assert!(has(&g, EdgeKind::Calls, main, "s/cam/common.slang:s.cam.common.f"));
+    let mut far = near.clone();
+    far.remove("s/cam/common.slang");
+    let f = fold_step(&near, &far);
+    assert!(has(
+        &f.graph,
+        EdgeKind::Imports,
+        "s/cam/p.slang:s.cam.p",
+        "s/common.slang:s.common"
+    ));
+    assert!(has(&f.graph, EdgeKind::Calls, main, "s/common.slang:s.common.f"));
+    let f = fold_step(&far, &near);
+    assert!(has(
+        &f.graph,
+        EdgeKind::Calls,
+        main,
+        "s/cam/common.slang:s.cam.common.f"
+    ));
+}
+
+/// `slang-member-lookup` task 3.3 (design D7): a call in a method proves an
+/// imported free function; a new nearer module for an import of the file of
+/// a base adds a base member of the same name, so the call gives USAGE. The
+/// base file `s/b.slang` is in another directory than the caller (task 5.7),
+/// so the new path `s/c.slang` is a probe of the base file's directory only;
+/// the importer is re-resolved through it. `fold_step` checks fold = full
+/// index at each commit.
+#[test]
+fn slang_nearer_module_of_a_base_file_reresolves_the_method_call() {
+    let old = tree(&[
+        (
+            "s/cam/p.slang",
+            "import b;\nimport h;\nstruct S : B { float eval() { return helper(); } };\n",
+        ),
+        ("s/b.slang", "import c;\nstruct B : C {};\n"),
+        ("c.slang", "struct C {};\n"),
+        ("s/cam/h.slang", "float helper() { return 1.0; }\n"),
+    ]);
+    let eval = "s/cam/p.slang:s.cam.p.S.eval";
+    let helper = "s/cam/h.slang:s.cam.h.helper";
+    let g = build(&MemTree(old.clone())).unwrap();
+    assert!(has(&g, EdgeKind::Calls, eval, helper), "{:?}", edges(&g));
+    assert!(dep(&g, "s/cam/p.slang", "s/c.slang"), "the absent nearer probe of b");
+    assert!(!dep(&g, "s/cam/p.slang", "s/cam/c.slang"), "p itself does not import c");
+    let mut new = old.clone();
+    new.insert(
+        "s/c.slang".into(),
+        b"struct C { float helper() { return 2.0; } };\n".to_vec(),
+    );
+    let f = fold_step(&old, &new);
+    assert!(has(&f.graph, EdgeKind::Usage, eval, "name:helper"));
+    assert!(!has(&f.graph, EdgeKind::Calls, eval, helper));
+    let f = fold_step(&new, &old);
+    assert!(has(&f.graph, EdgeKind::Calls, eval, helper));
+}
+
 #[test]
 fn ac16_rename_in_dependency_replaces_calls_with_usage() {
     let old = tree(&[
@@ -465,4 +569,272 @@ fn ac16_rename_in_dependency_replaces_calls_with_usage() {
     );
     let f = fold_step(&old, &new);
     assert!(has(&f.graph, EdgeKind::Usage, "a.py:a.main", "name:f"));
+}
+
+/// The JS-family proof rules (`javascript-resolver` D8, D9 and the re-review)
+/// keep "fold equals full index".
+#[path = "incremental_js_tests.rs"]
+mod js;
+
+// ---- `add-schema-and-package-nodes` D5: the package rule ----
+
+const APP: &str = "[package]\nname = \"app\"\n[dependencies]\ncore = { path = \"../core\" }\nserde = \"1\"\n";
+const CORE: &str = "[package]\nname = \"core\"\n";
+
+#[test]
+fn fold_after_a_new_dependency() {
+    let old = tree(&[
+        (
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\n[dependencies]\nserde = \"1\"\n",
+        ),
+        ("core/Cargo.toml", CORE),
+    ]);
+    let new = tree(&[("app/Cargo.toml", APP), ("core/Cargo.toml", CORE)]);
+    let f = fold_step(&old, &new);
+    assert!(has(
+        &f.graph,
+        EdgeKind::DependsOn,
+        "app/Cargo.toml:app",
+        "core/Cargo.toml:core"
+    ));
+    assert!(has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:serde"));
+}
+
+#[test]
+fn fold_after_a_new_workspace_package() {
+    let old = tree(&[("app/Cargo.toml", APP)]);
+    let new = tree(&[("app/Cargo.toml", APP), ("core/Cargo.toml", CORE)]);
+    let mut f = fold([&decode(&encode(&root_delta(&MemTree(old.clone()), &sha(0)).unwrap())).unwrap()]).unwrap();
+    assert!(has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:core"));
+    advance(&mut f, 1, &old, &new, BTreeMap::new());
+    assert!(has(
+        &f.graph,
+        EdgeKind::DependsOn,
+        "app/Cargo.toml:app",
+        "core/Cargo.toml:core"
+    ));
+    assert!(!has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:core"));
+    // The delete turns the edge back into a name target.
+    advance(&mut f, 2, &new, &old, BTreeMap::new());
+    assert!(has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:core"));
+}
+
+const MANIFEST_PATHS: &[&str] = &[
+    "Cargo.toml",
+    "a/Cargo.toml",
+    "b/Cargo.toml",
+    "c/package.json",
+    "d/package.json",
+    "a/x.py",
+    "p/pyproject.toml",
+    "q/pyproject.toml",
+    "m/pom.xml",
+    "n/pom.xml",
+];
+const MANIFEST_BODIES: &[&str] = &[
+    "[package]\nname = \"core\"\n",
+    "[package]\nname = \"app\"\n[dependencies]\ncore = \"1\"\napp = \"1\"\n",
+    "[workspace]\nmembers = [\"a\"]\n",
+    "{\"name\": \"core\", \"dependencies\": {\"core\": \"1\", \"web\": \"1\"}}",
+    "{\"name\": \"web\", \"devDependencies\": {\"core\": \"1\"}}",
+    "def f():\n    pass\n",
+    // Two spellings of one PEP 503 key, across files.
+    "[project]\nname = \"Foo_Bar\"\ndependencies = [\"foo.bar\", \"svc\"]\n",
+    "[project]\nname = \"svc\"\ndependencies = [\"foo-bar>=1\"]\n",
+    // Maven siblings: `g:app` depends on `g:core`.
+    "<project><groupId>g</groupId><artifactId>core</artifactId></project>",
+    "<project><groupId>g</groupId><artifactId>app</artifactId><dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>core</artifactId></dependency></dependencies></project>",
+];
+
+/// A manifest that grows past the size cap (`skipped:size`) leaves the
+/// package lookup: its dependents turn into name targets, in the fold and in
+/// the full index alike, and back when it shrinks.
+#[test]
+fn fold_after_a_manifest_crosses_the_size_cap() {
+    let big = format!("{CORE}#{}\n", "x".repeat(super::build::MAX_FILE_BYTES));
+    let small = tree(&[("app/Cargo.toml", APP), ("core/Cargo.toml", CORE)]);
+    let large = tree(&[("app/Cargo.toml", APP), ("core/Cargo.toml", big.as_str())]);
+    let mut f = fold([&decode(&encode(&root_delta(&MemTree(small.clone()), &sha(0)).unwrap())).unwrap()]).unwrap();
+    assert!(has(
+        &f.graph,
+        EdgeKind::DependsOn,
+        "app/Cargo.toml:app",
+        "core/Cargo.toml:core"
+    ));
+    advance(&mut f, 1, &small, &large, BTreeMap::new());
+    assert!(has(&f.graph, EdgeKind::DependsOn, "app/Cargo.toml:app", "name:core"));
+    advance(&mut f, 2, &large, &small, BTreeMap::new());
+    assert!(has(
+        &f.graph,
+        EdgeKind::DependsOn,
+        "app/Cargo.toml:app",
+        "core/Cargo.toml:core"
+    ));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// The package rule as a property: manifests that appear, change their
+    /// name, and disappear keep the fold equal to the full index.
+    #[test]
+    fn manifest_fold_equals_index(
+        init in prop::collection::vec(op_in(MANIFEST_PATHS.len(), MANIFEST_BODIES.len()), 0..6),
+        commits in prop::collection::vec(prop::collection::vec(op_in(MANIFEST_PATHS.len(), MANIFEST_BODIES.len()), 1..3), 1..6),
+    ) {
+        let mut tree = BTreeMap::new();
+        step_in(&mut tree, &init, MANIFEST_PATHS, MANIFEST_BODIES);
+        let root = root_delta(&MemTree(tree.clone()), &sha(0)).unwrap();
+        let mut f = fold([&decode(&encode(&root)).unwrap()]).unwrap();
+        for (i, ops) in commits.iter().enumerate() {
+            let old = tree.clone();
+            let renames = step_in(&mut tree, ops, MANIFEST_PATHS, MANIFEST_BODIES);
+            advance(&mut f, i + 1, &old, &tree, renames);
+        }
+    }
+}
+
+// ---- add-index-exclude-file: the exclude file and the domain diff ----
+
+/// Files under `dir` with a node in `g`.
+fn under(g: &Graph, dir: &str) -> usize {
+    g.nodes.values().filter(|n| n.file.starts_with(dir)).count()
+}
+
+#[test]
+fn commit_that_only_edits_the_exclude_file() {
+    let base = tree(&[
+        (".giraphignore", "# none\n"),
+        ("src/app.py", "def main():\n    pass\n"),
+        ("tests/t.py", "def test():\n    pass\n"),
+        ("tests/sub/u.py", "x = 1\n"),
+    ]);
+    let mut excl = base.clone();
+    excl.insert(".giraphignore".into(), b"# none\ntests/\n".to_vec());
+    // `advance` asserts fold == full index after the step.
+    let mut f = fold_step(&base, &excl);
+    assert_eq!(under(&f.graph, "tests/"), 0, "{:?}", f.graph.nodes);
+    assert!(
+        !f.graph
+            .nodes
+            .values()
+            .any(|n| n.kind == gg_extract::Kind::Folder && n.file.starts_with("tests"))
+    );
+    assert!(under(&f.graph, "src/") > 0);
+    // Removing the line again adds the nodes back.
+    advance(&mut f, 2, &excl, &base, BTreeMap::new());
+    assert!(under(&f.graph, "tests/sub/") > 0);
+    assert_eq!(f.graph, build(&MemTree(base)).unwrap());
+}
+
+#[test]
+fn excluded_import_target_becomes_a_name_edge() {
+    let base = tree(&[
+        ("app.py", "import lib.util\n"),
+        ("lib/__init__.py", ""),
+        ("lib/util.py", "def f():\n    pass\n"),
+    ]);
+    let g = build(&MemTree(base.clone())).unwrap();
+    assert!(
+        has(&g, EdgeKind::Imports, "app.py:app", "lib/util.py:lib.util"),
+        "{:?}",
+        edges(&g)
+    );
+    let mut excl = base.clone();
+    excl.insert(".giraphignore".into(), b"lib/\n".to_vec());
+    let f = fold_step(&base, &excl);
+    assert!(
+        has(&f.graph, EdgeKind::Imports, "app.py:app", "name:lib.util"),
+        "{:?}",
+        edges(&f.graph)
+    );
+    // D4 precondition (a): a probe of a path outside the domain is a dep,
+    // so re-including `lib/` re-resolves `app.py`.
+    assert!(dep(&f.graph, "app.py", "lib/util.py"), "{:?}", f.graph.deps);
+    let mut f = f;
+    advance(&mut f, 2, &excl, &base, BTreeMap::new());
+    assert!(has(&f.graph, EdgeKind::Imports, "app.py:app", "lib/util.py:lib.util"));
+}
+
+#[test]
+fn excluded_manifest_turns_depends_on_into_a_name() {
+    let base = tree(&[
+        (
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\n[dependencies]\ncore = \"1\"\n",
+        ),
+        ("core/Cargo.toml", "[package]\nname = \"core\"\n"),
+    ]);
+    let depends = |g: &Graph| {
+        edges(g)
+            .into_iter()
+            .filter(|e| e.0 == EdgeKind::DependsOn)
+            .map(|e| e.2)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        depends(&build(&MemTree(base.clone())).unwrap()),
+        ["core/Cargo.toml:core"]
+    );
+    let mut excl = base.clone();
+    excl.insert(".giraphignore".into(), b"core/\n".to_vec());
+    let f = fold_step(&base, &excl);
+    assert_eq!(depends(&f.graph), ["name:core"]);
+}
+
+#[test]
+fn invalid_line_logs_once_per_incremental_call() {
+    let t = tree(&[(".giraphignore", "q\\\n"), ("a.py", "x = 1\n")]);
+    let mut f = fold([&root_delta(&MemTree(t.clone()), &sha(0)).unwrap()]).unwrap();
+    f.fingerprint = [0xee; 16];
+    let before = super::domain::logged();
+    // The fingerprint rule builds everything: still one read of the file.
+    incremental(&f, fingerprint(), &Changes::default(), &MemTree(t)).unwrap();
+    assert_eq!(super::domain::logged() - before, 1);
+}
+
+/// `add-rationale-and-section-nodes` spec "Fold after an edit of a comment":
+/// a commit adds a `NOTE:` comment to a function.
+#[test]
+fn fold_after_a_new_note_comment() {
+    let old = tree(&[("a.rs", "fn f() {\n    g();\n}\n")]);
+    let new = tree(&[("a.rs", "fn f() {\n    // NOTE: g is idempotent\n    g();\n}\n")]);
+    let f = fold_step(&old, &new);
+    assert!(has(&f.graph, EdgeKind::Annotates, "a.rs:a.f.NOTE", "a.rs:a.f"));
+}
+
+/// A line inserted above two `SAFETY` notes of one function shifts their
+/// spans and keeps their ordinals; the fold equals the full index.
+#[test]
+fn fold_after_a_line_above_two_notes() {
+    let body = "fn f() {\n    // SAFETY: a\n    g();\n    // SAFETY: b\n    h();\n}\n";
+    let old = tree(&[("a.rs", body)]);
+    let new = tree(&[("a.rs", &format!("use std::io;\n{body}"))]);
+    let f = fold_step(&old, &new);
+    let spans: BTreeSet<(String, [u32; 2])> = f
+        .graph
+        .nodes
+        .values()
+        .filter(|n| n.kind == gg_extract::Kind::Note)
+        .map(|n| (n.sig.clone(), n.span))
+        .collect();
+    assert_eq!(
+        spans,
+        BTreeSet::from([(String::new(), [3, 3]), ("#2".to_owned(), [5, 5])])
+    );
+}
+
+/// A section edit and a new sub-heading; the fold equals the full index.
+#[test]
+fn fold_after_a_new_sub_heading() {
+    let old = tree(&[("README.md", "# A\n\ntext\n")]);
+    let new = tree(&[("README.md", "# A\n\ntext\n\n## B\n\nmore\n")]);
+    let f = fold_step(&old, &new);
+    assert!(has(
+        &f.graph,
+        EdgeKind::Contains,
+        "README.md:README.A",
+        "README.md:README.A.B"
+    ));
 }

@@ -123,11 +123,12 @@ fn measure_tools_on_100k_nodes() {
                     ($r:expr) => {{
                         let mut r = $r;
                         let t = Instant::now();
-                        let p = query::search_nodes(&mut r, "f3", Field::Qn, Match::Substring, vec![], None, Some(50)).await.unwrap();
+                        let s = query::Search { text: "f3".into(), field: Field::Qn, mode: Match::Substring, kinds: vec![], file_prefix: None, include_data: true, limit: Some(50) };
+                        let (p, _) = query::search_nodes(&mut r, &s).await.unwrap();
                         search.push(t.elapsed());
                         assert_eq!(p.items.len(), 50);
                         let t = Instant::now();
-                        query::callers(&mut r, &hub, true, Some(50)).await.unwrap();
+                        query::callers(&mut r, &hub, true, false, Some(50)).await.unwrap();
                         callers.push(t.elapsed());
                     }};
                 }
@@ -243,7 +244,7 @@ fn measure_impact_1000_on_sqlite() {
         for _ in 0..5 {
             let mut r = sql.read(&slot()).await.unwrap();
             let t = Instant::now();
-            let i = query::impact(&mut r, &root.id, &query::IMPACT_KINDS, false, Some(3))
+            let i = query::impact(&mut r, &root.id, &query::IMPACT_KINDS, false, false, Some(3))
                 .await
                 .unwrap();
             runs.push(t.elapsed());

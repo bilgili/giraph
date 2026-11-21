@@ -2,6 +2,7 @@
 //! cycle (tasks 5.3, 5.4), the embed command (task 4.2), and the watcher
 //! drain loop (task 6.2). Every source uses the test model `test:8` (design
 //! note I4). A store is "down" when its `sqlite:` file cannot be created.
+#![cfg(unix)]
 #![cfg(feature = "embed")]
 
 mod common;
@@ -399,19 +400,89 @@ fn mcp_call(
     tool: &str,
     args: serde_json::Value,
 ) -> (Vec<String>, Result<serde_json::Value, String>) {
+    let (names, mut r) = mcp_calls(src, vectors, &[(tool, args)]);
+    (names, r.remove(0))
+}
+
+/// The calls in order on one server, so a later call sees a loaded model.
+fn mcp_calls(
+    src: &Path,
+    vectors: Option<&str>,
+    calls: &[(&str, serde_json::Value)],
+) -> (Vec<String>, Vec<Result<serde_json::Value, String>>) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     rt.block_on(async {
         let repo = giraph::repo::marker::open(src).unwrap().unwrap();
-        let s = giraph::serve::Server::open_flags(repo, Some("memory:"), vectors, None)
+        let s = giraph::serve::Server::open_flags(repo, Some("memory:"), vectors, None, giraph::serve::Writes::No)
             .await
             .unwrap();
         let names = s.tools().iter().map(|(n, _, _)| (*n).to_owned()).collect();
-        let r = s.call(tool, args.as_object().unwrap()).await.map_err(|e| e.0);
-        (names, r)
+        let mut out = Vec::new();
+        for (tool, args) in calls {
+            out.push(s.call(tool, args.as_object().unwrap()).await.map_err(|e| e.0));
+        }
+        (names, out)
     })
+}
+
+/// add-ranked-query D8: a semantic error does not fail `query`; a cold
+/// semantic tool adds no seed and is not waited on; a loaded tool adds its
+/// hits as seeds, with score 1 when no lexical seed exists.
+#[test]
+fn mcp_query_meaning_seeds() {
+    let e = Env::new();
+    let (src, _) = source(&e, None);
+    write(
+        &src,
+        "a.py",
+        "def f():\n    return 1\n\ndef parse_config():\n    return 2\n",
+    );
+    e.commit(&src, "two");
+    let q = serde_json::json!({"question": "parse config"});
+    let (_, r) = mcp_call(&src, Some(DOWN), "query", q);
+    let v = r.unwrap();
+    assert_eq!(
+        v["nodes"][v["seeds"][0][0].as_u64().unwrap() as usize]["name"],
+        "parse_config",
+        "{v}"
+    );
+
+    assert!(embed(&e, &src, &["--vectors", "sqlite:"]).0);
+    let q = serde_json::json!({"question": "zebra quokka"});
+    let (_, r) = mcp_calls(
+        &src,
+        UP,
+        &[
+            ("query", q.clone()),
+            ("semantic_search", serde_json::json!({"text": "zebra quokka", "k": 3})),
+            ("query", q),
+        ],
+    );
+    let cold = r[0].clone().unwrap();
+    assert_eq!(cold["seeds"], serde_json::json!([]), "{cold}");
+    let hits: std::collections::BTreeSet<String> = r[1].clone().unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["node"]["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!hits.is_empty());
+    let v = r[2].clone().unwrap();
+    let seeds = v["seeds"].as_array().unwrap();
+    let ids: std::collections::BTreeSet<String> = seeds
+        .iter()
+        .map(|s| {
+            assert_eq!(s[1], 1, "{v}");
+            v["nodes"][s[0].as_u64().unwrap() as usize]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(ids, hits, "{v}");
 }
 
 /// Task 7.3 (tests of 7.4): the MCP tool is absent with no URL; with one it

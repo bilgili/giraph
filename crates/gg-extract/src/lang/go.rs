@@ -13,7 +13,7 @@
 
 use tree_sitter::Node;
 
-use super::b4_common::{receiver_method, type_spec_label};
+use super::b4_common::{method_scope_qn, receiver_method, type_spec_label};
 use crate::ExtractCtx;
 use crate::defs::push_var_def;
 use crate::helpers::{node_text, path_last};
@@ -74,6 +74,7 @@ pub(super) static HOOKS: LangHooks = LangHooks {
     exported: Some(exported),
     keywords: GO_KEYWORDS,
     func_def: Some(receiver_method),
+    func_qn: Some(method_scope_qn),
     class_label: Some(type_spec_label),
     vars: Some(vars),
     import: Some(imports),
@@ -85,7 +86,9 @@ pub(super) static HOOKS: LangHooks = LangHooks {
 pub static SPEC: LangSpec = LangSpec {
     grammar: Some(|| tree_sitter_go::LANGUAGE.into()),
     hooks: &HOOKS,
-    version: 2, // the output changed from the generic table path (D3)
+    // 2: the output changed from the generic table path (D3); 3: the QN of a method holds its
+    // receiver type (`node-key-collisions` D1).
+    version: 3,
     ..crate::rows::GO
 };
 
@@ -202,5 +205,36 @@ fn usage_site<'t>(node: Node<'t>, ancestors: &[Node<'t>]) -> bool {
         }),
         "identifier" => is_direct_argument_value(node, ancestors) || paren_wrapped_direct_argument(node, ancestors),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `node-key-collisions` D1: `extract_func_def` returns the QN after the
+    /// `func_def` hook rewrote it, not the flat `<scope>.<name>`.
+    #[test]
+    fn extract_func_def_returns_the_hooked_qn() {
+        let src = b"package util\n\nfunc (w *Widget) Bump() int { return 1 }\n";
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&(super::SPEC.grammar.unwrap())()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        let qn = crate::QnCtx { project: "" };
+        let root = tree.root_node();
+        let mut ctx = crate::ExtractCtx::new(
+            src,
+            "util/util.go",
+            &qn,
+            &super::SPEC,
+            root,
+            crate::FileFacts::default(),
+        );
+        let m = root
+            .named_child(1)
+            .filter(|m| m.kind() == "method_declaration")
+            .unwrap();
+        assert_eq!(
+            crate::defs::extract_func_def(&mut ctx, m).as_deref(),
+            Some("util.Widget.Bump")
+        );
     }
 }

@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-11-21
+
+### Changed
+
+- Replace the host names, the network address, and the runner names in the documentation and in the changelog links with placeholders. The code and the behavior do not change.
+
 ## [2.0.0] - 2026-11-18
 
 ### Added
@@ -339,7 +345,8 @@ This is the first release.
 - Publish packages for Linux x86_64 and macOS Apple silicon. They have the default features only.
 - Add the README, `docs/mcp-server.md`, `docs/embedding-store.md`, and `docs/release.md`.
 
-[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v2.0.0...main
+[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v2.0.1...main
+[2.0.1]: https://gitlab.example.com/root/giraph/-/tags/v2.0.1
 [2.0.0]: https://gitlab.example.com/root/giraph/-/tags/v2.0.0
 [1.0.1]: https://gitlab.example.com/root/giraph/-/tags/v1.0.1
 [1.0.0]: https://gitlab.example.com/root/giraph/-/tags/v1.0.0

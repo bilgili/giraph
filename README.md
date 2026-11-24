@@ -116,9 +116,55 @@ Always use `--default-index` for this registry. Never use `--index`. Never run a
 
 Run `giraph install`, `giraph init`, and `giraph watch` only from a `uv tool install`. The git hooks keep the path of the binary. A `uvx` path lives in the uv cache, and `uv cache prune` deletes it.
 
+### From GitHub
+
+The repository `bilgili/giraph` on GitHub is private. It holds the branch `main` and the release tags. The release page holds the wheels, the archives, and the checksum files of version 2.0.1. GitHub has no PyPI registry for a private repository, so you download the wheel and install the file with uv.
+
+You need these items:
+
+- uv (the Python package manager).
+- `gh` (the GitHub command-line tool), signed in with `gh auth login`. The account must have read access to the repository.
+
+Pick the pattern for your system:
+
+| System | Pattern for the wheel |
+|---|---|
+| Linux x86_64 | `*manylinux_2_39_x86_64.whl` |
+| macOS on Apple silicon | `*macosx_14_0_arm64.whl` |
+| Windows x86_64 | `*win_amd64.whl` |
+
+On Linux or macOS, run these commands:
+
+```sh
+gh release download v2.0.1 --repo bilgili/giraph --pattern '<pattern>' --pattern SHA256SUMS-wheels --dir giraph-dl
+cd giraph-dl
+grep "$(ls *.whl)" SHA256SUMS-wheels | shasum -a 256 -c
+uv tool install ./giraph-*.whl
+uv tool update-shell
+```
+
+On Windows, run these commands in PowerShell:
+
+```powershell
+gh release download v2.0.1 --repo bilgili/giraph --pattern '*win_amd64.whl' --pattern SHA256SUMS-wheels --dir giraph-dl
+cd giraph-dl
+Get-FileHash -Algorithm SHA256 giraph-*.whl
+Select-String win_amd64 SHA256SUMS-wheels
+uv tool install (Get-Item giraph-*.whl).FullName
+uv tool update-shell
+```
+
+On Windows, compare the two checksums by eye. They must be equal. The Windows limits of the section "With uv" apply here too.
+
+- Check the install: `giraph --version`.
+- Upgrade: download the wheel of the new release, then run `uv tool install --force <wheel>`. `uv tool upgrade` does not work for a wheel file. On Windows, stop `giraph watch` and the query server first.
+- Remove: `uv tool uninstall giraph`.
+
+The archives of the GitHub release are the same files as the archives of the section "From a release package". The checksum file for them is `SHA256SUMS`.
+
 ### From a release package
 
-1. Download the archive for your system from the release page of the project `root/giraph` on `gitlab.example.com`. The archive name is `giraph-<version>-<target>.tar.gz`.
+1. Download the archive for your system from the release page of the project `root/giraph` on `gitlab.example.com`, or from the release page of `bilgili/giraph` on GitHub. The archive name is `giraph-<version>-<target>.tar.gz`.
 2. Check the file: `sha256sum -c --ignore-missing SHA256SUMS`.
 3. Extract it: `tar -xzf giraph-<version>-<target>.tar.gz`.
 4. Put the `giraph` file in a directory on your `PATH`.
@@ -143,6 +189,8 @@ git clone --recurse-submodules <repository-url> giraph
 cd giraph
 cargo build --release
 ```
+
+To clone from GitHub, use `https://github.com/bilgili/giraph.git` as the repository URL. The submodule URL is relative, so git also reads the private repository `bilgili/giraph-grammars`. Run `gh auth setup-git` first, so that git uses your `gh` sign-in for both repositories.
 
 The binary is `target/release/giraph`. These cargo features change the build:
 

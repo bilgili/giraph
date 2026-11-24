@@ -82,47 +82,11 @@ giraph runs on Linux (x86_64), on macOS (Apple silicon), and on Windows 10 or ne
 
 ### With uv
 
-uv (the Python package manager) installs the binary from the PyPI registry of the project `root/giraph`. The registry holds one wheel for Linux x86_64, one wheel for macOS on Apple silicon, and one wheel for Windows x86_64. The wheels hold the same binary as the archives, and they have the same system minimums. The first release with wheels is 1.0.1. The first release with a Windows wheel is 2.0.0.
+uv (the Python package manager) installs giraph from a wheel on the release page of the repository `bilgili/giraph` on GitHub. The release page holds one wheel for Linux x86_64, one wheel for macOS on Apple silicon, and one wheel for Windows x86_64. The wheels hold the same binary as the archives, and they have the same system minimums. The release page holds version 2.0.1.
 
-```bash
-UV_INDEX_GIRAPH_USERNAME=<user> UV_INDEX_GIRAPH_PASSWORD=<token> \
-  uv tool install giraph --default-index giraph=https://gitlab.example.com/api/v4/projects/27/packages/pypi/simple
-```
+The repository is private, and GitHub has no PyPI registry for a private repository. Thus `gh` downloads the wheel, and uv installs the file. You need these items:
 
-On Windows, set the two variables in the PowerShell form, then run the same command:
-
-```powershell
-$env:UV_INDEX_GIRAPH_USERNAME = "<user>"
-$env:UV_INDEX_GIRAPH_PASSWORD = "<token>"
-uv tool install giraph --default-index giraph=https://gitlab.example.com/api/v4/projects/27/packages/pypi/simple
-uv tool update-shell
-```
-
-`uv tool update-shell` puts the bin directory of uv on `PATH`. Open a new terminal after it. On Windows these limits apply:
-
-- uv finds no Windows wheel for 1.0.1 or an older version. For those versions, install from the release package.
-- Windows on ARM64 with an ARM64 Python gets no wheel. Use an x86_64 Python, or install from the release package.
-- Windows locks a running `giraph.exe`. Stop `giraph watch` and the query server (`giraph mcp`) before `uv tool upgrade giraph`, because the upgrade fails while one of them runs.
-
-The project is private, so the registry needs a credential. Use a deploy token with the scope `read_package_registry`. A personal access token with the scope `read_api` also works, but it can read more.
-
-- Upgrade: `uv tool upgrade giraph`. uv remembers the index. uv stores no credential, so set the two variables again. On Windows, stop `giraph watch` and the query server first.
-- Remove: `uv tool uninstall giraph`.
-- Run the query server without an install: `uvx --default-index giraph=<same URL> giraph mcp`. Set the two variables for this command too.
-
-uv needs a Python to hold the tool. When the computer has no Python, uv downloads one.
-
-Always use `--default-index` for this registry. Never use `--index`. Never run a bare `uvx giraph`. These forms also read public PyPI, where another person can register the name `giraph`.
-
-Run `giraph install`, `giraph init`, and `giraph watch` only from a `uv tool install`. The git hooks keep the path of the binary. A `uvx` path lives in the uv cache, and `uv cache prune` deletes it.
-
-### From GitHub
-
-The repository `bilgili/giraph` on GitHub is private. It holds the branch `main` and the release tags. The release page holds the wheels, the archives, and the checksum files of version 2.0.1. GitHub has no PyPI registry for a private repository, so you download the wheel and install the file with uv.
-
-You need these items:
-
-- uv (the Python package manager).
+- uv.
 - `gh` (the GitHub command-line tool), signed in with `gh auth login`. The account must have read access to the repository.
 
 Pick the pattern for your system:
@@ -154,17 +118,29 @@ uv tool install (Get-Item giraph-*.whl).FullName
 uv tool update-shell
 ```
 
-On Windows, compare the two checksums by eye. They must be equal. The Windows limits of the section "With uv" apply here too.
+`uv tool update-shell` puts the bin directory of uv on `PATH`. Open a new terminal after it. On Windows, compare the two checksums by eye. They must be equal. On Windows these limits apply:
+
+- Windows on ARM64 with an ARM64 Python gets no wheel. Use an x86_64 Python, or install from the release package.
+- Windows locks a running `giraph.exe`. Stop `giraph watch` and the query server (`giraph mcp`) before an upgrade, because the upgrade fails while one of them runs.
+
+Use these commands after the install:
 
 - Check the install: `giraph --version`.
-- Upgrade: download the wheel of the new release, then run `uv tool install --force <wheel>`. `uv tool upgrade` does not work for a wheel file. On Windows, stop `giraph watch` and the query server first.
+- Upgrade: download the wheel of the new release, then run `uv tool install --force <wheel>`. `uv tool upgrade giraph` finds no new release, because uv installed a file and not a package from an index.
 - Remove: `uv tool uninstall giraph`.
+- Run the query server without an install: `uvx --from <wheel> giraph mcp`.
 
-The archives of the GitHub release are the same files as the archives of the section "From a release package". The checksum file for them is `SHA256SUMS`.
+uv needs a Python to hold the tool. When the computer has no Python, uv downloads one.
+
+Always give uv the path of the wheel file. Never run a bare `uv tool install giraph` or `uvx giraph`. These forms read public PyPI, where another person can register the name `giraph`.
+
+Run `giraph install`, `giraph init`, and `giraph watch` only from a `uv tool install`. The git hooks keep the path of the binary. A `uvx` path lives in the uv cache, and `uv cache prune` deletes it.
+
+The release page also holds the archives of the section "From a release package". The checksum file for the archives is `SHA256SUMS`.
 
 ### From a release package
 
-1. Download the archive for your system from the release page of the project `root/giraph` on `gitlab.example.com`, or from the release page of `bilgili/giraph` on GitHub. The archive name is `giraph-<version>-<target>.tar.gz`.
+1. Download the archive for your system and `SHA256SUMS` from the release page of `bilgili/giraph` on GitHub. The archive name is `giraph-<version>-<target>.tar.gz`. With `gh`, run `gh release download v2.0.1 --repo bilgili/giraph --pattern '<archive>' --pattern SHA256SUMS`.
 2. Check the file: `sha256sum -c --ignore-missing SHA256SUMS`.
 3. Extract it: `tar -xzf giraph-<version>-<target>.tar.gz`.
 4. Put the `giraph` file in a directory on your `PATH`.

@@ -17,6 +17,7 @@ pub mod protocol;
 pub mod registry;
 #[cfg(feature = "embed")]
 pub mod semantic;
+pub mod skill;
 pub mod text;
 pub mod tools;
 

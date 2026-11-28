@@ -26,7 +26,7 @@ The server reads the graph repository and never writes it. It takes no graph loc
 
 ### Start without a graph repository
 
-The server also starts in a directory that has no graph repository, and in a directory that is not a git worktree. Thus a user-level MCP configuration works in each repository. In that state, the server answers `initialize`, `ping`, and `tools/list`. `tools/list` gives the tools that need no vector store.
+The server also starts in a directory that has no graph repository, and in a directory that is not a git worktree. Thus a user-level MCP configuration works in each repository. In that state, the server answers `initialize`, `ping`, and `tools/list`. It also serves the skill: `skills/list`, `skills/get`, and `resources/read` of `skill://giraph/SKILL.md` (see "Skill"). `tools/list` gives the tools that need no vector store.
 
 For each tool call in that state, the server looks for the graph repository again. When it finds one, it opens it and runs the tool. You do not restart the client after `giraph init`. After the first successful open, the server stays open until it stops. When an open fails, the tool call gives a tool error, and the next tool call tries again. The error has one of two texts:
 
@@ -125,7 +125,18 @@ The server lists MCP resources on both transports:
 | `giraph://report/<name>` | `text/markdown` | The `text` of the `graph_report` result of project `<name>`. Only with `--project`. |
 | `giraph://report/<repo>` | `text/markdown` | The `text` of the `graph_report` result with `repo: "<repo>"`. Only with `--workspace`. |
 
-A read of an unknown URI gives the JSON-RPC error `-32002`.
+A read of an unknown URI gives the JSON-RPC error `-32002` at a protocol version before `2026-07-28`, and `-32602` at `2026-07-28` and later.
+
+## Skill
+
+The server serves the skill `giraph` through the MCP Skills extension (SEP-2640, identifier `io.modelcontextprotocol/skills`). The skill holds the same bytes as the `SKILL.md` that `giraph agent install` writes. Claude Code v2.1.331 and later loads it as `giraph:giraph`, where its MCP skills support is on.
+
+- The capabilities of `initialize` and `server/discover` hold `extensions["io.modelcontextprotocol/skills"]: {}`. The server has no optional feature of the extension, so it has no `resources/directory/read`.
+- `skills/list` gives one skill with the `uri` `skill://giraph/SKILL.md`, the `frontmatter` `{name, description}`, and one item in `resources`: the `digest` (`sha256:<hex>`) and the `size` in bytes of `SKILL.md`. `ttlMs` is `300000` and `cacheScope` is `public`.
+- `skills/get` with that `uri` gives the same entry as `skill`. Any other `uri` gives the JSON-RPC error `-32602`.
+- `resources/read` of `skill://giraph/SKILL.md` gives the text as `text/markdown`. `resources/list` does not list the URI.
+
+A client that also has the installed file shows two skills with the same text: `giraph` and `giraph:giraph`.
 
 ## Tools
 

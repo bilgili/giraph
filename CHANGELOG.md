@@ -6,6 +6,14 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Serve the skill `giraph` from `giraph mcp` through the MCP Skills extension (OpenSpec change `add-mcp-served-skill`). The server declares `io.modelcontextprotocol/skills`, answers `skills/list` and `skills/get` with the one skill `skill://giraph/SKILL.md`, and serves its bytes through `resources/read`, with the SHA-256 digest and the size in the entry. The bytes equal the `SKILL.md` that `giraph agent install` writes. Claude Code v2.1.331 and later loads the skill as `giraph:giraph`. `giraph agent install` does not change. See `docs/mcp-server.md`, section "Skill".
+
+### Changed
+
+- The specification and `docs/mcp-server.md` now state the error of a `resources/read` of an unknown URI for each protocol version: `-32602` at `2026-07-28` and later, `-32002` before. The MCP library already gave these errors, so the behavior does not change.
+
 ## [2.0.1] - 2026-11-21
 
 ### Changed

@@ -19,6 +19,18 @@ use serde_json::{Value, json};
 
 const TOKEN: &str = "test-token-0123456789";
 const VERSION: &str = "2025-06-18";
+/// The base revision of the MCP Skills extension (add-mcp-served-skill).
+const NEW: &str = "2026-07-28";
+
+/// `params` with the `_meta` that every request at [`NEW`] carries.
+fn meta(mut params: Value) -> Value {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": NEW,
+        "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    params
+}
 
 /// A source with one commit and its graph repository, at `<root>/<name>`.
 fn project(e: &Env, name: &str) -> PathBuf {
@@ -93,11 +105,28 @@ fn raw(addr: SocketAddr, head: &str, body: &str) -> (u16, String, String) {
 
 impl Server {
     fn head(&self, path: &str, extra: &str) -> String {
+        self.head_at(VERSION, path, extra)
+    }
+
+    fn head_at(&self, version: &str, path: &str, extra: &str) -> String {
         format!(
             "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n\
-             Accept: application/json, text/event-stream\r\nMCP-Protocol-Version: {VERSION}\r\n{extra}",
+             Accept: application/json, text/event-stream\r\nMCP-Protocol-Version: {version}\r\n{extra}",
             self.addr.port()
         )
+    }
+
+    /// One request at protocol `2026-07-28`: `_meta` in the params, and the
+    /// headers `Mcp-Method` and, with `name`, `Mcp-Name`.
+    fn rpc_new(&self, method: &str, name: Option<&str>, params: Value) -> Value {
+        let mut extra = format!("Authorization: Bearer {TOKEN}\r\nMcp-Method: {method}\r\n");
+        if let Some(n) = name {
+            extra.push_str(&format!("Mcp-Name: {n}\r\n"));
+        }
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": meta(params)});
+        let (status, head, text) = raw(self.addr, &self.head_at(NEW, "/mcp", &extra), &body.to_string());
+        assert_eq!(status, 200, "{head}{text}");
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("not JSON: {head}{text}"))
     }
 
     fn post(&self, extra: &str, body: &Value) -> (u16, String, String) {
@@ -600,5 +629,119 @@ fn no_token_in_git_children() {
     assert!(
         !seen.contains("GIRAPH_MCP_TOKEN") && !seen.contains(TOKEN),
         "a git child saw the token"
+    );
+}
+
+fn sha256(text: &str) -> String {
+    use sha2::Digest;
+    let hex: String = sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+/// add-mcp-served-skill: spec scenarios "List the skill", "Digest matches the
+/// read", "Unknown skill", "Same bytes as the install", and "Protocol version
+/// 2026-07-28", on both transports and both lifecycles.
+#[test]
+fn skill_on_both_transports_and_lifecycles() {
+    const URI: &str = "skill://giraph/SKILL.md";
+    let e = Env::new();
+    let src = project(&e, "src");
+    let msg =
+        |id: i64, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let init = json!({"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}});
+    let ext = json!({"io.modelcontextprotocol/skills": {}});
+
+    // Standard input and output, `initialize` lifecycle.
+    let old = stdio(
+        &e,
+        &src,
+        &[
+            msg(0, "initialize", init.clone()),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            msg(1, "skills/list", json!({})),
+            msg(2, "skills/get", json!({"uri": URI})),
+            msg(3, "skills/get", json!({"uri": "skill://other/SKILL.md"})),
+            msg(4, "resources/read", json!({"uri": URI})),
+            msg(5, "skills/nope", json!({})),
+            msg(6, "resources/list", json!({})),
+        ],
+    );
+    assert_eq!(old[0]["result"]["capabilities"]["extensions"], ext, "{}", old[0]);
+    let list = &old[1]["result"];
+    assert_eq!(list["resultType"], json!("complete"), "{list}");
+    assert_eq!(list["cacheScope"], json!("public"), "{list}");
+    assert_eq!(list["ttlMs"], json!(300_000), "{list}");
+    assert_eq!(list["skills"].as_array().unwrap().len(), 1, "{list}");
+    let entry = &list["skills"][0];
+    assert_eq!(entry["uri"], json!(URI));
+    assert_eq!(entry["frontmatter"]["name"], json!("giraph"));
+    assert_eq!(old[2]["result"]["skill"], *entry, "{}", old[2]);
+    assert_eq!(old[3]["error"]["code"], json!(-32602), "{}", old[3]);
+    let content = &old[4]["result"]["contents"][0];
+    assert_eq!(content["mimeType"], json!("text/markdown"), "{}", old[4]);
+    let text = content["text"].as_str().unwrap();
+    assert_eq!(
+        entry["resources"],
+        json!([{"uri": URI, "digest": sha256(text), "size": text.len()}])
+    );
+    assert_eq!(old[5]["error"]["code"], json!(-32601), "{}", old[5]);
+    assert!(!old[6].to_string().contains(URI), "listed: {}", old[6]);
+
+    // Standard input and output, inline `_meta` at 2026-07-28.
+    let new = stdio(
+        &e,
+        &src,
+        &[
+            msg(0, "server/discover", meta(json!({}))),
+            msg(1, "skills/list", meta(json!({}))),
+            msg(2, "skills/get", meta(json!({"uri": URI}))),
+            msg(3, "resources/read", meta(json!({"uri": URI}))),
+            msg(4, "resources/read", meta(json!({"uri": "giraph://nope"}))),
+            msg(5, "skills/get", meta(json!({"uri": "skill://other/SKILL.md"}))),
+        ],
+    );
+    assert_eq!(new[0]["result"]["capabilities"]["extensions"], ext, "{}", new[0]);
+    assert_eq!(new[1]["result"], *list, "{}", new[1]);
+    assert_eq!(new[2]["result"], old[2]["result"], "{}", new[2]);
+    assert_eq!(new[3]["result"]["contents"], old[4]["result"]["contents"], "{}", new[3]);
+    // The modified "MCP resources" rule: -32602 at 2026-07-28.
+    assert_eq!(new[4]["error"]["code"], json!(-32602), "{}", new[4]);
+    assert_eq!(new[5]["error"]["code"], json!(-32602), "{}", new[5]);
+
+    // A directory with no graph repository serves the skill too.
+    let plain = e.root().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let none = stdio(
+        &e,
+        &plain,
+        &[
+            msg(0, "initialize", init.clone()),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            msg(1, "skills/list", json!({})),
+            msg(2, "resources/read", json!({"uri": URI})),
+        ],
+    );
+    assert_eq!(none[1]["result"], *list, "{}", none[1]);
+    assert_eq!(none[2]["result"], old[4]["result"], "{}", none[2]);
+
+    // HTTP, both lifecycles.
+    let s = serve(&e, &src, &["--store", "memory:"], &[]);
+    assert_eq!(s.rpc("initialize", init)["result"]["capabilities"]["extensions"], ext);
+    assert_eq!(s.rpc("skills/list", json!({}))["result"], *list);
+    let discover = s.rpc_new("server/discover", None, json!({}));
+    assert_eq!(discover["result"]["capabilities"]["extensions"], ext, "{discover}");
+    assert_eq!(s.rpc_new("skills/list", None, json!({}))["result"], *list);
+    let read = s.rpc_new("resources/read", Some(URI), json!({"uri": URI}));
+    assert_eq!(read["result"]["contents"], old[4]["result"]["contents"], "{read}");
+
+    // The same bytes as the installed file.
+    let o = e.giraph(&src, &["agent", "install", "--platform", "claude"], &[]);
+    assert!(o.status.success(), "install: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        std::fs::read_to_string(src.join(".claude/skills/giraph/SKILL.md")).unwrap(),
+        text
     );
 }

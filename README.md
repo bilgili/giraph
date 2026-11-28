@@ -394,6 +394,7 @@ Rules to know:
 - **`claude` in user scope.** giraph does not write `~/.claude.json`. It runs `claude mcp add --scope user giraph -- giraph mcp`, or prints that command when `claude` is not on `PATH`.
 - **`--nudge`.** The option adds a Claude Code `PreToolUse` hook on `Grep` and `Glob`. The hook prints one reminder about the graph, at most 3 times for each session. It never blocks a tool. It writes to `.claude/settings.local.json` (project scope) or `~/.claude/settings.json` (user scope). Close Claude Code before you run the command. A running client can write its settings again and drop the hook. Add `.claude/settings.local.json` to your ignore file.
 - **Empty files.** The uninstall deletes a file or a JSON container that it leaves empty, also one that was empty before the install.
+- **Skill from the server.** `giraph mcp` also serves the skill through the MCP Skills extension. A client that loads skills from MCP servers gets it with no install, for example Claude Code v2.1.331 and later as `giraph:giraph`. The install still writes `SKILL.md`, because many clients do not load server skills. See `docs/mcp-server.md`, section "Skill".
 
 ## Search by meaning
 

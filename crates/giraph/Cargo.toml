@@ -37,6 +37,9 @@ tokio = { version = "1.54", features = ["sync", "rt", "macros", "time", "io-util
 tokio-stream = "0.1.19"
 # MCP server (add-mcp-query-server D12): the official Rust SDK, handler written by hand.
 rmcp = { version = "3.8", default-features = false, features = ["server", "transport-streamable-http-server"] }
+# The digest of the served skill (add-mcp-served-skill D7): the MCP Skills
+# extension fixes SHA-256. Cargo.lock held it already through sqlx-core.
+sha2 = "0.10"
 # `giraph mcp --http` (add-http-mcp-transport D2): the listener and HTTP/1.1
 # framing in front of the rmcp Streamable HTTP service. The versions that
 # Cargo.lock already held.

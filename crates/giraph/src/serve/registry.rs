@@ -20,7 +20,7 @@ use super::{Session, Writes};
 pub const CAP: usize = 8;
 
 /// The guide of `giraph://tools` (D7): one line per tool.
-pub const TOOLS_MD: &str = include_str!("../../assets/tools.md");
+pub const TOOLS_MD: &str = crate::agent::TOOLS;
 
 type Cell = Arc<OnceCell<Arc<Session>>>;
 
@@ -175,6 +175,10 @@ impl Registry {
     pub async fn read(&self, uri: &str) -> Option<Result<(&'static str, String), ToolError>> {
         if uri == "giraph://tools" {
             return Some(Ok(("text/markdown", TOOLS_MD.to_owned())));
+        }
+        // add-mcp-served-skill D5: readable, not listed.
+        if uri == super::skill::URI {
+            return Some(Ok(("text/markdown", super::skill::text().to_owned())));
         }
         let (tool, name) = match uri {
             "giraph://status" => ("graph_status", None),

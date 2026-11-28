@@ -30,7 +30,11 @@ const CLAUDE_REMOVE: &str = "claude mcp remove --scope user giraph";
 /// The text "which tool answers which question" (D7), shared with `giraph://tools`.
 pub const TOOLS: &str = include_str!("../../assets/tools.md");
 
-const DESCRIPTION: &str = "Use the giraph code graph before grep or file reads to find who calls a symbol, what a change breaks, and what a commit changed.";
+/// The skill name, and the frontmatter of the skill that `giraph mcp` serves
+/// (add-mcp-served-skill D1).
+pub(crate) const NAME: &str = "giraph";
+
+pub(crate) const DESCRIPTION: &str = "Use the giraph code graph before grep or file reads to find who calls a symbol, what a change breaks, and what a commit changed.";
 
 const TAIL: &str = "
 The graph needs `giraph init` once in the repository. Run `giraph agent uninstall` to remove this skill.
@@ -148,15 +152,17 @@ fn is_owned(text: &str) -> bool {
     lines.next().is_some_and(|l| l.trim_end() == "---")
         && lines
             .take_while(|l| l.trim_end() != "---")
-            .any(|l| l.trim_end() == "name: giraph")
+            .any(|l| l.trim_end().strip_prefix("name: ") == Some(NAME))
 }
 
-fn skill() -> String {
-    format!("---\nname: giraph\ndescription: {DESCRIPTION}\n---\n{TOOLS}{TAIL}")
+/// The bytes of `SKILL.md`: the file of the install and the skill of
+/// `giraph mcp` (add-mcp-served-skill D1).
+pub(crate) fn skill() -> String {
+    format!("---\nname: {NAME}\ndescription: {DESCRIPTION}\n---\n{TOOLS}{TAIL}")
 }
 
 fn mdc() -> String {
-    format!("---\nname: giraph\ndescription: {DESCRIPTION}\nalwaysApply: false\n---\n{TOOLS}{TAIL}")
+    format!("---\nname: {NAME}\ndescription: {DESCRIPTION}\nalwaysApply: false\n---\n{TOOLS}{TAIL}")
 }
 
 /// The three-line body of the instruction block (D7).

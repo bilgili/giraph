@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, InitializeResult,
-    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest, CustomResult, ErrorCode,
+    Implementation, InitializeResult, JsonObject, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource, ResourceContents,
+    ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
@@ -20,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::frame::framed;
 use super::registry::Registry;
+use super::skill;
 
 /// Default tool call deadline (D15).
 pub const DEADLINE: Duration = Duration::from_secs(60);
@@ -67,7 +69,11 @@ impl Mcp {
 
 impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
-        let mut info = InitializeResult::new(ServerCapabilities::builder().enable_tools().enable_resources().build());
+        let mut caps = ServerCapabilities::builder().enable_tools().enable_resources().build();
+        // add-mcp-served-skill D2: `{}` is "supported, no optional features";
+        // the default `discover` reads this too.
+        caps.extensions = Some([(skill::EXTENSION.to_owned(), JsonObject::new())].into());
+        let mut info = InitializeResult::new(caps);
         info.server_info = Implementation::new("giraph", env!("CARGO_PKG_VERSION"));
         info.instructions = Some(
             "Code graph of the commit that this worktree has checked out, plus its uncommitted edits \
@@ -123,6 +129,22 @@ impl ServerHandler for Mcp {
             Resource::new(uri, name).with_mime_type(mime)
         });
         Ok(ListResourcesResult::with_all_items(list.collect()))
+    }
+
+    /// `skills/list` and `skills/get` (add-mcp-served-skill D4). Any other
+    /// method keeps the `rmcp` default error `-32601`.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        match request.method.as_str() {
+            "skills/list" => Ok(CustomResult::new(skill::list())),
+            "skills/get" => skill::get(request.params.as_ref())
+                .map(CustomResult::new)
+                .map_err(|m| ErrorData::invalid_params(m, None)),
+            _ => Err(ErrorData::new(ErrorCode::METHOD_NOT_FOUND, request.method, None)),
+        }
     }
 
     /// A status URI runs `graph_status` under the deadline and the cancel of

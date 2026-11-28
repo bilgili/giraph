@@ -6,6 +6,8 @@ The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-28
+
 ### Added
 
 - Serve the skill `giraph` from `giraph mcp` through the MCP Skills extension (OpenSpec change `add-mcp-served-skill`). The server declares `io.modelcontextprotocol/skills`, answers `skills/list` and `skills/get` with the one skill `skill://giraph/SKILL.md`, and serves its bytes through `resources/read`, with the SHA-256 digest and the size in the entry. The bytes equal the `SKILL.md` that `giraph agent install` writes. Claude Code v2.1.331 and later loads the skill as `giraph:giraph`. `giraph agent install` does not change. See `docs/mcp-server.md`, section "Skill".
@@ -353,7 +355,8 @@ This is the first release.
 - Publish packages for Linux x86_64 and macOS Apple silicon. They have the default features only.
 - Add the README, `docs/mcp-server.md`, `docs/embedding-store.md`, and `docs/release.md`.
 
-[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v2.0.1...main
+[Unreleased]: https://gitlab.example.com/root/giraph/-/compare/v2.1.0...main
+[2.1.0]: https://gitlab.example.com/root/giraph/-/tags/v2.1.0
 [2.0.1]: https://gitlab.example.com/root/giraph/-/tags/v2.0.1
 [2.0.0]: https://gitlab.example.com/root/giraph/-/tags/v2.0.0
 [1.0.1]: https://gitlab.example.com/root/giraph/-/tags/v1.0.1

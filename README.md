@@ -82,7 +82,7 @@ giraph runs on Linux (x86_64), on macOS (Apple silicon), and on Windows 10 or ne
 
 ### With uv
 
-uv (the Python package manager) installs giraph from a wheel on the release page of the repository `bilgili/giraph` on GitHub. The release page holds one wheel for Linux x86_64, one wheel for macOS on Apple silicon, and one wheel for Windows x86_64. The wheels hold the same binary as the archives, and they have the same system minimums. The release page holds version 2.0.1.
+uv (the Python package manager) installs giraph from a wheel on the release page of the repository `bilgili/giraph` on GitHub. The release page holds one wheel for Linux x86_64, one wheel for macOS on Apple silicon, and one wheel for Windows x86_64. The wheels hold the same binary as the archives, and they have the same system minimums. The release page holds version 2.1.0.
 
 The repository is private, and GitHub has no PyPI registry for a private repository. Thus `gh` downloads the wheel, and uv installs the file. You need these items:
 
@@ -100,7 +100,7 @@ Pick the pattern for your system:
 On Linux or macOS, run these commands:
 
 ```sh
-gh release download v2.0.1 --repo bilgili/giraph --pattern '<pattern>' --pattern SHA256SUMS-wheels --dir giraph-dl
+gh release download v2.1.0 --repo bilgili/giraph --pattern '<pattern>' --pattern SHA256SUMS-wheels --dir giraph-dl
 cd giraph-dl
 grep "$(ls *.whl)" SHA256SUMS-wheels | shasum -a 256 -c
 uv tool install ./giraph-*.whl
@@ -110,7 +110,7 @@ uv tool update-shell
 On Windows, run these commands in PowerShell:
 
 ```powershell
-gh release download v2.0.1 --repo bilgili/giraph --pattern '*win_amd64.whl' --pattern SHA256SUMS-wheels --dir giraph-dl
+gh release download v2.1.0 --repo bilgili/giraph --pattern '*win_amd64.whl' --pattern SHA256SUMS-wheels --dir giraph-dl
 cd giraph-dl
 Get-FileHash -Algorithm SHA256 giraph-*.whl
 Select-String win_amd64 SHA256SUMS-wheels
@@ -140,7 +140,7 @@ The release page also holds the archives of the section "From a release package"
 
 ### From a release package
 
-1. Download the archive for your system and `SHA256SUMS` from the release page of `bilgili/giraph` on GitHub. The archive name is `giraph-<version>-<target>.tar.gz`. With `gh`, run `gh release download v2.0.1 --repo bilgili/giraph --pattern '<archive>' --pattern SHA256SUMS`.
+1. Download the archive for your system and `SHA256SUMS` from the release page of `bilgili/giraph` on GitHub. The archive name is `giraph-<version>-<target>.tar.gz`. With `gh`, run `gh release download v2.1.0 --repo bilgili/giraph --pattern '<archive>' --pattern SHA256SUMS`.
 2. Check the file: `sha256sum -c --ignore-missing SHA256SUMS`.
 3. Extract it: `tar -xzf giraph-<version>-<target>.tar.gz`.
 4. Put the `giraph` file in a directory on your `PATH`.
